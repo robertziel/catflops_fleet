@@ -17,6 +17,7 @@ from typing import NamedTuple
 from vllm_lb.rates import (CREDITED_AT_FIRST_TOKEN, FIRST_SAMPLE, MFU_NOT_KNOWN_YET, MFU_NOT_MEASURED,
                            NO_REQUEST_YET, NOT_EXPOSED, PASS_IN_FLIGHT, SCRAPE_FAILED,
                            SERVER_DOWN, STEP_IN_FLIGHT, TOO_SHORT_TO_TIME, WINDOW_NOT_REACHED, RateMeter, Reading)
+from vllm_lb.engine_metrics import KV_CACHED_WHY
 from vllm_lb.state import Backend
 from vllm_lb.usage_tap import UNCOUNTED, Usage
 
@@ -364,6 +365,15 @@ class Throughput:
         # when the engine exposes neither figure, or /metrics is not answering.
         pool = {"tokens": scrape.get("kv_pool_tokens"), "bytes": scrape.get("kv_pool_bytes"),
                 "blocks": scrape.get("kv_pool_blocks"), "block_tokens": scrape.get("kv_block_tokens")}
+        # THE POOL'S THREE SLICES, as the engine counts them (`CACHE_KEYS`): held by running requests, held by the
+        # prefix cache for prefixes no request holds, free. The KV tile heads the cache beside the in-use share and
+        # prints the three. An engine that publishes no cache count gets the reason in its place — never a 0, never an
+        # estimate. Its own block, not `kv_pool`'s: a pool figure and a cache count are published independently
+        # (TensorFold has neither and still needs its reason shown). None when /metrics is not answering.
+        cached = scrape.get("kv_cached_tokens")
+        kv_cache = None if not scrape else {
+            "used": scrape.get("kv_used_tokens"), "cached": cached, "free": scrape.get("kv_free_tokens"),
+            "cached_why": None if cached is not None else KV_CACHED_WHY[scrape.get("engine")]}
         # WHAT THE ENGINE SAYS IT RUNS WITH, in its own words (probe.SCRAPE_INFO_WORDS): which engine wrote the
         # exposition, the GPU memory fraction it was started with, its KV cache dtype and its prefix caching — the
         # settings a node this LB only observes can be shown by. null per word it does not say.
@@ -379,6 +389,7 @@ class Throughput:
                 "bandwidth_model": self.bandwidth_model(traffic) if traffic is not None else None,
                 "engine_totals": engine_totals,
                 "kv_pool": pool if any(v is not None for v in pool.values()) else None,
+                "kv_cache": kv_cache,
                 "kv_offload": self.kv_offload(),
                 "engine_config": engine_config,
                 "speech": self.speech(),

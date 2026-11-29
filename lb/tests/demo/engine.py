@@ -6,17 +6,31 @@
          dialog shows a failed engine row with its hint.
 
 Each answers what the gateway's prober reads: GET /v1/models, /metrics, /health. Nothing here is a model; a chat
-request gets a canned reply. Stdlib only; run as `python -I engine.py` in the gateway's own image.
+request gets a canned reply. The head speaks SGLang's vocabulary with the KV pool in kv.demo.json — what running
+requests hold, what the radix cache holds, the pool — so the KV tile draws both shares (audit.mjs checks them).
+Stdlib only; run as `python -I engine.py` in the gateway's own image.
 """
 from __future__ import annotations
 
 import json
 import os
+import pathlib
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SERVED = {8100: "Qwen/Qwen3.8-27B", 8001: "Qwen/Qwen3.8-27B"}
+KV = json.loads((pathlib.Path(__file__).resolve().parent / "kv.demo.json").read_text())
+
+
+def sglang_metrics(served: str) -> str:
+    """The head's exposition: SGLang's queue, running and KV families, one rank (tp_rank 0)."""
+    lab = f'model_name="{served}",tp_rank="0"'
+    free = KV["pool"] - KV["used"] - KV["cached"]
+    return "".join(f"sglang:{name}{{{lab}}} {value}\n" for name, value in (
+        ("num_running_reqs", KV["running"]), ("num_queue_reqs", 0), ("max_total_num_tokens", KV["pool"]),
+        ("kv_used_tokens", KV["used"]), ("kv_evictable_tokens", KV["cached"]), ("kv_available_tokens", free),
+        ("full_token_usage", KV["used"] / KV["pool"])))
 
 
 def handler(served: str):
@@ -38,8 +52,9 @@ def handler(served: str):
                 data = [{"id": served, "object": "model", "max_model_len": 65536}]
                 return self._send(200, json.dumps({"object": "list", "data": data}).encode(), "application/json")
             if self.path.startswith("/metrics"):
-                text = (f'vllm:num_requests_waiting{{model_name="{served}"}} 0\n'
-                        f'vllm:num_requests_running{{model_name="{served}"}} 1\n')
+                text = sglang_metrics(served) if self.server.server_port == 8100 else (
+                    f'vllm:num_requests_waiting{{model_name="{served}"}} 0\n'
+                    f'vllm:num_requests_running{{model_name="{served}"}} 1\n')
                 return self._send(200, text.encode(), "text/plain")
             if self.path.startswith("/health"):
                 return self._send(200, b"", "text/plain")

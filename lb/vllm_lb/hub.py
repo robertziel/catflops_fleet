@@ -27,7 +27,7 @@ from vllm_lb.throughput import Throughput
 #: until the page has migrated.
 HISTORY_RINGS = ("at", "live", "depth", "running", "gen_tok_s", "prompt_tok_s", "tok_s", "kv_pct",
                  "hit_pct", "prefill_tok_s", "computed_tok_s", "steps_s", "tokens_step",
-                 "kv_reload_bytes_s", "kv_store_bytes_s", "kv_ram_pct")
+                 "kv_reload_bytes_s", "kv_store_bytes_s", "kv_ram_pct", "kv_cached_pct")
 #: The engine's own counters, as read, kept per server for the modeled FLOPs (cores.py `modeled_flops`, which
 #: proxy.py takes over the CUDA CORES tile's window). Server-side only: the page never receives them.
 ENGINE_READS_KEPT = 32
@@ -421,6 +421,12 @@ class Hub:
                 # — never cumulative, so a cache that just started evicting shows it on the next dot.
                 kv = scrape.get("kv_cache_usage") if scrape else None
                 kv_pct = None if kv is None else round(float(kv) * 100.0, 1)
+                # THE PREFIX CACHE beside it: the pool's share held for prefixes no running request holds
+                # (`kv_cached_tokens`), over the same scrape's pool. A gap where the engine publishes no such count
+                # (vLLM, TensorFold) or no pool — never an estimate, never a 0.
+                held = scrape.get("kv_cached_tokens") if scrape else None
+                pool = scrape.get("kv_pool_tokens") if scrape else None
+                kv_cached_pct = round(100.0 * held / pool, 1) if held is not None and pool else None
                 cached = scrape.get("prompt_cached_total") if scrape else None
                 computed = scrape.get("prompt_computed_total") if scrape else None
                 last = getattr(self, "_prompt_last", None)
@@ -480,7 +486,8 @@ class Hub:
                                     ("gen_tok_s", sample.gen_tok_s),
                                     ("prompt_tok_s", sample.prompt_tok_s),
                                     ("tok_s", sample.gen_tok_s),
-                                    ("kv_pct", kv_pct), ("hit_pct", hit_pct),
+                                    ("kv_pct", kv_pct), ("kv_cached_pct", kv_cached_pct),
+                                    ("hit_pct", hit_pct),
                                     ("prefill_tok_s", prefill),
                                     # PREFILL on the card: the prompt tokens the engine COMPUTED per
                                     # second of wall clock — `prompt.computed_tok_s`, PROMPT's own

@@ -120,6 +120,11 @@
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
   --body-size: 14px;
   --small: .7rem;         /* the smallest text on the page, 11.2px: below 11px a label is a smudge */
+  /* A STACKED TILE HEAD (label over figure, `.t-head` in a narrow row) is as tall as its label's line and its
+     figure's, whatever the style makes them (`auto`). A fixed 2.3rem squashed the label under the figure in every
+     style — 1.1 to 4.3 px — as the demo audit's overlap check measured. Every tile's head in a row has the same two
+     lines, so the row stays even. */
+  --t-head-stacked: auto;
   --fs-62: .62rem; --fs-72: .72rem; --fs-74: .74rem; --fs-75: .75rem; --fs-76: .76rem; --fs-78: .78rem;
   --fs-80: .8rem; --fs-82: .82rem; --fs-84: .84rem; --fs-86: .86rem; --fs-90: .9rem; --fs-95: .95rem;
   --fs-100: 1rem; --fs-105: 1.05rem; --fs-115: 1.15rem; --fs-117: 1.17rem; --fs-120: 1.2rem; --fs-125: 1.25rem;
@@ -505,7 +510,7 @@ body {
    server's card is as narrow as 330px on a desk): the label over the figure in every tile alike once they no longer
    share a column's line, and two by two in a narrow card. */
 @container (max-width: 760px) {
-  .tiles4 .t-head { flex-direction: column; align-items: flex-start; flex-wrap: nowrap; --t-head-h: 2.3rem; }
+  .tiles4 .t-head { flex-direction: column; align-items: flex-start; flex-wrap: nowrap; --t-head-h: var(--t-head-stacked); }
 }
 @container (max-width: 520px) {
   .tiles4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -517,7 +522,7 @@ body {
    the figure in every tile once a column is too narrow for both on a line; and in a narrow card the three rates over
    queue and KV, on a grid of six. */
 @container (max-width: 940px) {
-  .tiles5 .t-head { flex-direction: column; align-items: flex-start; flex-wrap: nowrap; --t-head-h: 2.3rem; }
+  .tiles5 .t-head { flex-direction: column; align-items: flex-start; flex-wrap: nowrap; --t-head-h: var(--t-head-stacked); }
 }
 @container (max-width: 700px) {
   .tiles5 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
@@ -532,7 +537,7 @@ body {
    the label over the figure once a column is too narrow for both; on a narrower card the three rates, then queue, KV
    and KV · RAM, three to a row on the same grid of six. */
 @container (max-width: 1240px) {
-  .tiles6 .t-head { flex-direction: column; align-items: flex-start; flex-wrap: nowrap; --t-head-h: 2.3rem; }
+  .tiles6 .t-head { flex-direction: column; align-items: flex-start; flex-wrap: nowrap; --t-head-h: var(--t-head-stacked); }
 }
 @container (max-width: 900px) {
   .tiles6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
@@ -558,7 +563,7 @@ body {
 .tile.dim .t-val, .ceil.dim .t-val { color: var(--ink-faint); }
 /* A narrow card stacks the label over the figure, in every tile of the row alike. */
 @container (max-width: 520px) {
-  .tiles3:not(.flat) .t-head, .ceils .t-head { flex-direction: column; align-items: flex-start; flex-wrap: nowrap; --t-head-h: 2.3rem; }
+  .tiles3:not(.flat) .t-head, .ceils .t-head { flex-direction: column; align-items: flex-start; flex-wrap: nowrap; --t-head-h: var(--t-head-stacked); }
 }
 
 /* The graph: full width at a fixed height. The line keeps its 1.5px however the box stretches
@@ -653,7 +658,7 @@ body {
 .ceils > .ceil:nth-child(4n+1), .ceils3 > .ceil:nth-child(3n+1), .ceils2 > .ceil:nth-child(odd) { padding-left: 0; border-left: 0; }
 .ceils3 > .ceil:nth-child(4n+1):not(:nth-child(3n+1)) { padding-left: .55rem; border-left: var(--rule); }
 .ceils > .ceil:last-child { padding-right: 0; }
-.ceils .t-head { flex-direction: column; align-items: flex-start; flex-wrap: nowrap; --t-head-h: 2.3rem; }
+.ceils .t-head { flex-direction: column; align-items: flex-start; flex-wrap: nowrap; --t-head-h: var(--t-head-stacked); }
 /* A per-box ceiling's label carries its box ("memory bandwidth · site-b"): ONE line inside its own column, cut with
    an ellipsis on a narrow card (the whole label in its `title`) — it used to wrap, and a wrapped label made one tile
    of the row taller than its neighbour. */

@@ -654,3 +654,20 @@ def test_the_basis_is_one_key_of_the_canonical_scrape_like_every_other():
     assert "itl_basis" in parse_vllm_metrics(VLLM_HEAD)
     assert {kind for key, kind in SCRAPE_KEYS if key == "itl_basis"} == {"basis"}
     assert "itl_basis" not in SGLANG_UNAVAILABLE and "itl_basis" not in SGLANG_BEHIND_A_FLAG
+
+
+def test_the_prefix_cache_the_pool_holds_is_read_beside_what_requests_hold():
+    """THE KV TILE HID THE CACHE (operator, 2026-11-29: "KV equals sum of requests context in our panel so it's
+    clearly not attention state cached"). `full_token_usage` is kv_used_tokens over the pool: the tokens RUNNING
+    requests hold. The radix cache's own share — prefixes no request holds, kept until LRU needs the room — is
+    `sglang:kv_evictable_tokens`, and the panel read it as free. In the cached capture the cache (296,105) is as
+    large as what requests hold (323,157); the three slices tile the pool to the token."""
+    for text, used, cached, free, pool in ((CACHED_B, 323157, 296105, 2795978, 3415240),
+                                           (BUSY_B, 45072, 6633, 3380750, 3432455),
+                                           (IDLE, 0, 11198, 3421257, 3432455)):
+        scrape = parse_metrics(text)
+        assert scrape["kv_cached_tokens"] == cached
+        assert scrape["kv_used_tokens"] == used and scrape["kv_free_tokens"] == free
+        assert scrape["kv_pool_tokens"] == pool
+        assert scrape["kv_cache_usage"] == pytest.approx(used / pool)
+        assert used + cached + free == pool
