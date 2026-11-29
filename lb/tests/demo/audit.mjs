@@ -666,6 +666,25 @@ for (const [scr, viewport] of SCREENS) {
       issues.push(...await dialogCloses(page), ...await escapeCloses(page, open));
       record(10, screen, issues);
     }
+    // ── #13 the KV tile: in use AND cached, off the head's SGLang pool (kv.demo.json) ──
+    {
+      const kv = JSON.parse(fs.readFileSync('/demo/kv.demo.json', 'utf8'));
+      const tile = page.locator('article.card.server .tile', { has: page.locator('.t-label', { hasText: /^kv$/ }) }).first();
+      await tile.scrollIntoViewIfNeeded();
+      const issues = uxIssues(await ux(page, tile, mobile));
+      const pct = (n) => Math.round(100 * n / kv.pool);
+      const m = (n) => (n / 1e6).toFixed(2);
+      const head = (await tile.locator('.t-head').innerText()).replace(/\s+/g, ' ');
+      if (!head.includes(`${pct(kv.used)}% · cached ${pct(kv.cached)}%`)) issues.push(`head "${head}", served ${pct(kv.used)} % in use · ${pct(kv.cached)} % cached`);
+      const note = (await tile.locator('.t-note').innerText()).trim();
+      const want = `${m(kv.used)}+${m(kv.cached)}/${m(kv.pool)}M · ${((kv.pool - kv.used - kv.cached) / 1e3).toFixed(1)}k free`;
+      if (note !== want) issues.push(`note "${note}", served ${want}`);
+      const graphs = await tile.locator('.t-graph').count();
+      const bands = await tile.locator('.t-graph path.sparkline-stack').count();
+      if (graphs !== 1 || bands !== 1) issues.push(`${graphs} graphs, ${bands} cache bands in the tile: one pool, one graph, the cache stacked on in use`);
+      await shoot(tile.locator('xpath=ancestor::article[1]'), `ux-13-${screen}.png`);
+      record(13, screen, issues);
+    }
     // ── the page as a whole: overflow + console, recorded on every change of this screen ──
     {
       const [sw, iw] = await page.evaluate(() => [document.documentElement.scrollWidth, innerWidth]);
@@ -676,7 +695,7 @@ for (const [scr, viewport] of SCREENS) {
         document.getElementById('style-notice').hidden ? '' : document.getElementById('style-notice').innerText.trim()]);
       const page_issues = [...(sw > iw ? [`page overflows ${sw} > ${iw}`] : []), ...fails.map((e) => `console: ${e}`),
         ...(applied !== style ? [`style "${applied}" applied, not "${style}"`] : []), ...(notice ? [`style notice: ${notice}`] : [])];
-      for (const n of [1, 2, 3, 5, 7, 8, 9, 10, 11, 12]) {
+      for (const n of [1, 2, 3, 5, 7, 8, 9, 10, 11, 12, 13]) {
         const r = results[n].find((x) => x.screen === screen);
         r.issues.push(...page_issues); r.pass = !r.issues.length;
       }

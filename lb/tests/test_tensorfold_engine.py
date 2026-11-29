@@ -256,7 +256,8 @@ def test_the_probe_reads_tensorfolds_own_vocabulary():
     # streams' fills are kept, summed, for /health's seat count to turn into the pool in use (`with_health`).
     assert out["kv_cache_usage"] is None and "kv_cache_usage" not in TENSORFOLD_UNAVAILABLE
     assert out["kv_stream_fill_sum"] == pytest.approx(0.002 + 0.0031 + 0.0007)
-    for key in ("est_flops_total", "prefix_hits_total", "process_start_time"):
+    for key in ("est_flops_total", "prefix_hits_total", "process_start_time", "kv_cached_tokens",
+                "kv_used_tokens", "kv_free_tokens"):
         assert out[key] is None and key in TENSORFOLD_UNAVAILABLE
 
 

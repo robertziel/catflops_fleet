@@ -1,0 +1,2 @@
+{"_": "the :8100 head's KV pool (engine.py), the live pair's read of 2026-11-29: in use + cached + free = pool",
+ "pool": 2232350, "used": 979929, "cached": 1251177, "running": 26}

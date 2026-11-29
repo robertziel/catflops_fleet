@@ -11,6 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A full disk is a health finding (`DISK`).** Each disk path a box's sender reads, at or over the fleet's
   `health.disk_full_pct`, is a finding held `hold_s` like the others: on the band, alerted, and the one definition
   of the panel's red on that disk. With no `health:` block there is no threshold and the panel flags no disk.
+- **The KV tile shows the prefix cache beside what requests hold.** "44% · cached 56%", one graph of the pool with
+  the cache as an area stacked on the in-use one, and the engine's own `used+cached/pool · free`. With a KV tier in
+  the host's RAM the axis runs past the VRAM pool by the tier's bytes: a dashed VRAM line, and the tier's fill as
+  area above it, so a spill out of VRAM shows. SGLang's `kv_used_tokens` / `kv_evictable_tokens` /
+  `kv_available_tokens` are scrape keys `kv_used_tokens` / `kv_cached_tokens` / `kv_free_tokens`, with a history ring
+  `kv_cached_pct` and a `throughput.kv_cache` block; vLLM and TensorFold publish no such count, so there it is
+  "cached —" with the engine's reason (`kv_cache.cached_why`), never an estimate.
+
+### Fixed
+- **A stacked tile head no longer squashes its label under the figure** (1.1–4.3 px in every style): its height is
+  its two lines' (`--t-head-stacked: auto`), not a fixed 2.3rem.
 
 ### Changed
 - **`health.disk_full_pct` is required in an existing `health:` block.** A fleet file whose `health:` block predates

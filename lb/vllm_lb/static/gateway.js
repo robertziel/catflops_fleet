@@ -165,7 +165,9 @@ function sparkline(series, opts) {
   const n = w.cells.length;
   // The rule a graph is read against — a rate's target, a queue's concurrency — is on the axis, so the
   // axis is at least that tall.
-  const rule = isNum(o.target) && o.target > 0 ? o.target : (o.kind === 'queue' && o.concurrency > 0 ? o.concurrency : null);
+  // …or a level the caller names (`o.rule`: the KV graph's VRAM line, with the RAM tier above it).
+  const rule = isNum(o.rule) ? o.rule
+    : isNum(o.target) && o.target > 0 ? o.target : (o.kind === 'queue' && o.concurrency > 0 ? o.concurrency : null);
   const top = Math.max(o.max || 0, rule || 0, w.peak, 1);
   const span = glide ? n - 2 : n - 1;                      // the columns the box shows; a glide's first is off its left
   const x = (i) => (span > 0 ? ((glide ? i - 1 : i) * SPARKLINE_W) / span : SPARKLINE_W);
@@ -202,6 +204,35 @@ function sparkline(series, opts) {
       quiet += j === i ? `M${run[0]}h0` : `M${run.join('L')}`;
     }
   }
+  // MORE OF THE SAME WHOLE, AS AREAS (`o.stacks`, each {series, on, ink, cls}): a slice drawn from `on` — 'line' (the
+  // headline's own sample: stacked on it) or a fixed level — up by its own sample. The KV pool's prefix cache sits on
+  // what running requests hold (one pool, so one graph: operator, 2026-11-29, "is that one memory pool? If so can't we
+  // simply have one graph with two area"), and a KV tier in the host's RAM sits above the VRAM line (`o.rule`), so a
+  // spill out of VRAM shows as area over it ("add vram line, so we can see when it spills outside of vram"). Drawn
+  // where its samples exist, each in one colour of its own, under the headline's line, never over it.
+  let bands = '';
+  for (const st of o.stacks || []) {
+    const sw = windowOf(st.series, { cols: glide ? n : o.cols });
+    const from = (i) => (st.on === 'line' ? w.cells[i] : st.on);
+    const both = (i) => isNum(sw.cells[i]) && isNum(from(i));
+    let band = '', edge = '';
+    for (let i = 0; i < n; i++) {
+      if (!both(i) || both(i - 1)) continue;
+      let j = i;
+      while (both(j + 1)) j++;
+      const ups = [], downs = [];
+      for (let k = i; k <= j; k++) {
+        ups.push(`${x(k).toFixed(2)} ${y(from(k) + sw.cells[k]).toFixed(2)}`);
+        downs.unshift(`${x(k).toFixed(2)} ${y(from(k)).toFixed(2)}`);
+      }
+      edge += j === i ? `M${ups[0]}h0` : `M${ups.join('L')}`;
+      band += `M${ups.join('L')}L${downs.join('L')}Z`;
+    }
+    if (band) {
+      bands += `<path class="${st.cls}" d="${band}" fill="${st.ink}" fill-opacity="${palette.token('--area-opacity')}"/>`
+        + `<path d="${edge}" fill="none" stroke="${st.ink}" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
+    }
+  }
   // One stop per slot, each sample's own colour; a gap carries the colour before it (nothing is
   // drawn there, so it only keeps the gradient from blending across the hole). A stop between two
   // of its own colour changes nothing and is left out.
@@ -229,6 +260,7 @@ function sparkline(series, opts) {
     // THE TARGET, a dashed rule at its own height: what this setup has reached, to be read against.
     + (rule != null ? `<line class="sparkline-target" x1="0" y1="${y(rule).toFixed(2)}" x2="${SPARKLINE_W}" y2="${y(rule).toFixed(2)}" vector-effect="non-scaling-stroke"/>` : '')
     + open
+    + bands
     + (fill ? `<path d="${fill}" fill="${ink}" fill-opacity="${palette.token('--area-opacity')}"/>` : '')
     + (quiet ? `<path class="sparkline-per-req" d="${quiet}" fill="none" stroke-width="1"
          stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>` : '')
@@ -955,20 +987,36 @@ const newestOf = (ring) => {
   return isNum(v) ? v : null;
 };
 
-/** KV: the pool filling, drawn from the probe history (`kv_pct`), with the tokens that occupancy is.
- *  The prefix hit rate over the last interval (`hit_pct`) — the cache the pool evicts as it fills — is
- *  the "prefix hit" pair in the row under the tiles (`prefixHitOf`). Tonight's failure, read together:
- *  occupancy climbing to 99 % while the hit rate fell to 0. */
+/** KV: the pool's two held shares, drawn from the probe history — what running requests hold (`kv_pct`) and what the
+ *  prefix cache holds for prefixes no request holds (`kv_cached_pct`), evicted only when the pool needs the room.
+ *  Operator, 2026-11-29, over "44 % · 0.98M / 2.23M" on a full pool: "KV equals sum of requests context in our panel
+ *  so it's clearly not attention state cached", then "Let's show both? not one?", then over two graphs: "is that one
+ *  memory pool? If so can't we simply have one graph with two area based on cache type?". So:
+ *
+ *    * the head: "44% · cached 56%", the in-use share on the load scale (as before: what requests hold is the
+ *      pressure; the cache gives its room back);
+ *    * ONE graph of the pool, 0-100 %: in use from the base, the cache stacked on it as a second area (`stacks`),
+ *      what is above them free — and with a KV tier in the host's RAM, a dashed VRAM line at 100 % and the tier's
+ *      fill as area above it, so a spill out of VRAM shows (operator: "add vram line, so we can see when it spills
+ *      outside of vram");
+ *    * the note: the engine's own used + cached / pool · free (`throughput.kv_cache`) — "0.98+1.25/2.23M · 1.2k free";
+ *    * an engine that publishes no cache count (vLLM, TensorFold): "cached —" with `kv_cache.cached_why` in its title and
+ *      no cache band — never an estimate, and no reason of the page's own.
+ *
+ *  The prefix hit rate over the last interval (`hit_pct`) is the "prefix hit" pair in the row under the tiles
+ *  (`prefixHitOf`). */
 function kvTile(s, b, hist) {
   const h = hist || {};
   const series = Array.isArray(h.kv_pct) ? h.kv_pct : [];
+  const cachedSeries = Array.isArray(h.kv_cached_pct) ? h.kv_cached_pct : [];
   const last = newestOf(series);
   const c = clusterViewOf(s, b);            // the pool of THIS card's cluster, never the selected one's
   // THE DENOMINATOR IS THE ENGINE'S OWN POOL while it reports one (`throughput.kv_pool`, read off its
   // cache_config_info). Before that it is the estimate for the model the pair runs — its pin at ITS
   // bytes per token — and with neither, no token figure at all: never another model's constant.
   const eff = c.effective || c.desired || {};
-  const engine = (((b || {}).throughput || {}).kv_pool || {}).tokens;
+  const kvPool = ((b || {}).throughput || {}).kv_pool || {};
+  const engine = kvPool.tokens;
   const pin = eff.kv_cache_memory || profileOf(c, eff.model_choice).kv_cache_memory;
   const tok = isNum(engine) && engine > 0 ? engine
     : poolOf(c, eff.model_choice, pin, eff.max_num_seqs, eff.max_model_len).tokens;
@@ -976,11 +1024,48 @@ function kvTile(s, b, hist) {
     return tile('kv', null, '', startingPair(s, b) ? '<span class="pending">starting</span>'
       : '<span class="stale">no KV reading</span>', series);
   }
+  const cachedPct = newestOf(cachedSeries);
+  // THE ENGINE'S OWN SLICES (`throughput.kv_cache`): used, cached, free as it counts them — never free derived from the
+  // rounded in-use share — and, where it publishes no cache count, its reason. No reason sent: none shown.
+  const kc = ((b || {}).throughput || {}).kv_cache || {};
+  const counted = [kc.used, kc.cached, kc.free].every(isNum);
+  const why = kc.cached_why || '';
   // BOTH the share and the size: a percentage alone hides the scale, and the scale is a setting —
   // 24 % of a 2.13M-token pool is not 24 % of a 1.71M one. Resident / pool, in millions of tokens.
   const M = (n) => `${(n / 1e6).toFixed(2)}M`;
-  const unit = tok ? `% · ${M(tok * last / 100)} / ${M(tok)}` : '%';
-  return tile('kv', Math.round(last), unit, null, series, { kind: 'load', max: 100, now: last });
+  // The note fits the tile's width at a phone's card (the demo audit measures it): the shares in millions without the
+  // unit but the pool's, and what is free in the unit its size wants — "0.98+1.25/2.23M · 1.2k free".
+  const m = (n) => (n / 1e6).toFixed(2);
+  const size = (n) => (n >= 1e6 ? `${m(n)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n));
+  const note = !tok ? ''
+    : counted ? `${m(kc.used)}+${m(kc.cached)}/${M(tok)} · ${size(kc.free)} free`
+      : `${M(tok * last / 100)} / ${M(tok)}`;
+  const colour = nowColour(last, series, { kind: 'load', max: 100 });
+  // ONE POOL, ONE GRAPH: in use from the base on the load scale, the cache stacked on it in one quiet colour (the rate
+  // scale's middle: a pool full of reusable prefixes gives its room back, it is not pressure), the room above them
+  // free. A cache not published draws no band — a gap, never an estimate.
+  const stacks = [{ series: cachedSeries, on: 'line', ink: rateColor(0.4), cls: 'sparkline-stack' }];
+  // A KV TIER IN THE HOST'S RAM (`throughput.kv_offload`, vLLM's OffloadingConnector) extends the axis past the VRAM
+  // pool: a dashed VRAM line at 100 % and the tier's fill (`history.kv_ram_pct`) as area above it, in the load scale's
+  // warn colour — a spill out of VRAM is pressure. In VRAM-pool percent, from the engine's own BYTES on both sides
+  // (`kv_pool.bytes`, `kv_offload.tier_gib`); with either unread, no tier is drawn — never a converted guess.
+  const off = kvOffloadOf(b);
+  const tierPct = off && isNum(off.tier_gib) && isNum(kvPool.bytes) && kvPool.bytes > 0
+    ? (100 * off.tier_gib * 2 ** 30) / kvPool.bytes : null;
+  if (tierPct !== null) {
+    const ram = Array.isArray(h.kv_ram_pct) ? h.kv_ram_pct : [];
+    stacks.push({ series: ram.map((v) => (isNum(v) ? (v * tierPct) / 100 : null)), on: 100, ink: scaleColor(0.6),
+                  cls: 'sparkline-spill' });
+  }
+  const axis = tierPct !== null ? { max: 100 + tierPct, rule: 100 } : { max: 100 };
+  const pool = graph(series, { cols: SPARKLINE_COLS, key: 'kv', stacks, ...axis, markText: (v) => `${Math.round(v)}%` });
+  const cachedText = isNum(cachedPct) ? `cached ${Math.round(cachedPct)}%` : 'cached —';
+  return `<div class="tile">
+    <div class="t-head" title="kv"><span class="t-label">kv</span>
+    <b class="t-val"${colour ? ` style="color:${colour}"` : ''}>${Math.round(last)}<span class="t-unit">% · <span${why ? ` title="${esc(why)}"` : ''}>${cachedText}</span></span></b></div>
+    ${pool}
+    <div class="t-note"${cutTitle(note)}>${note ? `<span class="t-sub">${note}</span>` : ''}</div>
+  </div>`;
 }
 
 /** THE KV TIER IN THE HOST'S RAM (`throughput.kv_offload`, throughput.py `kv_offload`): null where the engine runs

@@ -206,6 +206,16 @@ MODEL_INPUT_KEYS: tuple[tuple[str, str], ...] = (
 #: every engine that reports its pool's use itself.
 POOL_INPUT_KEYS: tuple[tuple[str, str], ...] = (("kv_stream_fill_sum", _GAUGE),)
 
+#: THE PREFIX CACHE'S SHARE OF THE POOL: tokens the engine keeps for prefixes no running request holds, evicted only
+#: when the pool needs the room (SGLang's radix cache, `sglang:kv_evictable_tokens`). `kv_cache_usage` counts only what
+#: running requests hold, so without this the cache reads as free. vLLM publishes no count of its cached-but-unreferenced
+#: blocks (its `kv_cache_usage_perc` counts them free; no family in any capture under tests/fixtures carries them):
+#: null there, never an estimate.
+#: Beside it, the engine's own counts of the other two slices — held by running requests, free — so the three tile the
+#: pool to the token (`kv_cache_usage` is the same in-use share as a fraction; a free figure derived from it rounded).
+CACHE_KEYS: tuple[tuple[str, str], ...] = (("kv_cached_tokens", _COUNT), ("kv_used_tokens", _COUNT),
+                                           ("kv_free_tokens", _COUNT))
+
 #: THE SPEECH FIGURES only a transcription service publishes (`TRANSCRIPTION_FAMILIES`): the seats and the queue it
 #: admits to, its answers by outcome, the audio it transcribed, and the GPU memory its process holds.
 SPEECH_KEYS: tuple[tuple[str, str], ...] = (
@@ -224,6 +234,7 @@ SCRAPE_KEYS: tuple[tuple[str, str], ...] = (
     *((key, _BUCKETS) for key in HISTOGRAM_BUCKETS.values()),
     *MODEL_INPUT_KEYS,
     *POOL_INPUT_KEYS,
+    *CACHE_KEYS,
     *SPEECH_KEYS,
     # The keys that are not figures: which convention produced `itl_sum` / `itl_count` above, and WHICH ENGINE
     # wrote the exposition — its vocabulary (`vllm` / `sglang`), as the server itself says what it is: a node this
@@ -511,6 +522,11 @@ SGLANG_FAMILIES: dict[str, tuple[tuple[str, tuple[str, frozenset[str]] | None, s
 
     # ── the pool the engine really allocated (vLLM puts these in `vllm:cache_config_info`'s labels) ──
     "sglang:max_total_num_tokens": (("kv_pool_tokens", None, _COUNT),),
+    # THE RADIX CACHE: token slots no running request holds, kept for their prefixes (`CACHE_KEYS`). In every capture
+    # kv_used + kv_evictable + kv_available == max_total_num_tokens, to the token.
+    "sglang:kv_evictable_tokens": (("kv_cached_tokens", None, _COUNT),),
+    "sglang:kv_used_tokens": (("kv_used_tokens", None, _COUNT),),
+    "sglang:kv_available_tokens": (("kv_free_tokens", None, _COUNT),),
     "sglang:num_pages": (("kv_pool_blocks", None, _COUNT),),
     "sglang:page_size": (("kv_block_tokens", None, _COUNT),),
     "sglang:kv_cache_memory_usage_gb": ((_KV_GIB, None, _GAUGE),),
@@ -836,6 +852,9 @@ TENSORFOLD_UNAVAILABLE = {
                     "TensorFold budgets its sequence memory itself and publishes no pool figure in /metrics"),
     **dict.fromkeys(("est_flops_total", "est_read_bytes_total", "est_write_bytes_total"),
                     "TensorFold publishes no FLOP or byte estimate"),
+    "kv_cached_tokens": "its prompt cache is per stream and publishes no token count of what it keeps",
+    **dict.fromkeys(("kv_used_tokens", "kv_free_tokens"),
+                    "no pool token counts: its streams' fills of their own windows (kv_cache_usage_ratio) only"),
     **dict.fromkeys(("prefix_queries_total", "prefix_hits_total"),
                     "its prompt cache's lookups are a log line ('info: prompt cache: …'), not a family; the tokens it "
                     "restored are (patch 0014 `prompt_tokens_cached_total`)"),
@@ -844,6 +863,16 @@ TENSORFOLD_UNAVAILABLE = {
                     "no per-step token or inter-token family (its time per output token is per REQUEST)"),
 }
 
+
+#: WHY THE PREFIX CACHE'S SHARE IS A GAP (`throughput.kv_cache.cached_why`), by the engine that wrote the exposition
+#: (its `engine` word) — the KV tile prints it where the cached graph would be. None: a scrape naming no engine.
+KV_CACHED_WHY = {
+    ENGINE_VLLM: "vLLM publishes no count of its cached-but-unreferenced blocks (kv_cache_usage_perc counts them free)",
+    ENGINE_SGLANG: "this SGLang's /metrics has no sglang:kv_evictable_tokens",
+    ENGINE_TENSORFOLD: TENSORFOLD_UNAVAILABLE["kv_cached_tokens"],
+    ENGINE_TRANSCRIPTION: "a transcription service keeps no KV cache",
+    None: "the scrape names no engine",
+}
 
 def parse_tensorfold_metrics(text: str) -> dict:
     """One scrape of TensorFold's `/metrics` as the canonical scrape — the same discipline as the others: a family it
