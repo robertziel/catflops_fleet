@@ -62,12 +62,12 @@ The API (all under `/power/`):
 |---|---|
 | `GET /power/button.js` | the control script (`application/javascript`, `nosniff`) |
 | `GET /power/api/state` | each box: `on` / `off` / `powering_off` / `waking` / `wake_timeout` (a TCP probe of its sshd) |
-| `POST /power/api/confirm` `{box, action}` | a single-use token, bound to user + box + action, that lasts 120 s. Also returns the consequences, the cluster state, `needs_cluster_ack`, and `needs_hold` / `hold_ms` (5000 for a power action, `null` for a clock one) |
-| `POST /power/api/execute` `{token, held_ms, ack_cluster}` | runs the action. **For a power action** the button must have been pressed and held for 5 s: `held_ms` ≥ 5000 (the client's own measurement), AND the token must be at least 5 s old when execute arrives — the server's own check, so a script cannot skip the wait. Either refusal (400 `hold_too_short` / `too_soon`) leaves the token usable. `ack_cluster: true` is required to power off a GB10 box while the cluster runs, or while its state is unknown |
+| `POST /power/api/confirm` `{box, action}` | a single-use token, bound to user + box + action, that lasts 120 s. Also returns the consequences, the cluster state, `needs_cluster_ack`, and `needs_hold` / `hold_ms` (1000 for a power action, `null` for a clock one) |
+| `POST /power/api/execute` `{token, held_ms, ack_cluster}` | runs the action. **For a power action** the button must have been pressed and held for 1 s: `held_ms` ≥ 1000 (the client's own measurement), AND the token must be at least 1 s old when execute arrives — the server's own check, so a script cannot skip the wait. Either refusal (400 `hold_too_short` / `too_soon`) leaves the token usable. `ack_cluster: true` is required to power off a GB10 box while the cluster runs, or while its state is unknown |
 
 The actions (`action` above), each with its own key and forced command on the box:
 
-| action | box | 5 s hold | what runs there |
+| action | box | 1 s hold | what runs there |
 |---|---|---|---|
 | `poweroff` | all | yes | `systemctl poweroff` |
 | `poweron` | box-a, box-b | yes | Wake-on-LAN from box-c; no ssh at all |
@@ -75,10 +75,10 @@ The actions (`action` above), each with its own key and forced command on the bo
 | `clock_limit_2300` | box-a, box-b | no | `nvidia-smi -lgc 300,2300` |
 | `clock_release` | box-a, box-b | no | `nvidia-smi -rgc` |
 
-A power action is confirmed by **pressing and holding** its button for 5 s: a bar fills across the
+A power action is confirmed by **pressing and holding** its button for 1 s: a bar fills across the
 button, letting go earlier cancels and empties it, and only a completed hold sends `execute`. (It
 replaced typing the box name, 2026-09-30.) The token is fetched when the dialog opens — before the
-hold can start — so an honest hold always clears the server's 5 s token-age check. A clock change
+hold can start — so an honest hold always clears the server's 1 s token-age check. A clock change
 needs no hold: it is reversible, applies in place and drops no request — the confirm token, the
 Origin rules and a 10 s per-box window are its guards. `/power/api/state` carries, per GB10 box,
 `clock.applied` and `clock.applied_mhz` (which cap this panel last set, `null` after a restart),
@@ -100,7 +100,7 @@ is not the operator's; someone who steals the service's ssh key; a replayed or d
 | B2 | edge nginx → frps → frpc → service | the `X-Power-User` and `X-Power-Gate` headers | nginx **sets** both, replacing any client-sent value (e2e: a forged `X-Power-User: mallory` never reaches the audit log). frps `vhost_http_port` 8082 is bound to 127.0.0.1 on the edge, and the frp token guards registration |
 | B3 | other processes on box-c → service at 127.0.0.1:8016 | nothing | the service refuses every request without the gate secret (a 32-byte random value, checked with `hmac.compare_digest`). An empty secret file makes it refuse everything. Only host-network containers can reach 127.0.0.1 at all |
 | B4 | browser (other origins) → service | nothing | POST only; `Content-Type: application/json` or 415 (no CORS-simple form post can send it); `Origin` must be `https://vllm.example.com`; `Sec-Fetch-Site`, when present, must be `same-origin`; body ≤ 4 KiB. These are CSRF rules for *browsers*: a native client holding the password (the Fleet iPhone app) sets `Origin` itself and sends no `Sec-Fetch-Site`, which is what any password holder could do anyway (B1, residual risks) |
-| B5 | one hold → one action | the confirm token; the hold | a token lasts 120 s, is single-use and is bound to user + box + action. A power action needs a 5 s hold: `held_ms` ≥ 5000 (reported by the client, so only an attestation) AND a token at least 5 s old (measured by the server, from issue to execute — the part a client cannot shorten). A too-short hold does not burn the token. Rate limits: 10 confirms per minute, 1 execute per box per minute |
+| B5 | one hold → one action | the confirm token; the hold | a token lasts 120 s, is single-use and is bound to user + box + action. A power action needs a 1 s hold: `held_ms` ≥ 1000 (reported by the client, so only an attestation) AND a token at least 1 s old (measured by the server, from issue to execute — the part a client cannot shorten). A too-short hold does not burn the token. Rate limits: 10 confirms per minute, 1 execute per box per minute |
 | B6 | service → box (ssh) | the box's host key; the service's key | `StrictHostKeyChecking=yes` with a pinned `known_hosts` (fingerprints matched against `~/.ssh/known_hosts`); `-F none`, `IdentitiesOnly`, no agent, no forwarding, `BatchMode` |
 | B7 | ssh key → root on the box | **only** `systemctl poweroff`, and on a GB10 box `nvidia-smi -lgc 300,2200` / `-lgc 300,2300` / `-rgc` | `authorized_keys`: one line per action, `restrict,from="<box-c's cable address>",command="sudo -n <that one command>"` — the action IS the key, so a client chooses neither the command nor the frequency, and one cap's key cannot set the other's. `sudoers.d/fleet-power` lists exactly those argv (the comma escaped: `-lgc 300\,2200`). The `fleet-power` user has no password (`*`). Proven on a fake box built by the real `host-setup.sh`: a hostile command still runs only the forced one; `-W` forwarding, a pty, `reboot`, `poweroff --force`, `/bin/sh`, `nvidia-smi -lgc 300,3000`, `-lgc 300,2250`, `nvidia-smi -i 0 -lgc 300,2200`, `nvidia-smi -r`, a bare `nvidia-smi`, a different source address and another key are all refused |
 | B8 | the service container | its own files only | uid 1000, `read_only`, `cap_drop: ALL`, `no-new-privileges`. WoL is an unprivileged UDP broadcast. The keys are mounted read-only from `~/.config/fleet-power/keys` (700/600, not in git) |
@@ -109,9 +109,9 @@ is not the operator's; someone who steals the service's ssh key; a replayed or d
 
 **Residual risks (accepted, stated):**
 - Anyone with the gateway's basic-auth password can power the boxes off, just as they can already
-  stop the cluster. The 5 s hold and the token defend against accidents and CSRF, not against
-  the password holder: a script with the password can confirm, wait 5 s and execute with
-  `held_ms: 5000`. The server's token-age check only guarantees that *someone waited* 5 s between
+  stop the cluster. The 1 s hold and the token defend against accidents and CSRF, not against
+  the password holder: a script with the password can confirm, wait 1 s and execute with
+  `held_ms: 1000`. The server's token-age check only guarantees that *someone waited* 1 s between
   asking and acting — which is exactly what the typed name guaranteed too (a slip cannot power a
   box off), no more.
 - `user` is in the `docker` group on all three boxes, which is root-equivalent. A process
@@ -120,7 +120,7 @@ is not the operator's; someone who steals the service's ssh key; a replayed or d
   can only ask sudo a question.
 - The Fleet iPhone app (`FleetStats`, "Power" rows in its box sections) is a second client of the
   same API with the same basic-auth login baked into its build (`Secrets.xcconfig`). A lost,
-  unlocked phone is a password holder. It shows the same consequences and the same 5 s hold; a
+  unlocked phone is a password holder. It shows the same consequences and the same 1 s hold; a
   running cluster is acknowledged by the hold itself after a warning shown above the button.
 - The 401 page nginx returns for `/` without credentials also gets the injected `<script>` tag,
   because sub_filter doesn't look at the status. The script's own request is then refused with a

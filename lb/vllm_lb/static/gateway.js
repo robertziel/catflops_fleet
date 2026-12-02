@@ -4759,7 +4759,7 @@ function paint(el, html) {
 
 // ── press and hold ─────────────────────────────────────────────────────────────
 // Start, Stop and the test swarm must not happen by accident, so each fires only once its button has
-// been PRESSED AND HELD — 5 s for the cluster, 3 s for a swarm, 1 s for a request's kill × (the app's
+// been PRESSED AND HELD — CLUSTER_HOLD_MS for the cluster, 3 s for a swarm, 1 s for a request's kill × (the app's
 // `HoldToConfirm`; the same gesture the power control uses, power/fleet_power/static/button.js). A track along the
 // bottom fills while it is held and the label counts the seconds down; letting go, sliding off, losing focus or
 // Escape cancels, and nothing is sent. A plain click does nothing but say so. The fill is driven by the
@@ -4772,12 +4772,27 @@ const reducedMotion = () => !!(window.matchMedia && window.matchMedia('(prefers-
 
 /** How full a hold's fill is `held` ms into a hold of `ms`: the clock's own fraction — a sweep — or, under
  *  prefers-reduced-motion, STATIC STEPS: one per whole second of a hold of seconds, and for a hold of a second or
- *  less (the kill ×) one half step from the press until it fires — a hold that showed nothing at all for its whole
+ *  less (the cluster's Start / Stop, the kill ×) one half step from the press until it fires — a hold that showed nothing at all for its whole
  *  second would read as a press that did nothing. */
+/** What a held button says `held` ms into a hold of `ms`: the whole seconds left — or, for a hold of a second or
+ *  less, just "Hold…", since a "1" that never changes counts nothing. */
+function holdCountdown(held, ms) {
+  return ms <= 1000 ? 'Hold…' : `Hold… ${Math.ceil((ms - held) / 1000)}`;
+}
+
+/** What a hold let go too early says: the whole hold, its number and unit kept on one line (a no-break space). */
+function holdTooEarly(ms) {
+  return `Let go too early — hold for ${ms / 1000}\u00a0s`;
+}
+
 function holdProgress(held, ms, reduced) {
   if (!reduced) return held / ms;
   return ms <= 1000 ? 0.5 : Math.floor(held / 1000) * 1000 / ms;
 }
+
+/** Start / Stop of a server: a hold long enough to stop a stray click, short enough not to wait on. Its titles and
+ *  the test pinning index.html's pill (tests/cluster_hold.node.js) read it here. */
+const CLUSTER_HOLD_MS = 1000;
 
 function holdButton(btn, ms, onDone) {
   const part = (cls) => (btn.querySelector ? btn.querySelector(cls) : null);
@@ -4795,7 +4810,7 @@ function holdButton(btn, ms, onDone) {
       return;
     }
     fill(holdProgress(held, ms, reducedMotion()));
-    say(`Hold… ${Math.ceil((ms - held) / 1000)}`);
+    say(holdCountdown(held, ms));
     raf = requestAnimationFrame(frame);
   }
   function start(e) {
@@ -4812,7 +4827,7 @@ function holdButton(btn, ms, onDone) {
     if (!t0) return;
     stop(); fill(0);
     if (quiet === true) { say(btn.dataset.label || ''); return; }
-    say(`Let go too early — hold for ${ms / 1000} s`);
+    say(holdTooEarly(ms));
     hint = setTimeout(() => { if (!t0) say(btn.dataset.label || ''); }, 1800);
   }
   const isKey = (e) => e.key === ' ' || e.key === 'Enter';
@@ -4847,7 +4862,7 @@ function setHold(btn, label, disabled, kind) {
 }
 
 /** Why a Start cannot be sent with the selection on screen, in words — or null. The same checks
- *  `toggleCluster` makes before it posts, made while the button is still unheld: five seconds of
+ *  `toggleCluster` makes before it posts, made while the button is still unheld: a second of
  *  holding must never end in "that number is out of range". */
 function startProblem(c) {
   const seqs = shownOf('max_num_seqs');
@@ -4985,8 +5000,8 @@ function renderPrimary(c) {
     el.textContent = why;
     el.hidden = !why;
     el.classList.toggle('bad', !!why);
-    toggle.title = on ? 'Press and hold 5 s: the node finishes what it serves, then its host stops it'
-      : 'Press and hold 5 s: its host starts the node with the model and settings chosen above';
+    toggle.title = on ? `Press and hold ${CLUSTER_HOLD_MS / 1000} s: the node finishes what it serves, then its host stops it`
+      : `Press and hold ${CLUSTER_HOLD_MS / 1000} s: its host starts the node with the model and settings chosen above`;
     return;
   }
   const stop = (c.desired || {}).mode === 'cluster';
@@ -4999,11 +5014,11 @@ function renderPrimary(c) {
   el.textContent = caption;
   el.hidden = !caption;
   el.classList.toggle('bad', !!bad);
-  toggle.title = !stop ? 'Press and hold 5 s: starts the model and settings chosen above'
-    : (state === 'running' ? 'Press and hold 5 s: the ranks come down, then its boxes are released'
+  toggle.title = !stop ? `Press and hold ${CLUSTER_HOLD_MS / 1000} s: starts the model and settings chosen above`
+    : (state === 'running' ? `Press and hold ${CLUSTER_HOLD_MS / 1000} s: the ranks come down, then its boxes are released`
       : (NEEDS_OPERATOR.includes(state)
-        ? 'Press and hold 5 s: brings its ranks down and releases its boxes; then Start again'
-        : 'Press and hold 5 s: cancels the start — the ranks come down, then its boxes are released'));
+        ? `Press and hold ${CLUSTER_HOLD_MS / 1000} s: brings its ranks down and releases its boxes; then Start again`
+        : `Press and hold ${CLUSTER_HOLD_MS / 1000} s: cancels the start — the ranks come down, then its boxes are released`));
 }
 
 /** THE MODEL LINE of the card: the model served or being brought up, with its launch facts and the
@@ -7642,7 +7657,7 @@ function keysRender(onKeyRoute) {
 
 
 if ($('cluster-panel')) {
-  holdButton($('cluster-toggle'), 5000, toggleCluster);
+  holdButton($('cluster-toggle'), CLUSTER_HOLD_MS, toggleCluster);
   holdButton($('kv-clear'), KV_CLEAR_HOLD_MS, () => {
     const c = theCluster(lastStatus);
     const scope = c.name ? kvClearScope(c, lastStatus) : null;

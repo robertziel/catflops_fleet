@@ -15,7 +15,7 @@ def confirm(app, box="box-b", action="poweroff", **hdrs):
 
 
 def execute(app, token, held_ms=HOLD_MS, wait=HOLD_S, **extra):
-    """What an honest client does: hold for 5 s (the fake clock moves on by `wait`), then send the
+    """What an honest client does: hold for 1 s (the fake clock moves on by `wait`), then send the
     token with the hold it measured."""
     app.clock.t += wait
     body = {"token": token, "held_ms": held_ms}
@@ -106,12 +106,12 @@ def test_unknown_path_is_404(tmp_path):
 
 # ── the confirmation step ───────────────────────────────────────────────────────────────────
 
-def test_confirm_then_execute_after_a_5s_hold_powers_off(tmp_path):
+def test_confirm_then_execute_after_a_1s_hold_powers_off(tmp_path):
     runner = FakeRunner()
     app = make_app(tmp_path, runner=runner)
     status, body = confirm(app)
     assert status == 200 and body["box"] == "box-b"
-    assert body["needs_hold"] is True and body["hold_ms"] == 5000 == HOLD_MS
+    assert body["needs_hold"] is True and body["hold_ms"] == 1000 == HOLD_MS
     assert body["token"] and body["expires_in"] > 0
     assert runner.calls == []                         # asking for a token does nothing
     status, out = execute(app, body["token"])
@@ -126,9 +126,9 @@ def test_the_box_name_no_longer_has_to_be_typed(tmp_path):
     assert execute(app, confirm(app)[1]["token"], typed="not-the-box")[0] == 200
 
 
-@pytest.mark.parametrize("held", [None, 0, 4999, 4999.9, -5000, "5000", True, [5000], {"ms": 5000},
+@pytest.mark.parametrize("held", [None, 0, 999, 999.9, -1000, "1000", True, [1000], {"ms": 1000},
                                   float("nan"), float("inf"), float("-inf")])
-def test_execute_needs_a_reported_hold_of_5_seconds(tmp_path, held):
+def test_execute_needs_a_reported_hold_of_1_second(tmp_path, held):
     runner = FakeRunner()
     app = make_app(tmp_path, runner=runner)
     token = confirm(app)[1]["token"]
@@ -150,18 +150,18 @@ def test_a_hold_reported_as_a_huge_number_is_just_a_long_hold(tmp_path):
 
 def test_the_server_enforces_the_wait_a_token_younger_than_the_hold_is_refused(tmp_path):
     """A script can claim any `held_ms`; it cannot make the token older. The token is issued before
-    the hold starts, so an honest 5 s hold always clears this."""
+    the hold starts, so an honest 1 s hold always clears this."""
     runner = FakeRunner()
     app = make_app(tmp_path, runner=runner)
     token = confirm(app)[1]["token"]
-    status, out = execute(app, token, wait=0)                    # claims 5000 ms, sent at once
+    status, out = execute(app, token, wait=0)                    # claims 1000 ms, sent at once
     assert status == 400 and out["error"]["type"] == "too_soon", out
     assert "0.0 s old" in out["error"]["message"]
-    status, out = execute(app, token, wait=4.99)                 # still short of 5 s
+    status, out = execute(app, token, wait=0.99)                 # still short of 1 s
     assert status == 400 and out["error"]["type"] == "too_soon"
-    assert "4.9 s old" in out["error"]["message"]                # never rounded up to "5.0"
+    assert "0.9 s old" in out["error"]["message"]                # never rounded up to "1.0"
     assert runner.calls == []
-    assert execute(app, token, wait=0.01)[0] == 200              # 5.00 s: the same token works
+    assert execute(app, token, wait=0.01)[0] == 200              # 1.00 s: the same token works
     assert len(runner.calls) == 1
 
 
@@ -170,7 +170,7 @@ def test_a_refused_hold_does_not_burn_the_token(tmp_path):
     runner = FakeRunner()
     app = make_app(tmp_path, runner=runner)
     token = confirm(app)[1]["token"]
-    assert execute(app, token, held_ms=1200)[0] == 400
+    assert execute(app, token, held_ms=999)[0] == 400
     assert execute(app, token, held_ms=HOLD_MS)[0] == 200
     assert len(runner.calls) == 1
 
@@ -180,7 +180,7 @@ def test_a_power_on_needs_the_hold_too(tmp_path):
     app = make_app(tmp_path, wol=wol, probe=FakeProbe({"box-a": True, "box-b": False, "box-c": True}))
     token = confirm(app, action="poweron")[1]["token"]
     assert execute(app, token, held_ms=10)[0] == 400
-    assert execute(app, confirm(app, action="poweron")[1]["token"], wait=1)[0] == 400
+    assert execute(app, confirm(app, action="poweron")[1]["token"], wait=0.5)[0] == 400
     assert wol.sent == []
     assert execute(app, token)[0] == 200
     assert wol.sent == ["box-b"]
@@ -393,7 +393,7 @@ def test_refusals_are_audited_too(tmp_path):
     confirm(app, box="edge")
     token = confirm(app)[1]["token"]
     execute(app, token, wait=0)                  # at once: too soon (and the hold is fine)
-    execute(app, token, held_ms=300)             # 5 s later: old enough, but let go too early
+    execute(app, token, held_ms=300)             # 1 s later: old enough, but let go too early
     results = [(l["event"], l["result"]) for l in audit_lines(tmp_path)]
     assert ("confirm", "refused:origin") in results
     assert ("confirm", "refused:unknown_box") in results

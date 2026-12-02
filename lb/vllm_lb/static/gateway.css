@@ -1344,7 +1344,7 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; b
 .cluster-estimate .est-shared { padding-left: .5rem; border-left: 2px solid rgba(var(--warn-rgb), .55); }
 
 /* ── press and hold ─────────────────────────────────────────────────────── */
-/* The app's `HoldToConfirm`, prominent: the icon in the action's tint, the title, a tinted "hold 5 s"
+/* The app's `HoldToConfirm`, prominent: the icon in the action's tint, the title, a tinted "hold 1 s"
    pill and a track along the bottom that the hold fills — visible before any press, so the hold is
    announced rather than discovered. Start is green; Stop is the expensive direction — a cold start is
    most of an hour — and wears red; a test swarm reconfigures nothing and wears blue. */
