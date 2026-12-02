@@ -69,6 +69,12 @@ clusters:                           # one engine across ranks; TP is the serving
                                     # default; leave the key out. run_at_boot (true/false) is required per cluster when
                                     # several.
     ranks:                          # HEAD FIRST: rank 0 serves the API
+                                    # kv_offload (OPTIONAL, per rank): where its KV disk tier (kv_offload_gib) is written.
+                                    # Absent: a Start with a tier is refused. dir: its folder there; mount: the filesystem
+                                    # that must be MOUNTED under it ("/" = the box's root); disk: the box whose disk it
+                                    # is — ranks on one disk need the SUM of their tiers free; ram_gb (SGLang only, required
+                                    # there): the GB of pinned RAM its pages pass through. Another box's, over a mount:
+                                    #   kv_offload: {dir: /mnt/box-a/kv-tier, mount: /mnt/box-a, disk: box-a, ram_gb: 8}
       - {box: box-a, interconnect: 198.51.100.1}   # the address the ranks talk over (ssh clusters only)
       - {box: box-b, interconnect: 198.51.100.2}
 
@@ -85,6 +91,9 @@ checkpoints:
   qwen3.8-flash-next-sglang: {path: qwen38-flash-next-cluster/Qwen3.8-Flash-Next-hibrid48, uncensored: qwen38-flash-next-cluster/Qwen3.8-Flash-Next-hibrid48_uncensored}
   qwen3.8-flash-next-tensorfold-nvfp4: {path: tensorfold-hf/hub/models--nvidia--Qwen3.8-Flash-Next-NVFP4/snapshots/fc694b54fb0174e0913e6adf86691ef85a4ead47}
   qwen3.8-flash-next-tensorfold-mlx-mtp: {path: tensorfold-hf/hub/models--TensorFold--Qwen3.8-Flash-Next-MLX-4bit-MTP/snapshots/2b170fa6309d5d1ee380b35636075fac7945f286}
+  qwen3.8-27b-tensorfold-nvfp4: {path: Qwen3.8-27B-NVFP4, uncensored: Qwen3.8-27B-NVFP4_uncensored, draft: Qwen3.8-27B-DFlash2}
+  qwen3.8-27b-tensorfold-mlx: {path: Qwen3.8-27B-MLX-4bit, draft: Qwen3.8-27B-DFlash2}
+  inkling-2-mini-tensorfold-nvfp4: {path: Inkling-2-Mini, uncensored: Inkling-2-Mini-Derisked, draft: Inkling-2-Mini-DFlash2}
   qwen3.8-27b-nvidia-nvfp4: {path: Qwen3.8-27B-NVFP4, uncensored: Qwen3.8-27B-NVFP4_uncensored}
   qwen3.8-27b-nvfp4: {path: base.qwen3.8-dense-nvfp4-vllm}
   qwen3.8-27b-dflash2: {path: dflash2-27b-tp2/Qwen3.8-27B-NVFP4-bf16head, draft: dflash2-27b-tp2/Qwen3.8-27B-DFlash2}

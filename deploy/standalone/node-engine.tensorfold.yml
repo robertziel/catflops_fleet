@@ -1,0 +1,55 @@
+# deploy/standalone/node-engine.tensorfold.yml -- the node runs TensorFold (EDGE_NODE_ENGINE=tensorfold): `tensorfold
+# serve` on ONE card, the MiaAI-Lab Qwen3.8-27B recipe (github.com/MiaAI-Lab/Qwen3.8-27B-DGX-Spark-TensorFold @ c11ff13,
+# Apache-2.0: TensorFold v0.6.0 + its five patches), with the launch's figures (fleet.py TensorfoldEngine.env_lines).
+# up.sh adds this file when the launch choice's catalog `node_engine` is tensorfold. Never started on its own.
+#
+# It REPLACES node.yml's vLLM entrypoint and command; the port, the checkpoint mount (/models), the limits, the network
+# and the card are the node's. Two of the recipe's defaults are not taken: its KV pool `auto` (whatever is free: the
+# launch names the pool) and its memory reserve of 0 (unset here: the engine's own, a tenth of RAM and at least 4 GiB —
+# on unified memory running out freezes the box).
+services:
+  node:
+    environment:
+      HF_HUB_OFFLINE: "1"
+      TENSORFOLD_NO_UPDATE_CHECK: "1"
+      # The recipe's FP8 attention cache (patch 0003) and pinned pool (patch 0005): both are read by the image alone.
+      TENSORFOLD_KV_DTYPE: fp8
+      TENSORFOLD_KV_POOL_GIB: "${EDGE_NODE_KV_POOL_GIB:?set in deploy/standalone/.env}"
+      # OPTIONAL: empty passes no flag. Images, on a checkpoint that takes them (--vision).
+      EDGE_NODE_VISION:
+    ulimits: {memlock: -1, stack: 67108864}
+    volumes:
+      # The CUDA kernels it compiles at the first start (minutes): kept, or every start pays them.
+      - tensorfold-cache:/cache
+    # A shell that adds the optional flag ONLY when its variable holds a value (a compose list cannot drop an item).
+    # `$$` is compose's escape -- the container's shell reads the variable, compose does not. The drafter is NAMED:
+    # `--drafter auto` finds nothing in an offline container and serves undrafted.
+    # EDGE_NODE_TF_FLAGS: the image's OWN serve defaults, baked into its ENV and word-split here (the inkling2 tree's
+    # `--thinking` default and its `--kv-cache fp8`, which its tree takes as a flag rather than the 27B image's
+    # TENSORFOLD_KV_DTYPE env). Unset or empty (the 27B image) adds nothing.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'exec nice -n "$$EDGE_NODE_NICE" tensorfold "$$@" $${EDGE_NODE_TF_FLAGS} $${EDGE_NODE_VISION:+--vision}'
+      - tensorfold-serve
+    command:
+      - serve
+      - "/models/${EDGE_NODE_MODEL:?set in deploy/standalone/.env}"
+      - --drafter
+      - "/models/${EDGE_NODE_DRAFT:?set in deploy/standalone/.env}"
+      - --name
+      - "${EDGE_NODE_SERVED_NAME:?set in deploy/standalone/.env}"
+      - --context
+      - "${EDGE_NODE_MAX_MODEL_LEN:?set in deploy/standalone/.env}"
+      - --parallel
+      - "${EDGE_NODE_MAX_NUM_SEQS:?set in deploy/standalone/.env}"
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --backend
+      - cuda
+      - --no-update-check
+
+volumes:
+  tensorfold-cache:

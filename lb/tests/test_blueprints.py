@@ -124,7 +124,7 @@ def test_a_knob_the_engine_does_not_take_must_be_null():
     raw["knobs"].update(kv_cache_memory=18_000_000_000)
     with pytest.raises(ValueError, match="knobs.ple_replicate must be null: the PLE placement"):
         checked("sglang-try", raw)
-    raw["knobs"].update(kv_offload_gib=None, long_prefill_token_threshold=None, ple_replicate=None)
+    raw["knobs"].update(long_prefill_token_threshold=None, ple_replicate=None)
     checked("sglang-try", raw)                                 # every refused knob null: it is complete
 
 

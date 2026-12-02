@@ -193,6 +193,80 @@ KV_AUTO = "auto"
 KV_OFFLOAD_GIB_RANGE = (0, 512)
 
 
+#: THE RANGED KNOBS of a selection, each with the range the page may ask for (`parse_settings`).
+RANGED_KNOBS = (("max_num_batched_tokens", MAX_NUM_BATCHED_TOKENS_RANGE),
+                ("num_speculative_tokens", NUM_SPECULATIVE_TOKENS_RANGE),
+                ("kv_cache_memory", KV_CACHE_MEMORY_RANGE),
+                ("kv_offload_gib", KV_OFFLOAD_GIB_RANGE),
+                ("long_prefill_token_threshold", LONG_PREFILL_TOKEN_THRESHOLD_RANGE))
+#: What each ranged knob's 0 means, said in its refusal.
+_ZERO_MEANS = {"num_speculative_tokens": " (0 turns speculation off)", "kv_offload_gib": " (0 turns the disk tier off)",
+               "long_prefill_token_threshold": " (0 turns it off)"}
+
+
+def parse_settings(body: dict) -> tuple[dict, str]:
+    """THE ONE PARSER of a selection's settings as a client posts them — `(settings, "")`, or `({}, the refusal)` for
+    the first value of the wrong type or out of range. Read by the switch (POST /lb/clusters/<name>, proxy
+    `_switch_apply`) and by the deployment's saved default (saved_default.py), so a default can only hold what a Start
+    could be sent. A key left out stays out (the switch keeps what it stores); null is the default. Only the TYPE and
+    the page's range are checked here: whether the model takes a value is `DesiredStore.check`'s."""
+    settings: dict = {}
+    for key in ("max_num_seqs", "max_model_len"):
+        value = body.get(key)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int):
+            return {}, f"`{key}` must be an integer"
+        settings[key] = value
+    for key, (lo, hi) in RANGED_KNOBS:
+        if key not in body:
+            continue                                  # left out: the stored value stays
+        value = body[key]
+        if key == "kv_cache_memory" and value == KV_AUTO:
+            settings[key] = KV_AUTO                   # sized by the Start, from what the boxes report
+            continue
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi):
+            return {}, (f"`{key}` must be an integer from {lo} to {hi}" + _ZERO_MEANS.get(key, "")
+                        + (f", \"{KV_AUTO}\" to size it to what the boxes have left" if key == "kv_cache_memory" else "")
+                        + ", or null for the default")
+        settings[key] = value
+    # WHERE THE PLE TABLE LIVES — true/false, or null for the model's own placement. Not a range, so it is checked for
+    # its type here and for nothing else: what it COSTS is the start gate's business.
+    if "ple_replicate" in body:
+        value = body["ple_replicate"]
+        if value is not None and not isinstance(value, bool):
+            return {}, "`ple_replicate` must be true, false, or null for the model's default"
+        settings["ple_replicate"] = value
+    # THE KV CACHE DTYPE — a dtype name, or null for the profile's own. Whether the model's engine image runs it on
+    # these cards is the switch's refusal (409, the image's own words); here only its type.
+    if "kv_cache_dtype" in body:
+        value = body["kv_cache_dtype"]
+        if value is not None and not isinstance(value, str):
+            return {}, "`kv_cache_dtype` must be a dtype name (e.g. fp8_e4m3, nvfp4), or null for the profile's own"
+        settings["kv_cache_dtype"] = value
+    # WHICH CHECKPOINT — true (the model's uncensored twin), false (the original), or null for the model's default.
+    # Whether the model HAS a twin is the switch's refusal (409), like a depth for a model with no drafter.
+    if "uncensored" in body:
+        value = body["uncensored"]
+        if value is not None and not isinstance(value, bool):
+            return {}, "`uncensored` must be true, false, or null for the model's default checkpoint"
+        settings["uncensored"] = value
+    # THE ESTIMATE, THE OPERATOR'S EXPLICIT CHOICE (docs/design/engines.md): true starts a model never measured on these
+    # cards sized by memory_estimate's computation from its config.json — labelled "estimated" everywhere. Whether the
+    # model IS unmeasured here, and can be estimated, is the switch's refusal (409); here only its type.
+    if "estimated" in body:
+        value = body["estimated"]
+        if not isinstance(value, bool):
+            return {}, "`estimated` must be true or false"
+        settings["estimated"] = value
+    choice = body.get("model_choice")
+    if choice is not None:
+        if not isinstance(choice, str) or not choice.strip():
+            return {}, "`model_choice` must be a model id"
+        settings["model_choice"] = choice
+    return settings, ""
+
+
 def limits_view() -> dict:
     """`cluster.limits` in /lb/status — what the page may ask for, as the ONE place both publishers of the
     cluster view (the Hub before the loop's first tick, and the loop) read it from."""
@@ -245,6 +319,22 @@ def generation_of(purpose) -> int | None:
 
 
 @dataclass(frozen=True)
+class KvOffload:
+    """WHERE a rank's disk tier lives (fleet `ranks[].kv_offload`; `kv_offload_gib` says how big): the folder on its
+    box, the filesystem that must be mounted under it, and the box whose disk that is — a rank may write to another
+    box's disk over a mount, and two ranks on one disk need both tiers' GiB of it."""
+
+    dir: str
+    mount: str
+    disk: str
+    #: How many of the cluster's ranks write to `disk` (counted by the fleet loader, never typed).
+    disk_ranks: int
+    #: SGLang's tier only: the pinned RAM buffer its pages pass through, in GB (--hicache-size). None = not named, and
+    #: an SGLang Start with a tier is refused: unsized, the engine pins 2x its device pool.
+    ram_gb: int | None = None
+
+
+@dataclass(frozen=True)
 class ClusterHost:
     #: The broker lane label (`box-a-gpu`) — what a claim stamps into the reservation's `claimed_by`.
     label: str
@@ -255,6 +345,8 @@ class ClusterHost:
     ssh_target: str = ""
     #: The address its rank talks to the other rank on — pair-link, the 2x200 Gb bond (`192.0.2.201`). "" = no peer.
     interconnect: str = ""
+    #: Where its rank's disk tier is written; None = the fleet names none, so no tier starts here.
+    kv_offload: KvOffload | None = None
 
 
 def parse_hosts(spec: str) -> tuple[ClusterHost, ...]:
@@ -277,8 +369,14 @@ class Desired:
     #: Bumped on every Start. A rank carries the generation it was launched for, so a rank of
     #: an older generation is replaced and a Stop/Start pair is a real restart.
     generation: int = 0
-    max_num_seqs: int = 16
-    max_model_len: int = 262144
+    #: THE CONCURRENCY AND THE CONTEXT — the model's: every cluster row states both (`catalog._spec`'s tuned), and a
+    #: switch that names a model always holds numbers for them (`DesiredStore.defaults_for`). None ONLY while the
+    #: switch holds no model — a deployment whose fleet `choices` leave the catalog's default out — because then no
+    #: model's figure applies. They used to default to 16 and 262,144, numbers nobody measured for any
+    #: model: the page preselected 16 seats beside the picked model's "default 6 · measured". A Start always names a
+    #: model (`ModelCatalog.choice` refuses none) and so always stores that model's own.
+    max_num_seqs: int | None = None
+    max_model_len: int | None = None
     #: The cluster's ModelChoice: the ModelSpec id its ranks launch (vllm_lb/catalog.py). None only when the
     #: catalog could not load and has no default — and then no Start can be taken.
     model_choice: str | None = None
@@ -533,8 +631,8 @@ class DesiredStore:
             choice = raw.get("model_choice")
             out = Desired(mode=CLUSTER_MODE if raw.get("mode") == CLUSTER_MODE else CLASSIC,
                           generation=int(raw.get("generation", 0)),
-                          max_num_seqs=int(raw.get("max_num_seqs", self._default.max_num_seqs)),
-                          max_model_len=int(raw.get("max_model_len", self._default.max_model_len)),
+                          max_num_seqs=_override(raw.get("max_num_seqs", self._default.max_num_seqs)),
+                          max_model_len=_override(raw.get("max_model_len", self._default.max_model_len)),
                           model_choice=str(choice) if choice else self._default.model_choice,
                           max_num_batched_tokens=_override(raw.get("max_num_batched_tokens")),
                           num_speculative_tokens=_override(raw.get("num_speculative_tokens")),
@@ -813,8 +911,10 @@ class DesiredStore:
     def defaults_for(self, model_choice) -> Desired:
         """WHAT THIS MODEL IS OFFERED when the operator has chosen nothing: its own start input — its cluster
         LaunchProfile's `TunedSetup`, which every cluster row states the seats and context in (`catalog._spec`;
-        the gateway-wide LB_CLUSTER_MAX_NUM_SEQS / LB_CLUSTER_MAX_MODEL_LEN are retired, 2026-10-29). Only a model
-        choice the catalog does not know — which no Start can take — reads the default row's.
+        the gateway-wide LB_CLUSTER_MAX_NUM_SEQS / LB_CLUSTER_MAX_MODEL_LEN are retired, 2026-10-29). A model
+        choice the catalog does not know — which no Start can take — states nothing: None for both, never another
+        row's figures. A row the catalog knows that states neither is a broken catalog
+        (`catalog._spec` refuses one), and is refused here too, naming it: no number is made up for it.
 
         The two nullable knobs stay NULL here: the prefill budget and the drafter's depth are resolved at
         launch, from the same `TunedSetup`, by `cluster_exec.resolved_launch` — so one tuned figure is never
@@ -829,10 +929,13 @@ class DesiredStore:
         profile = spec.profile(CLUSTER_MODE) if spec is not None else None
         tuned = profile.tuned if profile is not None else None
         stated = tuned.stated if tuned is not None else {}
+        if profile is not None and not all(k in stated for k in ("max_num_seqs", "max_model_len")):
+            raise ValueError(f"{spec.id} states no tuned max_num_seqs and max_model_len for the cluster: there is no "
+                             "measured concurrency and context to offer it")
         return replace(self._base,
                        model_choice=model_choice if model_choice is not None else self._base.model_choice,
-                       max_num_seqs=stated.get("max_num_seqs", self._base.max_num_seqs),
-                       max_model_len=stated.get("max_model_len", self._base.max_model_len),
+                       max_num_seqs=stated.get("max_num_seqs"),
+                       max_model_len=stated.get("max_model_len"),
                        # Which checkpoint a Start of this model launches when the operator names none.
                        uncensored=spec.uncensored_default if spec is not None else None)
 
@@ -887,7 +990,7 @@ class DesiredStore:
                                 seqs_range=MAX_NUM_SEQS_RANGE)
         else:
             room = _call_fits(self._fits, ctx, pool, per_token, spec)
-        if seqs <= room:
+        if room is None or seqs <= room:
             return ""
         return (f"KV pool holds {room} x {ctx:,}-token requests: concurrency {seqs} runs "
                 f"{room} at a time and queues the rest")
@@ -985,6 +1088,8 @@ class BoxObs:
     broker_vllm_running: bool | None = None
     #: The NEWEST MemAvailable observation — what the page shows.
     mem_available_gib: float | None = None
+    #: The disk its rank's KV tier is written to, as tp-rank `status` read it ({dir, free_bytes, why}); None = none.
+    kv_offload: dict | None = None
     #: What this box can be COUNTED ON to have: the LOWEST MemAvailable over the last
     #: `cluster_mem_samples` observations. None = fewer samples than that, or a read that failed — and
     #: then nothing launches here, because one sample of a number that swings 17.6 GiB is not evidence

@@ -216,6 +216,44 @@ POOL_INPUT_KEYS: tuple[tuple[str, str], ...] = (("kv_stream_fill_sum", _GAUGE),)
 CACHE_KEYS: tuple[tuple[str, str], ...] = (("kv_cached_tokens", _COUNT), ("kv_used_tokens", _COUNT),
                                            ("kv_free_tokens", _COUNT))
 
+#: WHY A DISK HIT DID NOT BECOME A PREFETCH: SGLang's six terminal reasons for tokens a disk lookup FOUND that never
+#: became a usable prefetch (`storage_prefetch_unfulfilled_tokens_total{reason}`, pre-created for all six at
+#: metrics_collector.py:1937-1953 @708f51e). One key a reason, so the panel can say WHICH miss it is.
+#: NOT among them: a fetch FORFEITED before any lookup because an aux pool (the SWA window, the mamba state) could not
+#: stage its part — `hicache_prefetch_aux_alloc_failed_tokens_total` counts the candidate prefix's length there and
+#: returns before the query is issued (unified_radix_cache.py:1777-1825), so those tokens were never found, and adding
+#: them to the six would mix two different counts (`kv_disk_forfeited_tokens_total`).
+DISK_MISS_REASONS: tuple[str, ...] = ("below_threshold", "host_capacity", "device_capacity", "storage_transfer",
+                                      "shrunk", "dropped")
+
+#: SGLANG'S KV TIERS (HiCache) beyond what vLLM's RAM tier also says — vLLM's own spelling of the shared part, GPU ↔ RAM
+#: bytes and their copy seconds, is the `kv_offload_*` keys and SGLang feeds those (`SGLANG_FAMILIES`). Null on every
+#: other engine: no vLLM, TensorFold or transcription family carries any of them.
+#:
+#:   kv_host_used_tokens / _total_tokens   the host RAM pool (L2) the engine COUNTS — used and capacity, in tokens
+#:   prompt_host_hit_total / _disk_hit_total  prompt tokens the prefix cache served out of host RAM / out of disk
+#:   kv_disk_written_tokens_total          tokens written host RAM → disk (L3)
+#:   kv_disk_read_tokens_total             tokens read disk → host RAM (a prefetch that landed)
+#:   kv_disk_found_tokens_total            tokens a disk lookup found, before staging (what the misses are out of)
+#:   kv_disk_miss_<reason>_total           found tokens that never became a prefetch, by reason (`DISK_MISS_REASONS`)
+#:   kv_disk_forfeited_tokens_total        prefetches given up before the lookup: an aux pool could not stage them
+#:   kv_dropped_tokens_total               device KV tokens destroyed with no host copy (the tier fell behind)
+HOST_TIER_KEYS: tuple[str, ...] = ("kv_host_used_tokens", "kv_host_total_tokens", "kv_dropped_tokens_total")
+DISK_TIER_KEYS: tuple[str, ...] = ("kv_disk_written_tokens_total", "kv_disk_read_tokens_total",
+                                   "kv_disk_found_tokens_total",
+                                   *(f"kv_disk_miss_{reason}_total" for reason in DISK_MISS_REASONS),
+                                   "kv_disk_forfeited_tokens_total")
+TIER_KEYS: tuple[tuple[str, str], ...] = tuple(
+    (key, _COUNT) for key in (*HOST_TIER_KEYS, "prompt_host_hit_total", "prompt_disk_hit_total", *DISK_TIER_KEYS))
+
+#: WHY THE DISK TIER'S USE IS NOT A NUMBER (`throughput.kv_disk.used_why`): no engine this LB reads publishes the bytes
+#: its disk tier holds. SGLang's file backend keeps its byte count inside the process — `LRUFileEvictor` (mem_cache/
+#: storage/file/lru_file_evictor.py, driven from hicache_storage.py:429-550 @708f51e) reserves and evicts against
+#: SGLANG_HICACHE_FILE_BACKEND_MAX_SIZE — and `HiCacheStorage.get_stats` returns None (hicache_storage.py:337-338). The
+#: tokens written are counted (`kv_disk_written_tokens_total`); bytes per token on disk are not, so no GiB is derived.
+KV_DISK_USED_WHY = ("SGLang publishes no byte count of its disk tier: the file backend's LRUFileEvictor keeps it "
+                    "in-process and get_stats returns None")
+
 #: THE SPEECH FIGURES only a transcription service publishes (`TRANSCRIPTION_FAMILIES`): the seats and the queue it
 #: admits to, its answers by outcome, the audio it transcribed, and the GPU memory its process holds.
 SPEECH_KEYS: tuple[tuple[str, str], ...] = (
@@ -235,6 +273,7 @@ SCRAPE_KEYS: tuple[tuple[str, str], ...] = (
     *MODEL_INPUT_KEYS,
     *POOL_INPUT_KEYS,
     *CACHE_KEYS,
+    *TIER_KEYS,
     *SPEECH_KEYS,
     # The keys that are not figures: which convention produced `itl_sum` / `itl_count` above, and WHICH ENGINE
     # wrote the exposition — its vocabulary (`vllm` / `sglang`), as the server itself says what it is: a node this
@@ -379,6 +418,10 @@ SGLANG_FAMILIES: dict[str, tuple[tuple[str, tuple[str, frozenset[str]] | None, s
         ("prefix_queries_total", ("mode", _PROMPT_MODES), _COUNT),
         ("prompt_cached_total", ("mode", _HIT_MODES), _COUNT),
         ("prefix_hits_total", ("mode", _HIT_MODES), _COUNT),
+        # …and the two hits a KV TIER served, apart: out of host RAM and out of disk (`TIER_KEYS`). Both modes are
+        # pre-created whatever runs (metrics_collector.py:912), so a pair with no tier reads a measured 0 here.
+        ("prompt_host_hit_total", ("mode", frozenset({"host_hit"})), _COUNT),
+        ("prompt_disk_hit_total", ("mode", frozenset({"storage_hit"})), _COUNT),
     ),
 
     # ── 3. ENGINE STEPS: what cores.py splits the GPU's time with ──
@@ -531,6 +574,49 @@ SGLANG_FAMILIES: dict[str, tuple[tuple[str, tuple[str, frozenset[str]] | None, s
     "sglang:page_size": (("kv_block_tokens", None, _COUNT),),
     "sglang:kv_cache_memory_usage_gb": ((_KV_GIB, None, _GAUGE),),
 
+    # ── 6. THE KV TIERS (HiCache: `--enable-hierarchical-cache`, and `--hicache-storage-backend` for the disk) ──
+    # Read in the image the pair runs (the fleet's sglang image, sglang 708f51e44bc6), and verified on
+    # its serving head with the tier on (fixtures/sglang-metrics-2026-12-02-hicache-gen401.txt). Paths are under
+    # python/sglang/srt/.
+    #
+    # GPU → HOST RAM (L2), vLLM's `kv_offload_store_*` in meaning: the bytes every completed write ack moved and the
+    # CUDA-event time it took (`ack.start_event.elapsed_time(ack.finish_event)`, unified_radix_cache.py:2840-2853 —
+    # the same kind of clock vLLM's store time is). SGLang's bytes are ALL host pools (KV, mamba state, the drafter's
+    # sidecar: the family's HELP, metrics_collector.py:2222-2230); vLLM's tier holds KV only — both are what the copy
+    # engine moved, which is what the rate and the copy speed are about.
+    "sglang:hicache_backup_bytes_total": (("kv_offload_store_bytes_total", None, _COUNT),),
+    "sglang:hicache_backup_duration_seconds_sum": (("kv_offload_store_seconds_total", None, _SUM),),
+    # HOST RAM → GPU, vLLM's `kv_offload_load_*`: a load-back's bytes and its GPU-stream span (hiradix_cache.py:
+    # 1116-1131, metrics_collector.py:2196-2240). Labelled counters CREATED AT THE FIRST LOAD (`SGLANG_AT_FIRST_INCREMENT`).
+    "sglang:load_back_bytes_total": (("kv_offload_load_bytes_total", None, _COUNT),),
+    "sglang:load_back_duration_seconds_sum": (("kv_offload_load_seconds_total", None, _SUM),),
+    # THE HOST POOL, COUNTED: `logical_size` and logical_size - available_size() of the host KV pool
+    # (metrics_reporter.py:1158-1165), gauges created only `if self.enable_hierarchical_cache` (metrics_collector.py:
+    # 641-653). vLLM publishes no such count (throughput.py `OCCUPANCY_DERIVED`); SGLang's is the engine's own.
+    "sglang:hicache_host_used_tokens": (("kv_host_used_tokens", None, _COUNT),),
+    "sglang:hicache_host_total_tokens": (("kv_host_total_tokens", None, _COUNT),),
+    # Device KV tokens DESTROYED with no host copy — `host_pressure` (a write-back that failed) and
+    # `write_through_unbacked_eviction` — summed: the tier fell behind the device's evictions (pre-seeded at 0,
+    # unified_radix_cache.py:468-482).
+    "sglang:hicache_dropped_tokens_total": (("kv_dropped_tokens_total", None, _COUNT),),
+    # HOST RAM ↔ DISK (L3), `StorageMetricsCollector` (metrics_collector.py:1902-2058), created with a storage backend:
+    #   backuped_tokens_total  host → disk, `completed_tokens` of each drained backup (unified_radix_cache.py:2578-2588);
+    #                          `hicache_backup_tokens_total` is the GPU → host count — the two are different hops;
+    #   prefetched_tokens_total  disk → host, a prefetch's completed tokens (:1955-1966) — first increment creates it;
+    #   storage_prefetch_hit_tokens_total  tokens a rank-agreed disk lookup found (:2135-2152) — likewise;
+    #   storage_prefetch_unfulfilled_tokens_total{reason}  found tokens that never became a usable prefetch (:2154-
+    #                          2200), one key a reason (`DISK_MISS_REASONS`);
+    #   hicache_prefetch_aux_alloc_failed_tokens_total  a fetch forfeited BEFORE its lookup, an aux pool unable to
+    #                          stage it (:1808-1825) — never found, so a count of its own, not a seventh reason.
+    # Every one carries `tp_rank`: one rank is read, as everywhere here (`SGLANG_REPLICA_LABELS`).
+    "sglang:backuped_tokens_total": (("kv_disk_written_tokens_total", None, _COUNT),),
+    "sglang:prefetched_tokens_total": (("kv_disk_read_tokens_total", None, _COUNT),),
+    "sglang:storage_prefetch_hit_tokens_total": (("kv_disk_found_tokens_total", None, _COUNT),),
+    "sglang:storage_prefetch_unfulfilled_tokens_total": tuple(
+        (f"kv_disk_miss_{reason}_total", ("reason", frozenset({reason})), _COUNT)
+        for reason in DISK_MISS_REASONS),
+    "sglang:hicache_prefetch_aux_alloc_failed_tokens_total": (("kv_disk_forfeited_tokens_total", None, _COUNT),),
+
     # ── 4. speculative decoding ──
     # SGLANG'S OWN ARITHMETIC, confirmed to the last digit in all three captures:
     #     spec_accept_rate == (spec_accept_length - 1) / (spec_num_draft_tokens - 1)
@@ -584,11 +670,12 @@ SGLANG_UNAVAILABLE = {
     "gpu_memory_utilization": "only in /get_server_info (mem_fraction_static), not in /metrics",
     "kv_cache_dtype": "only in /get_server_info (kv_cache_dtype), not in /metrics",
     "prefix_caching": "only in /get_server_info (disable_radix_cache), not in /metrics",
-    # A KV TIER IN THE HOST'S RAM is vLLM's OffloadingConnector (`--kv-offloading-size`, `vllm:kv_offload_*`); no family
-    # in any capture under tests/fixtures/sglang-metrics-* reports a host KV tier, and the pair runs none.
-    **dict.fromkeys(("kv_offload_ram_gib", "kv_offload_backend", "kv_offload_load_bytes_total",
-                     "kv_offload_load_seconds_total", "kv_offload_store_bytes_total", "kv_offload_store_seconds_total"),
-                    "vLLM's OffloadingConnector figures; no SGLang family reports a host KV tier"),
+    # THE RAM TIER'S SIZE AND BACKEND WORD are vLLM's `cache_config_info` labels. SGLang's tier IS published — its
+    # transfers on the same `kv_offload_*` keys, its host pool in TOKENS (`TIER_KEYS`) — but its size in GB is the
+    # launch's `--hicache-size`, which only /get_server_info carries, and it has no backend word of vLLM's kind.
+    "kv_offload_ram_gib": "--hicache-size is only in /get_server_info; /metrics states the host pool in tokens "
+                          "(hicache_host_total_tokens)",
+    "kv_offload_backend": "vLLM's kv_offloading_backend word; SGLang names its hicache storage backend only as a label",
     # WHY A REQUEST WAITS is vLLM's `num_requests_waiting_by_reason`; SGLang splits its waiting by QUEUE (grammar,
     # prefill bootstrap, decode transfer…), not by what it waits for — no family in any capture says capacity/deferred.
     **dict.fromkeys(("waiting_capacity", "waiting_deferred"),
@@ -616,6 +703,24 @@ SGLANG_BEHIND_A_FLAG = {
     "est_flops_total": "--enable-mfu-metrics",
     "est_read_bytes_total": "--enable-mfu-metrics",
     "est_write_bytes_total": "--enable-mfu-metrics",
+    # THE KV TIERS (HiCache): the host RAM pool and its GPU ↔ RAM copies exist only with `--enable-hierarchical-cache`
+    # (the gauges behind `if self.enable_hierarchical_cache`, metrics_collector.py:641; the radix cache's collector
+    # with it), the disk's only with a storage backend (`StorageMetricsCollector`, built where `enable_storage`,
+    # hiradix_cache.py:129 / unified_cache/storage_attachment.py:250). `lb/cluster/tp-rank` passes both for a pair
+    # whose `kv_offload_gib` is not 0.
+    **dict.fromkeys((*HOST_TIER_KEYS, "kv_offload_store_bytes_total", "kv_offload_store_seconds_total",
+                     "kv_offload_load_bytes_total", "kv_offload_load_seconds_total"), "--enable-hierarchical-cache"),
+    **dict.fromkeys(DISK_TIER_KEYS, "--hicache-storage-backend"),
+}
+
+#: WHAT SGLANG PUBLISHES ONLY ONCE IT HAS HAPPENED: labelled prometheus_client counters render no sample until their
+#: first `.labels(...).inc()`, and these are created there — so with the tier ON and nothing of the kind done yet the
+#: key is null (the page says "not exposed"), never a 0. Canonical key -> where the first increment is.
+SGLANG_AT_FIRST_INCREMENT = {
+    **dict.fromkeys(("kv_offload_load_bytes_total", "kv_offload_load_seconds_total"),
+                    "created at the first host → GPU load-back (hiradix_cache.py:1116-1131)"),
+    "kv_disk_read_tokens_total": "created at the first prefetch that lands from disk (unified_radix_cache.py:1955-1966)",
+    "kv_disk_found_tokens_total": "created at the first disk lookup that finds tokens (unified_radix_cache.py:2135-2152)",
 }
 
 

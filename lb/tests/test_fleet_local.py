@@ -197,11 +197,14 @@ def test_a_node_the_lb_only_observes_lists_no_choices():
 # ── FIT: the chosen model's weights within the launch's share of the serving card ──────────────────
 
 def test_a_choice_that_cannot_fit_the_card_is_refused_at_load_with_the_numbers():
+    """Refused for ITSELF: its Start names the numbers, the node's boot default still launches."""
     big = LOCAL.replace("qwen3.8-27b-nvidia-nvfp4@uncensored, qwen3.8-27b-nvidia-nvfp4]",
                         "qwen3.8-27b-nvidia-nvfp4@uncensored, qwen3.8-flash-next-hibrid48]")
-    with pytest.raises(ValueError) as e:
-        _fleet(big)
-    assert "qwen3.8-flash-next-hibrid48: 98.1 GiB of weights > 0.90 × 32 GiB on rtx5090" in str(e.value)
+    node = _fleet(big).clusters["node"]
+    why = "qwen3.8-flash-next-hibrid48: 98.1 GiB of weights > 0.90 × 32 GiB on rtx5090"
+    assert why in node.refused["qwen3.8-flash-next-hibrid48"] and node.unlaunchable == ""
+    with pytest.raises(ValueError, match=re.escape(why)):
+        validate_launch(node, {"model": "qwen3.8-flash-next-hibrid48"})
 
 
 def test_the_boot_default_is_fit_checked_too():
@@ -249,10 +252,11 @@ def test_a_launch_whose_weights_fit_but_not_one_request_is_refused_with_the_kv_i
 
 
 def test_a_choice_whose_row_states_no_single_card_block_rule_is_refused_not_scaled():
-    with pytest.raises(ValueError) as e:
-        _fleet(LOCAL.replace("qwen3.8-27b-nvidia-nvfp4@uncensored, qwen3.8-27b-nvidia-nvfp4]",
-                             "qwen3.8-27b-nvidia-nvfp4@uncensored, qwen3.8-27b-dflash2]"))
-    assert "qwen3.8-27b-dflash2" in str(e.value) and "single_card_kv_blocks" in str(e.value)
+    node = _fleet(LOCAL.replace("qwen3.8-27b-nvidia-nvfp4@uncensored, qwen3.8-27b-nvidia-nvfp4]",
+                                "qwen3.8-27b-nvidia-nvfp4@uncensored, qwen3.8-27b-dflash2]")).clusters["node"]
+    assert "single_card_kv_blocks" in node.refused["qwen3.8-27b-dflash2"]
+    with pytest.raises(ValueError, match="single_card_kv_blocks"):
+        validate_launch(node, {"model": "qwen3.8-27b-dflash2"})
 
 
 # ── vLLM's START CHECK: the fraction of the card's visible memory within its free memory at start ──────────────────

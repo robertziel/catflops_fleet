@@ -495,7 +495,8 @@ def test_recent_keeps_the_last_30_newest_first(stack):
     proxy, _ = stack(v)
     for i in range(rq.RECENT_ROWS + 5):
         post(proxy.port, claude_body(f"n{i}", stream=False))
-        finished(proxy, min(i + 1, rq.RECENT_ROWS))
+        # This one recorded before the next is sent: the order the list keeps is the order they ended.
+        wait(lambda i=i: (x := proxy.queue_view()["recent"]) and x[0]["prompt"].startswith(f"n{i}"))
     recent = wait(lambda: (x := finished(proxy, rq.RECENT_ROWS))
                   and x[0]["prompt"].startswith(f"n{rq.RECENT_ROWS + 4}") and x)
     assert len(recent) == rq.RECENT_ROWS and recent[-1]["prompt"].startswith("n5")

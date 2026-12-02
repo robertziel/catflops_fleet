@@ -86,7 +86,10 @@ def test_the_rates_name_the_engine_that_published_them():
     be the engine's own name."""
     from vllm_lb.saturation import rates_mean
     gpus = [dict(gpu_view(BOX_A_GPU), box="box-a"), dict(gpu_view(BOX_B_GPU), box="box-b")]
-    assert per_box_judge(gpus, rates_from="box-a")["rates_means"].startswith("vLLM's"), "the default"
+    assert per_box_judge(gpus, rates_from="box-a", engine="vllm")["rates_means"].startswith("vLLM's")
+    # No engine known (nothing launched, a choice the catalog does not know): none is named, vLLM least of all.
+    unnamed = per_box_judge(gpus, rates_from="box-a", engine=None)["rates_means"]
+    assert unnamed.startswith("the engine's") and "vLLM" not in unnamed, unnamed
     sglang = per_box_judge(gpus, rates_from="box-a", engine="sglang")["rates_means"]
     assert sglang.startswith("SGLang's"), sglang
     assert "vLLM" not in sglang, "the other engine's name must not survive in it"
@@ -180,3 +183,18 @@ def test_lb_status_keeps_an_unobserved_rank_in_its_place():
     assert [b["box"] for b in sat["boxes"]] == ["zeta", "alpha"]
     assert sat["boxes"][1]["sm_pct"] is None
     assert sat["history"]["boxes"]["alpha"] == [None]
+
+
+def test_a_view_that_names_no_known_model_names_no_engine():
+    from types import SimpleNamespace
+    from vllm_lb.catalog import ModelCatalog
+    from vllm_lb.proxy import Proxy
+    proxy = SimpleNamespace(catalog=ModelCatalog.load())
+    for effective in (None, {"model_choice": "no-such-row"}):
+        assert Proxy._cluster_engine(proxy, {"effective": effective}) is None
+    assert Proxy._cluster_engine(proxy, {"effective": {"model_choice": "qwen3.8-27b-sglang-dflash2"}}) == "sglang"
+
+
+def test_a_verdict_asked_for_with_no_engine_names_none():
+    gpus = [dict(gpu_view(BOX_A_GPU), box="box-a"), dict(gpu_view(BOX_B_GPU), box="box-b")]
+    assert per_box_judge(gpus, rates_from="box-a")["rates_means"].startswith("the engine's")

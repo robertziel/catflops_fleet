@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""THE DEMO'S ssh: what up.sh mounts as the demo gateway's `ssh`, so an ssh-controlled cluster in a demo fleet
+(fleet.load.demo.yml) is OBSERVED — every box answers tp-rank's `status` as a box with no rank running and RAM free —
+and the card offers what an operator starts a pair with, while no host is ever reached: this program opens no socket.
+
+Every other verb (`up`, `down`, `halt`, `availability`, …) exits 255 naming that no box stands behind the demo, so a Start
+held in the demo fails where a Start against an unreachable box fails, in the loop's own words. The reply's shape is
+tp-rank's `status` (vllm_lb/cluster_exec.py `_is_status`): nothing is filled in that the planner reads as more."""
+import json
+import shlex
+import sys
+
+sys.stdin.buffer.read()                                # tp-rank's bytes arrive on stdin (SshExecutor._run): drained
+command = shlex.split(sys.argv[-1]) if len(sys.argv) > 1 else []
+words = command[command.index("--") + 1:] if "--" in command else []
+if words[:1] == ["status"]:
+    print(json.dumps({"rank": {"present": False, "running": False, "gen": None, "exit_code": None, "model_choice": None},
+                      "broker_vllm_running": False, "mem_available_gib": 110.0}))
+    sys.exit(0)
+target = sys.argv[-2] if len(sys.argv) > 2 else "?"
+print(f"demo stand-in: no box stands behind {target} (verb {words[:1] or '?'}): the demo reaches no host", file=sys.stderr)
+sys.exit(255)

@@ -63,7 +63,7 @@ KINDS = {
     "path": "an absolute path or ~/…", "host": "a host name or address", "bind": "host:port", "url": "an http(s) URL",
     "port": "a port 1-65535", "secret": "a non-empty string, never printed", "number": "a number", "bool": "true or false",
     "list": "a non-empty list, each once", "records": "a list of records with the named fields",
-    "map": "a non-empty mapping", "fact": "{value, source}", "image": "a digest-pinned image, or {engine: image}",
+    "map": "a non-empty mapping", "fact": "{value, source}", "image": "a digest-pinned image, {engine: image}, or {engine: {model: image}}",
 }
 MASK = "********"
 #: A key path's separator while it is rendered: a key's dots, never an instance's (a model id holds dots).
@@ -157,7 +157,8 @@ SOURCES: dict[str, Callable[[Path], list]] = {
     "uncensored_models": lambda r: [m["id"] for m in _json_rows(r, "models.json", "models") if "uncensored" in m],
     # A model whose recipe drafts with a SEPARATE checkpoint (DFlash2): the deployment names the drafter's folder.
     "draft_models": lambda r: [x["model"] for x in _json_rows(r, "recipes.json", "recipes")
-                               if any(p.get("draft_checkpoint") for p in x["launch"].values())],
+                               if x.get("node_draft_checkpoint")
+                               or any(p.get("draft_checkpoint") for p in x["launch"].values())],
     "quant_methods": lambda r: sorted({m["quant_method"]["value"] for m in _json_rows(r, "models.json", "models")
                                        if m["quant_method"]["value"]}),
     "node_engines": lambda r: _const(r / "lb/vllm_lb/catalog.py", "NODE_ENGINES"),
@@ -733,14 +734,25 @@ def _check(lib: Library, q: Question, spec: dict, v: Any, eff: dict, where: str)
             return bad("must be {value, source}")
         return None if isinstance(v["source"], str) and v["source"].strip() else bad("source must say where the figure comes from")
     if kind == "image":
+        # The fleet loader's three shapes (lb/vllm_lb/fleet.py `_images`): one pinned image; {engine: pinned}; and,
+        # where one engine runs a different image per model, {engine: {catalog row id: pinned}}. Which
+        # engines and rows it must name is the loader's check, run on the rendered fleet (`_loader_check`).
+        def pinned(where_, ref):
+            return None if isinstance(ref, str) and _DIGEST.fullmatch(ref) else bad(f"{where_}: {ref!r} is not pinned")
         if isinstance(v, str):
             return None if _DIGEST.fullmatch(v) else bad(f"{v!r} is not pinned (repo@sha256:<64 hex> or sha256:<64 hex>)")
         if isinstance(v, dict) and v:
             for e, ref in v.items():
-                if not (isinstance(ref, str) and _DIGEST.fullmatch(ref)):
-                    return bad(f"{e}: {ref!r} is not pinned")
+                if isinstance(ref, dict):
+                    if not ref:
+                        return bad(f"{e}: an image per model names at least one model")
+                    why = next((w for m, r in ref.items() if (w := pinned(f"{e}.{m}", r))), None)
+                else:
+                    why = pinned(str(e), ref)
+                if why:
+                    return why
             return None
-        return bad("must be a pinned image or {engine: pinned image}")
+        return bad("must be a pinned image, {engine: pinned image} or {engine: {model: pinned image}}")
     # string kinds
     if not isinstance(v, str) or not v.strip():
         return bad("must be a non-empty string" if kind == "secret" else f"must be a non-empty string, got {v!r}")

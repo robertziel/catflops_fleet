@@ -85,11 +85,13 @@ def test_the_27b_sglang_row_runs_on_the_sglang_node_engine():
 
 
 def test_an_sglang_choice_with_no_measured_engine_memory_is_refused_never_guessed():
-    shipped = ModelCatalog.load().get(SGLANG_ROW)
-    if shipped.engine_memory is not None:
-        pytest.skip("the shipped row is measured now; the refusal is pinned with a catalog that states none")
+    """Refused for that choice: its Start names the missing figure; the vLLM boot default still launches."""
+    raw = document()
+    next(r for r in raw["models"] if r["id"] == SGLANG_ROW).pop("engine_memory", None)
+    node = parse_fleet(NODE, "fleet.yml", catalog=ModelCatalog.from_dict(raw)).clusters["node"]
+    assert "states no engine_memory" in node.refused[SGL_REF] and node.unlaunchable == ""
     with pytest.raises(ValueError, match="states no engine_memory"):
-        parse_fleet(NODE, "fleet.yml")
+        validate_launch(node, {"model": SGL_REF})
 
 
 def test_a_switch_to_sglang_renders_its_own_settings_and_leaves_vllms_behind():
@@ -129,5 +131,7 @@ def test_the_sglang_fit_is_its_measured_engine_memory():
     validate_launch(node, {"model": SGL_REF, "max_num_seqs": 16})
     with pytest.raises(ValueError, match="more is not measured"):
         validate_launch(node, {"model": SGL_REF, "max_num_seqs": 17})
+    big = parse_fleet(NODE, "fleet.yml", catalog=_catalog(33.0, 16)).clusters["node"]
+    assert "GiB measured > 32 GiB on rtx5090" in big.refused[SGL_REF]
     with pytest.raises(ValueError, match="GiB measured > 32 GiB on rtx5090"):
-        parse_fleet(NODE, "fleet.yml", catalog=_catalog(33.0, 16))
+        validate_launch(big, {"model": SGL_REF})

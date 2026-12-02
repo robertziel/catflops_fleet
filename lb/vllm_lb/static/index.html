@@ -133,6 +133,9 @@
       <!-- Written per poll (gateway.js `renderClusterHead`): titled by the selected server's fleet name; its TP and
            boxes from `topology`; its own pages — performance and sessions scoped to it (`?server=`), connect for its
            served model (gateway.js `openConnect(server)`). -->
+      <!-- EVERY DECLARED SERVER'S STATE (gateway.js `renderServerStates`): running, loading with its own count, or not
+           in this run. Hidden with one declared. -->
+      <ul id="server-states" class="server-states" aria-label="every declared server" hidden></ul>
       <div class="cluster-head">
         <h2 id="cluster-title">Server</h2>
         <span id="cluster-sub" class="sub"></span>
@@ -327,8 +330,29 @@
         <div class="cs-actions">
           <button id="cluster-apply" class="cluster-apply" type="button" hidden disabled>Apply &amp; restart</button>
           <!-- Fills the fields with their defaults, as an edit: nothing is sent until the button above is. -->
-          <button id="cluster-defaults" class="cs-defaults" type="button" hidden disabled>Use defaults</button>
+          <button id="cluster-defaults" class="cs-defaults" type="button" hidden disabled>Use catalog defaults</button>
           <span id="cluster-changes" class="cs-changes" aria-live="polite"></span>
+        </div>
+        <!-- THE DEPLOYMENT'S SAVED DEFAULT (saved_default.py): the form kept as this server's default on the
+             gateway's machine — what every field's "default" means, what "Use saved default" returns to, and the next
+             start at every gateway boot while the pair is off. It starts nothing. Both buttons confirm inline; a default
+             the LB refuses at load is named here, never replaced (gateway.js `renderSavedDefault`). -->
+        <div class="cs-saved">
+          <p id="cluster-saved-default" class="cs-saved-line" hidden></p>
+          <div class="cs-saved-buttons">
+            <button id="cluster-save-default" class="cs-defaults" type="button" hidden disabled>Save as local default</button>
+            <button id="cluster-clear-default" class="cs-defaults cs-clear" type="button" hidden>Clear local default</button>
+          </div>
+          <p id="cluster-saved-say" class="cs-saved-say" role="status" hidden></p>
+        </div>
+        <div id="cluster-default-confirm" class="cluster-confirm" role="alertdialog" aria-modal="false"
+             aria-labelledby="cluster-default-confirm-title" aria-describedby="cluster-default-confirm-text" hidden>
+          <b id="cluster-default-confirm-title">Save this as this machine's default?</b>
+          <p id="cluster-default-confirm-text"></p>
+          <div class="cc-buttons">
+            <button id="cluster-default-confirm-go" class="cc-go" type="button">Save as local default</button>
+            <button id="cluster-default-confirm-cancel" class="cc-cancel" type="button">Cancel</button>
+          </div>
         </div>
         <!-- A restart drops what the pair is serving and costs a cold start, so it is confirmed in words
              that say so — inline, so the panel keeps polling underneath. -->
@@ -358,6 +382,19 @@
           <span class="hold-track" aria-hidden="true"><i></i></span>
         </button>
         <p id="cluster-caption" class="cp-caption" hidden></p>
+        <!-- CLEAR KV (kv_retention.py): drop what the selected server caches, in the scope picked in the boxes (all, or
+             by last use: kv_scope.py). Drawn only where its engine takes one; a scope it cannot drop is a struck box. -->
+        <div class="kv-scope" hidden>
+          <select id="kv-clear-scope" aria-label="What Clear KV drops"></select>
+        </div>
+        <p id="kv-clear-why" class="cp-caption" hidden></p>
+        <button id="kv-clear" class="hold kv-clear" type="button" hidden>
+          <span class="hold-fill" aria-hidden="true"></span>
+          <span class="hold-label">Clear KV</span>
+          <span class="hold-pill">hold 3 s</span>
+          <span class="hold-track" aria-hidden="true"><i></i></span>
+        </button>
+        <p id="kv-clear-say" class="cp-caption" role="status" hidden></p>
         <!-- A node the LB requests that is finishing what it serves before a restart or a stop: send the same wish now,
              cutting those requests (`force`). -->
         <button id="cluster-force" class="cs-force" type="button" hidden>Cut them now</button>
@@ -429,7 +466,8 @@
            share and tool_use blocks, the last byte, the box, one line of the prompt (shrinks first). Held turns
            (sent to no server yet) and the finished are counts; the finished fold open from theirs. Hidden until
            /lb/status has a `queue`. -->
-      <section id="lb-requests" data-ly="requests" data-ly-label="Requests" class="card requests" aria-labelledby="requests-title" hidden>
+      <div id="lb-requests-cols" data-ly="requests" data-ly-label="Requests" class="rq-cols">
+      <section id="lb-requests" class="card requests" aria-labelledby="requests-title" hidden>
         <div class="card-head rq-top">
           <h2 id="requests-title" class="rq-title">Requests</h2>
           <div id="requests-counts" class="rq-counts"></div>
@@ -442,7 +480,7 @@
         <p id="requests-kill-say" class="vh" role="status" aria-live="polite"></p>
         <div class="rq-scroll">
           <div id="requests-live" class="rq-table" aria-label="requests the engine is working on">
-            <div class="rq-row rq-head" aria-hidden="true"><span class="rq-state">state</span><span title="why a queued turn waits: seats full, KV full, deferred by the engine — or — when its figures prove none">wait</span><span>client</span><span class="rq-model">model</span><span class="rq-msgs" title="messages / tools">msg/tool</span><span title="prompt tokens · cached share">prompt</span><span title="time to first byte: queue + prefill">ttft</span><span title="≈ tok/s: derived — the engine's generated tok/s over its probe window, apportioned by each turn's content events in it · Δ ev: content events since message_start (not tokens)">decode</span><span class="rq-split" title="thinking share · tool_use blocks">split</span><span title="since the last byte · keepalives">last byte</span><span class="rq-box">box</span><span>text</span></div>
+            <div class="rq-row rq-head" aria-hidden="true"><span class="rq-state">state</span><span title="why a queued turn waits: seats full, KV full, deferred by the engine — or — when its figures prove none">wait</span><span>client</span><span class="rq-model">model</span><span class="rq-msgs" title="messages / tools">msg/tool</span><span title="prompt tokens · cached share">prompt</span><span title="time to first byte: queue + prefill">ttft</span><span title="≈ tok/s: derived — the engine's generated tok/s over its probe window, apportioned by each turn's content events in it · Δ ev: content events since message_start (not tokens)">decode</span><span class="rq-split" title="thinking share · tool_use blocks">split</span><span class="rq-last" title="since the last byte · keepalives">last byte</span><span class="rq-box">box</span><span>text</span></div>
           </div>
         </div>
         <details id="requests-recent" class="rq-recent" hidden>
@@ -450,6 +488,9 @@
           <div class="rq-scroll"><div id="requests-recent-list" class="rq-table rq-finished" aria-label="finished requests"></div></div>
         </details>
       </section>
+      <!-- The other running servers' request cards, one each (gateway.js `requestsCopy`). -->
+      <div id="lb-requests-more" class="rq-more"></div>
+      </div>
 
       <!-- IS THERE HEADROOM: the verdict word, then the readings it is made of, left to right — what each
            box's GPU is doing, what the engine is producing in tokens, and the bandwidth and compute that costs.

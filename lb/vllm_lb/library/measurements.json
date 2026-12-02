@@ -477,6 +477,22 @@
         "max_num_seqs": 4,
         "source": "measured 2026-10-24 on a GB10, a NeMo 3.0.0 transcription server cutting long files into 300 s pieces — nvidia-smi used_memory of its process, sampled each second: 8,609 MiB = 8.41 GiB decoding a 100 min file alone (the higher of two runs), 7,091 MiB with that file and 3 more word-timestamped requests at once (19 requests, all 200). Pieces decode one at a time (the server's lock), so more seats queue rather than add activations"
       }
+    },
+    {
+      "model": "qwen3.8-27b-tensorfold-nvfp4",
+      "covers": [
+        {
+          "engine": "tensorfold",
+          "accelerator": "nvidia-sm121",
+          "tp": 1
+        }
+      ],
+      "covers_source": "the engine_memory source below names the runs it was measured on",
+      "engine_memory": {
+        "gib": 28.0,
+        "max_num_seqs": 8,
+        "source": "measured 2026-12-01 on two GB10s, ghcr.io/miaai-lab/qwen3.8-27b-dgx-spark-tensorfold v0.6.0-fb91a0019fdc (TensorFold 0.6.0 + the recipe's five patches), the NVFP4 uncensored checkpoint without its 32 unused k_scale/v_scale tensors, DFlash2 drafter, 8 streams, 131,072 context, FP8 KV, pinned pools of 62 and 56 GiB: the engine's own start estimate asks 89.99 GiB at the 62 GiB pool and 83.99 GiB at the 56 GiB one - 28.0 GiB beside the pool on both, and it refuses a start that does not fit that. Under 8 concurrent ~50k-token prompts on each box nvidia-smi used_memory peaked at 84,375 MiB and 78,235 MiB, 20.4 GiB beside the pool (the prompts had not all ended when sampling stopped); the estimate, not the peak, is kept because the engine refuses what does not fit it"
+      }
     }
   ]
 }

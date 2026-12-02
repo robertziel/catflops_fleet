@@ -528,6 +528,11 @@ class FakeBox:
         # stops on its own.
         return {"PATH": f"{self.root / 'bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}",
                 "HOME": str(self.home), "TP_RANK_MEMINFO": str(self.meminfo),
+                # What the LB sends every vLLM launch off the profile: tp-rank has no default of its own.
+                "CLUSTER_GPU_MEMORY_UTILIZATION": "0.70", "CLUSTER_KV_CACHE_MEMORY": "28000000000",
+                # The fake driver is a Python start (~0.2 s, more on a loaded runner, twice a status): the box's bound
+                # on a wedged one is tp-rank's to test (TP_RANK_GPU_TIMEOUT_S), not a race every GPU test runs.
+                "TP_RANK_GPU_TIMEOUT_S": "30",
                 "TP_RANK_PROC_STAT": str(self.proc_stat),
                 "TMPDIR": str(tmp), "TP_RANK_FSTAB": str(self.fstab),
                 "TP_RANK_GUARD_FILE": str(self.guard_file), "CLUSTER_GUARD": "0",
@@ -786,7 +791,9 @@ def test_status_of_an_empty_box_a_reports_no_rank_no_broker_vllm_and_free_memory
                            "net": None,
                            # When THIS boot began (/proc/stat btime): what tells a rank that died with a
                            # reboot from one that exited.
-                           "boot_at": BOOTED}
+                           "boot_at": BOOTED,
+                           # The fleet names no disk for this rank's KV tier.
+                           "kv_offload": None}
 
 
 def test_status_reports_when_the_box_booted_or_null_when_it_cannot_tell(box_a):
@@ -2357,7 +2364,9 @@ def test_executor_status_parses_the_real_scripts_reply(box_a, ssh):
                   # And its GPU: null, since the fake box has no nvidia-smi either.
                   "gpu": None,
                   # And its TP link: null, the fake box has no bond0 / RDMA device.
-                  "net": None}
+                  "net": None,
+                  # And its KV tier's disk: null, the fleet names none for it.
+                  "kv_offload": None}
     assert ex.last_error["box-a"] == ""
 
 
@@ -3269,3 +3278,10 @@ def test_an_up_without_a_prefill_budget_is_refused_by_name(box_a):
     cfg = {**LIVE_BOX_ENV, "CLUSTER_HOST_IP": "192.0.2.201", "CLUSTER_MAX_NUM_BATCHED_TOKENS": ""}
     proc = box_a.run("up", "0", "7", "8", "262144", "qwen3.8-flash-next-hibrid48", config=cfg)
     assert proc.returncode == 1 and "CLUSTER_MAX_NUM_BATCHED_TOKENS must be set" in proc.stdout, proc.stdout
+
+
+@pytest.mark.parametrize("missing", ["CLUSTER_GPU_MEMORY_UTILIZATION", "CLUSTER_KV_CACHE_MEMORY"])
+def test_a_vllm_launch_sent_no_memory_figure_is_refused_naming_it_never_started_at_a_default(box_a, missing):
+    proc = box_a.run("up", "0", "7", "8", "65536", config={"CLUSTER_HOST_IP": "192.0.2.201", missing: ""})
+    assert proc.returncode == 2 and missing in reply(proc)["error"], (proc.stdout, proc.stderr)
+    assert not any(c and c[0] == "run" for c in box_a.calls())

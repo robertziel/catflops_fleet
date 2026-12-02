@@ -24,9 +24,13 @@ from pathlib import Path
 import pytest
 
 from vllm_lb.cluster import CLASSIC, CLUSTER_MODE, MAX_NUM_SEQS_RANGE, Desired, DesiredStore
-from vllm_lb.cluster_defaults import (CLUSTER_KV_CACHE_MEMORY, KV_BYTES_PER_TOKEN_PER_RANK, desired_store,
+from vllm_lb.cluster_defaults import (desired_store,
                                       kv_tokens_per_rank, max_num_seqs_that_fits, recommend)
 from vllm_lb.config import Config
+
+#: Flash-Next's own measurement (worklog/vllm-cluster-ram-headroom.md §4, §5.1): its row's pin and its cost per token.
+#: The gateway has neither figure: each is its row's.
+FLASH_POOL, FLASH_COST = 28_000_000_000, 16_392
 
 #: vLLM's own line for the shipped pool, quoted from the audit §4.
 VLLM_REPORTED_TOKENS = 1_708_119
@@ -40,13 +44,15 @@ POOL_TOKENS = 1_708_150
 def test_the_shipped_pool_reproduces_vllms_own_token_count():
     """The calibration that makes every row below trustworthy: our arithmetic must land on the
     number vLLM printed, not near it. 1,708,150 vs 1,708,119 is 0.002 %."""
-    tokens = kv_tokens_per_rank(CLUSTER_KV_CACHE_MEMORY)
+    tokens = kv_tokens_per_rank(FLASH_POOL, bytes_per_token=FLASH_COST)
     assert tokens == POOL_TOKENS
     assert abs(tokens - VLLM_REPORTED_TOKENS) / VLLM_REPORTED_TOKENS < 0.0001
 
 
 def test_the_measured_per_token_cost_is_the_audits():
-    assert (KV_BYTES_PER_TOKEN_PER_RANK, CLUSTER_KV_CACHE_MEMORY) == (16_392, 28_000_000_000)
+    from vllm_lb.catalog import CLUSTER_MODE, ModelCatalog
+    row = ModelCatalog.load().get("qwen3.8-flash-next-hibrid48")
+    assert (row.profile(CLUSTER_MODE).kv_cache_memory, row.memory.kv_bytes_per_token) == (FLASH_POOL, FLASH_COST)
 
 
 @pytest.mark.parametrize("max_model_len, fits", [
@@ -78,7 +84,7 @@ def test_a_context_larger_than_the_whole_pool_still_offers_one_seat():
 
 
 def test_a_pool_of_zero_offers_one_seat_and_does_not_crash():
-    assert kv_tokens_per_rank(0) == 0
+    assert kv_tokens_per_rank(0, bytes_per_token=FLASH_COST) == 0
     assert max_num_seqs_that_fits(0, 262_144) == 1
 
 
@@ -98,11 +104,11 @@ def test_a_non_positive_context_is_refused_rather_than_dividing_by_zero(bad):
 def test_the_recommendation_carries_its_own_evidence():
     """The page shows a number the operator did not choose, so it must be able to say where it came
     from: the pool it was computed against, and the audit that measured it."""
-    r = recommend(CLUSTER_KV_CACHE_MEMORY, 262_144)
+    r = recommend(FLASH_POOL, 262_144, bytes_per_token=FLASH_COST)
     assert (r.max_num_seqs, r.max_model_len, r.kv_tokens) == (6, 262_144, POOL_TOKENS)
     assert "vllm-cluster-ram-headroom" in r.source
     assert r.view() == {"max_num_seqs": 6, "max_model_len": 262_144, "kv_tokens": POOL_TOKENS,
-                        "kv_cache_memory": CLUSTER_KV_CACHE_MEMORY, "source": r.source}
+                        "kv_cache_memory": FLASH_POOL, "source": r.source}
 
 
 # ── C2: the page comes up on it ───────────────────────────────────────────────
@@ -141,9 +147,9 @@ def test_the_recommendation_follows_the_models_own_context():
     doc = document()
     next(m for m in doc["models"] if m["id"] == FLASH)["launch"]["cluster"]["tuned"]["max_model_len"] = 131072
     halved = ModelCatalog.from_dict(doc).get(FLASH)
-    assert recommended_for(Config(), halved).max_num_seqs == 11
-    assert recommended_for(Config(), ModelCatalog.load().get(FLASH)).max_num_seqs == 6
-    assert recommended_for(Config(), ModelCatalog.load().get(FLASH), max_model_len=131072).max_num_seqs == 11
+    assert recommended_for(halved).max_num_seqs == 11
+    assert recommended_for(ModelCatalog.load().get(FLASH)).max_num_seqs == 6
+    assert recommended_for(ModelCatalog.load().get(FLASH), max_model_len=131072).max_num_seqs == 11
 
 
 HOSTS = ("box-a-gpu=box-a=user@192.0.2.2=192.0.2.201,"
@@ -338,22 +344,25 @@ def test_the_dense_models_pool_is_its_own_arithmetic():
 def test_the_recommendation_is_made_for_the_model_it_is_given(spec_id, tokens, pool, seats):
     from vllm_lb.catalog import ModelCatalog, document
     from vllm_lb.cluster_defaults import recommended_for
-    r = recommended_for(Config(), ModelCatalog.load().get(spec_id))
+    r = recommended_for(ModelCatalog.load().get(spec_id))
     assert (r.kv_tokens, r.kv_cache_memory, r.max_num_seqs, r.max_model_len) == (tokens, pool, seats, 262_144)
     with pytest.raises(ValueError, match="no model to recommend for"):
-        recommended_for(Config(), None)          # no spec, no context of its own: nothing to recommend
+        recommended_for(None)          # no spec, no context of its own: nothing to recommend
 
 
 @pytest.mark.parametrize("args, seats", [
-    ((262_144,), 6),                                   # nothing named: the configured pool and cost
-    ((262_144, 35_000_000_000), 8),                    # the operator's pin, at the configured cost
+    ((262_144,), None),                                # nothing named: nothing known, and no model's pool stands in
+    ((262_144, 35_000_000_000), None),                 # a pool with no cost per token says nothing either
+    ((262_144, 28_000_000_000, 16_392), 6),            # Flash-Next's pool at its own cost
+    ((262_144, 35_000_000_000, 16_392), 8),            # the operator's pin, at that cost
     ((262_144, 48_000_000_000, 36_860), 4),            # the dense model's pool at the dense model's cost
     ((262_144, 28_000_000_000, 36_860), 2),            # …and what Flash-Next's pool would hold of ITS tokens
-    ((65_536, None, 36_860), 11),                      # a spec with no pin of its own: the configured pool
+    ((65_536, 28_000_000_000, 36_860), 11),            # the same pool at a smaller context
+    ((65_536, None, 36_860), None),                    # a spec with no pin of its own
 ])
 def test_fits_takes_the_pool_and_the_cost_per_token(args, seats):
     from vllm_lb.cluster_defaults import fits_for
-    assert fits_for(Config())(*args) == seats
+    assert fits_for()(*args) == seats
 
 
 def test_the_tight_note_is_worked_out_for_the_chosen_model(tmp_path):
@@ -491,7 +500,9 @@ def test_a_model_with_no_block_rule_recorded_still_seats_by_tokens():
     spec = ModelCatalog.from_dict(doc).get(DENSE)
     assert spec.memory.kv_blocks is None
     assert seats_for(spec, 48_000_000_000, 65_536) == 19, "1,302,224 // 65,536 — the old rule, honestly"
-    assert seats_for(None, 28_000_000_000, 262_144) == 6, "no spec: the gateway's configured pool and cost"
+    assert seats_for(None, FLASH_POOL, 262_144, bytes_per_token=FLASH_COST) == 6, "no spec: the cost it is given"
+    with pytest.raises(ValueError, match="no cost per token"):
+        seats_for(None, FLASH_POOL, 262_144)
 
 
 def test_the_recommendation_and_the_clamp_seat_by_the_block_rule(tmp_path):
@@ -499,8 +510,8 @@ def test_the_recommendation_and_the_clamp_seat_by_the_block_rule(tmp_path):
     from vllm_lb.cluster_defaults import recommended_for
     cfg = Config()
     catalog = ModelCatalog.load()
-    assert recommended_for(cfg, catalog.get(DENSE), max_model_len=65_536).max_num_seqs == 17
-    assert recommended_for(cfg, catalog.get(FLASH), max_model_len=65_536).max_num_seqs == 18
+    assert recommended_for(catalog.get(DENSE), max_model_len=65_536).max_num_seqs == 17
+    assert recommended_for(catalog.get(FLASH), max_model_len=65_536).max_num_seqs == 18
     s = desired_store(Config(cluster_state_path=str(tmp_path / "state" / "cluster.json")), catalog=catalog)
     s.set(enabled=True, model_choice=DENSE, max_num_seqs=18, kv_cache_dtype="bfloat16", max_model_len=65_536)
     assert "holds 17 x 65,536-token requests" in s.last_clamp, s.last_clamp
@@ -508,18 +519,15 @@ def test_the_recommendation_and_the_clamp_seat_by_the_block_rule(tmp_path):
 
 def test_the_cold_start_default_is_the_default_models_own_seats_not_the_gateways_constants(tmp_path):
     """The cold-start seats used to be derived from 28 GB / 16,392 — the gateway's two Flash-Next constants —
-    whatever the catalog's default model was. They are that model's own `tuned` seats now, and the gateway's
-    pool constant does not move them."""
+    whatever the catalog's default model was. They are that model's own `tuned` seats now, and the
+    gateway has no pool constant left."""
     from vllm_lb.catalog import CLUSTER_MODE, ModelCatalog
     from vllm_lb.cluster_defaults import recommended_for
     catalog = ModelCatalog.load()
     default = catalog.default(CLUSTER_MODE)
     path = str(tmp_path / "cluster.json")
     assert desired_store(Config(cluster_state_path=path), catalog=catalog).load().max_num_seqs \
-        == recommended_for(Config(), default).max_num_seqs == default.profile(CLUSTER_MODE).tuned.max_num_seqs == 6
-    assert desired_store(Config(cluster_state_path=path, cluster_kv_cache_memory=14_000_000_000),
-                         catalog=catalog).load().max_num_seqs == 6, \
-        "the gateway's constant does not size the default model's seats"
+        == recommended_for(default).max_num_seqs == default.profile(CLUSTER_MODE).tuned.max_num_seqs == 6
 
 
 # ── the engine's own pool beats the arithmetic over the pin ───────────────────────────────────────
@@ -781,3 +789,51 @@ def test_the_published_kv_choices_are_the_deployments():
     choices = [{"dtype": "bfloat16", "refused": ""}, {"dtype": "fp8_e4m3", "refused": ""}, {"dtype": "nvfp4", "refused": "x"}]
     assert kv_choices_run(choices, None) == choices
     assert [c["dtype"] for c in kv_choices_run(choices, ("fp8_e4m3", "nvfp4"))] == ["fp8_e4m3", "nvfp4"]
+
+
+def test_a_row_that_pins_no_pool_is_recommended_nothing_never_another_models_pool():
+    """TensorFold sizes its own pool: a 28 GB recommendation, and 6 seats off it, were Flash-Next-on-vLLM's numbers."""
+    from tests.test_model_catalog import shipped
+    from vllm_lb.catalog import CLUSTER_MODE
+    from vllm_lb.cluster_defaults import fits_for, pool_of, recommended_for
+    rows = shipped().for_mode(CLUSTER_MODE)
+    unpinned = [s for s in rows if s.profile(CLUSTER_MODE).kv_cache_memory is None]
+    assert {s.profile(CLUSTER_MODE).engine for s in unpinned} == {"tensorfold"}
+    for spec in unpinned:
+        assert pool_of(spec) is None and recommended_for(spec) is None, spec.id
+        assert fits_for()(262_144, None, None, spec) is None, spec.id
+    for spec in rows:
+        if spec not in unpinned:
+            assert recommended_for(spec).kv_cache_memory == spec.profile(CLUSTER_MODE).kv_cache_memory, spec.id
+
+
+@pytest.mark.parametrize("name, field", [("LB_CLUSTER_KV_CACHE_MEMORY", "the row's own cluster kv_cache_memory"),
+                                         ("LB_CLUSTER_KV_BYTES_PER_TOKEN", "the row's own memory.kv_bytes_per_token")])
+def test_the_stand_in_pool_refuses_the_boot_naming_where_the_value_lives(name, field):
+    with pytest.raises(ValueError, match=f"{name} is retired: its value lives in the model catalog: {field}"):
+        Config.from_env({"LB_ALLOWED_HOSTS": "loopback", name: "1"})
+
+
+def test_the_hubs_placeholder_for_a_row_that_pins_no_pool_says_no_recommendation():
+    """It neither raises nor borrows another model's pool (the loop's own view: test_cluster_loop)."""
+    from vllm_lb.catalog import ModelCatalog
+    from vllm_lb.cluster import parse_hosts
+    from vllm_lb.hub import Hub
+    cfg = Config(cluster_name="pair", cluster_hosts=parse_hosts(HOSTS), cluster_url="http://192.0.2.2:8100")
+    spec = ModelCatalog.load().get("qwen3.8-flash-next-tensorfold-nvfp4")
+    assert Hub(cfg, cluster_spec=spec).snapshot().extra["cluster"]["recommended"] is None
+
+
+def test_a_write_nothing_is_known_to_hold_gets_no_note_never_a_guess(tmp_path):
+    s = DesiredStore(str(tmp_path / "cluster.json"), fits=lambda *a: None)
+    s.set(enabled=True, max_num_seqs=48, max_model_len=262_144)
+    assert s.last_clamp == ""
+
+
+def test_no_models_measurement_is_a_default_of_the_arithmetic():
+    """A pool is read at a cost somebody named: the gateway holds no model's figure to read it at."""
+    from vllm_lb import cluster_defaults
+    for fn in (lambda: kv_tokens_per_rank(FLASH_POOL), lambda: recommend(FLASH_POOL, 262_144)):
+        with pytest.raises(TypeError, match="bytes_per_token"):
+            fn()
+    assert not {v for v in vars(cluster_defaults).values() if type(v) is int} & {FLASH_POOL, FLASH_COST}

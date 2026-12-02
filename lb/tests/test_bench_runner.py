@@ -579,7 +579,7 @@ def test_a_real_launch_starts_the_single_session_launcher_with_everything_on_its
     bench, queue = harness(tmp_path)
     stub = tmp_path / "stub_session.py"
     stub.write_text("import json,pathlib,sys\n"
-                    "pathlib.Path(sys.argv[0]).with_name('argv.json').write_text(json.dumps(sys.argv))\n"
+                    "p = pathlib.Path(sys.argv[0]).with_name('argv.json'); t = p.with_suffix('.tmp'); t.write_text(json.dumps(sys.argv)); t.replace(p)\n"
                     "print('STUB SESSION RAN')\n")
     monkeypatch.setattr(runner, "SESSION_PY", stub)
     opts = options(tmp_path, bench, queue, extra=["--cap-min", "7", "--lb-url", "http://lb:8010",
@@ -673,7 +673,7 @@ def test_a_request_that_names_its_own_duration_is_launched_with_exactly_it(tmp_p
     bench, queue = harness(tmp_path)
     stub = tmp_path / "stub_session.py"
     stub.write_text("import json,pathlib,sys\n"
-                    "pathlib.Path(sys.argv[0]).with_name('argv.json').write_text(json.dumps(sys.argv))\n")
+                    "p = pathlib.Path(sys.argv[0]).with_name('argv.json'); t = p.with_suffix('.tmp'); t.write_text(json.dumps(sys.argv)); t.replace(p)\n")
     monkeypatch.setattr(runner, "SESSION_PY", stub)
     opts = options(tmp_path, bench, queue)                       # --cap-min left at its default, 15
     request(tmp_path / "benchq", "abc123", cap_min=30)
@@ -745,7 +745,7 @@ def test_a_duration_written_as_null_is_the_same_as_none_at_all(tmp_path):
 def _stub_recording_argv(tmp_path, monkeypatch) -> pathlib.Path:
     stub = tmp_path / "stub_session.py"
     stub.write_text("import json,pathlib,sys\n"
-                    "pathlib.Path(sys.argv[0]).with_name('argv.json').write_text(json.dumps(sys.argv))\n")
+                    "p = pathlib.Path(sys.argv[0]).with_name('argv.json'); t = p.with_suffix('.tmp'); t.write_text(json.dumps(sys.argv)); t.replace(p)\n")
     monkeypatch.setattr(runner, "SESSION_PY", stub)
     return tmp_path / "argv.json"
 

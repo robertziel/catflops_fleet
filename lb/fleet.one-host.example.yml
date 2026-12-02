@@ -28,6 +28,11 @@ clusters:
     url: http://vllm-node:8000      # what the LB dials
     launch:                         # how its compose launches it: `python -m vllm_lb.fleet node-env <file> node`
       image: vllm/vllm-openai@sha256:0000000000000000000000000000000000000000000000000000000000000000
+                                    # pinned, never a tag. Choices on several engines: one per engine
+                                    # ({vllm: <pinned>, sglang: <pinned>}); one engine running a different build per
+                                    # model: one per model on it, keyed by catalog row id (no @variant) —
+                                    # {tensorfold: {<row-a>: <pinned>, <row-b>: <pinned>}}. A choice whose row is not
+                                    # named is refused at load, never handed another model's image.
       served_name: qwen3.8-27b-uncensored
       max_model_len: 131072
       max_num_seqs: 8

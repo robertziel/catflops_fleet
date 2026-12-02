@@ -85,7 +85,8 @@ clusters:
     model: whisper-large-v3-turbo     # the boot default: vLLM's (catalog node_engine vllm)
     url: http://192.0.2.12:8001       # its OWN node: another container name / port than the gui node's
     launch:
-      image:                          # one per engine its choices run, each pinned (a local build: its image id)
+      image:                          # one per engine its choices run, each pinned (a local build: its image id);
+                                      # an engine with a build per model maps it: {<engine>: {<row id>: <pinned>}}
         vllm: sha256:0000000000000000000000000000000000000000000000000000000000000000            # deploy/standalone/images/vllm-audio.Dockerfile
         faster-whisper: sha256:0000000000000000000000000000000000000000000000000000000000000000  # .../images/faster-whisper-rocm.Dockerfile
       # Each engine reads only its own settings (fleet.py ENGINES: the panel shows those, node-env renders those):

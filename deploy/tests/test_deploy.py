@@ -22,11 +22,12 @@ REPO = Path(__file__).resolve().parents[2]
 DEPLOY = REPO / "deploy"
 #: THE SIGNED-IN EDGE: gate/ (built against a private sign-in client) and the files that exist only to wire it —
 #: the pair fleet's edge vhost, the standalone doors (compose + nginx template) and their route tests. The public
-#: release ships none of them (PUBLISHING.md drops EDGE_FILES and cuts deploy/standalone/.env.example at its
-#: GATE-BELOW marker), so each check of them here is conditional on gate/ being present, and a tree must carry
+#: release ships none of them (PUBLISHING.md drops EDGE_FILES, deploy/standalone/.env.edge.example — the door lines of
+#: a server file — among them; deploy/standalone/.env.example ships whole), so each check of them here is conditional on gate/ being present, and a tree must carry
 #: all of them or none.
 EDGE_FILES = ("gate", "deploy/nginx-edge-vllm.example.conf", "deploy/standalone/docker-compose.yml",
-              "deploy/standalone/nginx.conf.template", "deploy/tests/test_api_key_route.py",
+              "deploy/standalone/nginx.conf.template", "deploy/standalone/.env.edge.example",
+              "deploy/tests/test_api_key_route.py",
               "deploy/tests/test_kill_route.py", "deploy/tests/test_no_inference_online.py",
               "deploy/tests/test_role_route.py")
 GATE = (REPO / "gate").is_dir()
@@ -512,7 +513,11 @@ class ChatRedeployAuthCheck(unittest.TestCase):
 #: so this file does not republish them. A word is caught whole (\w+ over the lowercased text), never inside another.
 #: ONE list for every guard: lb/tests/publishable_words.json (the lb tree guard and the *.node.js guards read it too),
 #: so a word added for one part of the tree is hunted in all of it.
-DEPLOYMENT_WORDS = frozenset(json.loads((REPO / "lb/tests/publishable_words.json").read_text(encoding="utf-8"))["digests"])
+_WORD_LIST = json.loads((REPO / "lb/tests/publishable_words.json").read_text(encoding="utf-8"))
+DEPLOYMENT_WORDS = frozenset(_WORD_LIST["digests"])
+#: The marks of the work flow — a board card's number, a pull request's, a review label — from the
+#: same file (`flow_marks`, with why): a comment says what the code does, never which ticket or round of review asked.
+FLOW_MARKS = re.compile("|".join(f"(?:{p})" for p in _WORD_LIST["flow_marks"]), re.I)
 #: Upstream names that carry one of those words as a product (NVIDIA's DGX Spark and the recipes built on it): cut
 #: out before the text is tokenized, so a vendor's repo name is not read as the operator's box.
 _PRODUCT = "sp" + "ark"      # spelled in two halves so this guard's own source does not carry the word
@@ -627,6 +632,18 @@ class PublishedTreeNamesNoDeployment(unittest.TestCase):
                 hits[str(p.relative_to(REPO))] = sorted(words)
         self.assertFalse(hits, f"a deployment's own words are committed in: {hits}")
 
+    def test_no_file_names_a_board_card_a_private_pr_or_a_review_label(self):
+        hits = {str(p.relative_to(REPO)): sorted({m.group(0) for m in FLOW_MARKS.finditer(t)})
+                for p in _published_files() if (t := _read(p)) and FLOW_MARKS.search(t)}
+        self.assertFalse(hits, f"marks of the work flow are committed in: {hits}")
+
+    def test_the_flow_guard_bites_a_planted_card_and_spares_a_colour(self):
+        card = "card"                               # spelled apart: this file is scanned too
+        for planted in (f"({card} #123)", f"{card.title()} 123: one engine", "cri" + "tic, " + "PR #38", "#456 " + "QA"):
+            self.assertRegex(planted, FLOW_MARKS)
+        for public in (f"on {card} #ffffff / band #f6f6f8", f"The one-{card} 5090 node", "TensorFold's " + "PR #4441"):
+            self.assertNotRegex(public, FLOW_MARKS)
+
     def test_no_file_names_a_private_link_address(self):
         hits = {str(p.relative_to(REPO)): sorted(set(PRIVATE_LINK.findall(t)))
                 for p in _published_files() if (t := _read(p)) and PRIVATE_LINK.search(t)}
@@ -638,16 +655,16 @@ class PublishedTreeNamesNoDeployment(unittest.TestCase):
 
     def test_the_signed_in_edge_ships_whole_or_not_at_all_and_the_recipe_drops_it(self):
         """The edge is gate/ plus the files that only wire it (EDGE_FILES): a tree with some of them would carry a
-        door nothing can build. PUBLISHING.md's recipe names every one of them and the GATE-BELOW cut."""
+        door nothing can build. PUBLISHING.md's recipe names every one of them, and rewrites no env example: the
+        server file's public example ships as the ordinary file it is."""
         present = {rel for rel in EDGE_FILES if _present(rel)}
         self.assertIn(present, (set(), set(EDGE_FILES)), f"a partial edge: {sorted(present)}")
-        example = (REPO / "deploy/standalone/.env.example").read_text(encoding="utf-8")
-        self.assertEqual("GATE-BELOW" in example, GATE, "the door lines of the server file go with the edge")
         recipe = (REPO / "PUBLISHING.md").read_text(encoding="utf-8") if (REPO / "PUBLISHING.md").exists() else ""
         if recipe:
             for rel in EDGE_FILES:
                 self.assertRegex(recipe, _glob_re(rel), f"the release recipe must drop {rel}")
-            self.assertIn("GATE-BELOW/,$d", recipe, "the release recipe must cut the server file at the marker")
+            self.assertNotRegex(recipe, r"\.env\.example \| sed|cacheinfo [^\n]*\.env\.example",
+                                "the release recipe must ship deploy/standalone/.env.example as it is, never a cut of it")
 
     def test_the_chat_front_end_ships_whole_or_not_at_all_and_the_recipe_drops_it(self):
         """The chat is chat/ plus the files that exist only for it (CHAT_FILES): a tree with some of them would carry

@@ -869,12 +869,13 @@ questions:
   - id: cluster.ranks
     section: clusters
     per: cluster
-    ask: "Its ranks, HEAD FIRST: each rank's box (and, for ssh, the address the ranks talk over on their direct link)."
+    ask: "Its ranks, HEAD FIRST: each rank's box (and, for ssh, the address the ranks talk over on their direct link, and — only for a KV disk tier — where it is written: kv_offload {dir, mount, disk, and for SGLang ram_gb})."
     why: "TP size is derived from the serving cards of these boxes"
     kind: records
     fields:
       box: {kind: choice, also_from: machines.boxes}
       interconnect: {kind: host, required: false}
+      kv_offload: {kind: map, required: false}
     validate: "ssh: exactly two, each with interconnect; local: one; a box holds one rank of a cluster"
     probe: "ip -brief addr   # on each rank box: the direct link's address"
     writes: ["lb/fleet.yml clusters.<cluster>.ranks"]
@@ -906,6 +907,17 @@ questions:
     kind: bool
     validate: "true or false"
     writes: ["lb/fleet.yml clusters.<cluster>.run_at_boot"]
+  - id: cluster.kv_idle_clear_hours
+    section: clusters
+    per: cluster
+    required: false
+    ask: "OPTIONAL — drop the cached KV (memory and disk tier) that no request USED for this many hours? A context used often stays however old it is. Leave unanswered for never; the panel's Clear KV does it by hand. SGLang only: refused for a node whose engines cannot; a build without kv-evict-lru drops all only once the whole server went unused that long."
+    why: "the cache is kept until the pool or the tier needs the room; this drops what nobody uses"
+    kind: number
+    min: 0.02
+    max: 24
+    validate: "a number of hours from one minute to 24"
+    writes: ["lb/fleet.yml clusters.<cluster>.kv_idle_clear_hours"]
   - id: cluster.default
     section: clusters
     per: cluster
@@ -1131,10 +1143,10 @@ questions:
     section: node
     per: cluster
     when: "cluster.control == local or cluster.launch_known == true"
-    ask: "The node's engine image, PINNED: repo@sha256:<64 hex>, or a local build's image id sha256:<64 hex> — never a moving tag. When its choices run on several engines, one per engine."
-    why: "what the node runs; a tag would change under the deployment"
+    ask: "The node's engine image, PINNED: repo@sha256:<64 hex>, or a local build's image id sha256:<64 hex> — never a moving tag. When its choices run on several engines, one per engine; when one engine runs a different image per model (a model-specific build of it), one per model on that engine, keyed by catalog row id."
+    why: "what the node runs; a tag would change under the deployment, and a model handed another model's build fails at load"
     kind: image
-    validate: "a digest-pinned ref, or {engine: ref} naming exactly the engines its choices run"
+    validate: "a digest-pinned ref, {engine: ref} naming exactly the engines its choices run, or {engine: {model: pinned image}} naming every choice's catalog row on that engine (no @variant)"
     probe: "docker image inspect --format '{{index .RepoDigests 0}}' <image:tag>   # after you pull the tag you chose"
     writes: ["lb/fleet.yml clusters.<cluster>.launch.image"]
   - id: cluster.served_name

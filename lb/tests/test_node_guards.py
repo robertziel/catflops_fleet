@@ -63,9 +63,12 @@ def test_every_type_states_whether_the_mfu_patch_loads_with_its_source():
     assert types()["rtx5090"].mfu_patch_loads.value is True, "site-b's 27B node runs with it"
 
 
-def test_a_choice_that_needs_the_patch_on_a_type_that_cannot_load_it_is_unlaunchable():
+def test_a_choice_that_needs_the_patch_on_a_type_that_cannot_load_it_is_refused_for_itself():
+    """That choice alone: the node's boot default, a BF16 row, still launches."""
     gui = parse_fleet(APU, "fleet.yml").clusters["gui"]
-    assert "qwen3.8-27b-nvidia-nvfp4" in gui.unlaunchable and "mfu_patch_loads" in gui.unlaunchable, gui.unlaunchable
+    why = gui.refused["qwen3.8-27b-nvidia-nvfp4"]
+    assert "qwen3.8-27b-nvidia-nvfp4" in why and "mfu_patch_loads" in why, why
+    assert gui.unlaunchable == ""
 
 
 def test_an_intent_for_it_is_refused_and_never_rendered_with_the_patch_on():

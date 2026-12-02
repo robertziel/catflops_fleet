@@ -120,6 +120,24 @@
       }
     },
     {
+      "model": "qwen3.8-27b-tensorfold-nvfp4",
+      "node_engine": "tensorfold",
+      "node_draft_checkpoint": true,
+      "launch": {}
+    },
+    {
+      "model": "qwen3.8-27b-tensorfold-mlx",
+      "node_engine": "tensorfold",
+      "node_draft_checkpoint": true,
+      "launch": {}
+    },
+    {
+      "model": "inkling-2-mini-tensorfold-nvfp4",
+      "node_engine": "tensorfold",
+      "node_draft_checkpoint": true,
+      "launch": {}
+    },
+    {
       "model": "qwen3.8-27b-nvidia-nvfp4",
       "node_engine": "vllm",
       "launch": {
@@ -191,7 +209,9 @@
               "max_fraction": 0.85
             },
             "mamba_slots_per_req": 10,
-            "linear_attn_prefill_backend": "flashinfer"
+            "linear_attn_prefill_backend": "flashinfer",
+            "speculative_algorithm": "DFLASH",
+            "kv_cache_dtype": "fp8_e4m3"
           },
           "kv_cache_memory": 73435823273,
           "mtp_prefix": ""

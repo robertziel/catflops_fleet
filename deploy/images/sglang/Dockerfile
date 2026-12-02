@@ -34,16 +34,27 @@ FROM ${BASE:?pass--build-arg-BASE=an-upstream-SGLang-image-pinned-by-digest}
 #                               call: expected BF16" (generation 153). The rows gathered from an FP8 pool
 #                               (<= 2,055 a request) are widened to BF16, the layer's KV scale multiplied
 #                               back; a BF16 pool is untouched (2026-10-26, -fleet.4)
+#   kv-evict-lru                the only way to drop cached KV was /flush_cache: all of it, and only
+#                               while idle. POST /cache/evict {"older_than_s": s} | {"share": f} drops it
+#                               by LAST USE in every tier, while serving: the access counter keeps a
+#                               clock per second of use, the radix tree's own device and host LRU walks
+#                               stop at that cutoff, and the file tier's LRU index keeps a last-use time
+#                               per file (2026-12-02, -fleet.5)
 ARG PATCHES
 COPY *.patch fleet_harness.py test_*.py /opt/fleet-patches/
 RUN : "${PATCHES:?pass --build-arg PATCHES=the patches to apply, in order}" && cd /sgl-workspace/sglang && \
     for p in $PATCHES; do git apply --verbose "/opt/fleet-patches/$p.patch" || exit 1; done
 
 # Build gate: the APPLIED fixes' own tests (test_<patch, - as _>.py, where one exists) and upstream's suites for every
-# file they touch.
+# file they touch that run without a GPU (the build has none): the cache's eviction policy, file LRU and unified-tree
+# eviction and lock suites stand for kv-evict-lru's files; upstream's full unified radix suite needs CUDA.
 RUN cd /tmp && tests="" && for p in $PATCHES; do t="/opt/fleet-patches/test_$(echo "$p" | tr - _).py"; \
         if [ -f "$t" ]; then tests="$tests $t"; fi; done && \
     python3 -m pytest -q -p no:cacheprovider $tests \
         /sgl-workspace/sglang/test/registered/unit/entrypoints/anthropic/test_serving.py \
         /sgl-workspace/sglang/test/registered/unit/entrypoints/openai/test_serving_chat.py \
-        /sgl-workspace/sglang/test/registered/unit/function_call/test_function_call_parser.py
+        /sgl-workspace/sglang/test/registered/unit/function_call/test_function_call_parser.py \
+        /sgl-workspace/sglang/test/registered/unit/mem_cache/test_evict_policy.py \
+        /sgl-workspace/sglang/test/registered/unit/mem_cache/test_hicache_file_lru_unit.py \
+        /sgl-workspace/sglang/test/registered/unit/mem_cache/test_unified_radix_allocation_eviction.py \
+        /sgl-workspace/sglang/test/registered/unit/mem_cache/test_unified_radix_lock_ref.py

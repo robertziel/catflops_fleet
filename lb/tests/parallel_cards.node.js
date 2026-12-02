@@ -178,12 +178,18 @@ ok(!/\$\{seqs\} seqs/.test(src), 'the model line says seats, as the queue does')
   const sg = api.scopeQueue(q, G);
   ok(sg.inflight.length === 1 && sg.inflight[0].id === 'b' && sg.decode.why === 'first sample' && sg.decode.unmeasured === 1, "gui's: one row, its decode unmeasured with the reason");
   ok(api.scopeQueue(q, null) === q, 'no server: the whole queue');
-  // the engine card beside the selected server's card is ITS head's; the other server's head is nowhere else
+  // the engine cards: the selected server's head first, every other running one's beside it
   const s = status();
   api.select('gui');
   api.renderServers(s);
   const upper = byId('lb-servers').innerHTML;
-  ok(/org\/gui-2b/.test(upper) && !/Pair Model/.test(upper), `the upper section is gui's engine card: ${upper.slice(0, 200)}`);
+  // Both run: a column each (operator, 2026-12-01: "two columns with stats and queue per server"), the selected one's first.
+  ok(upper.indexOf('org/gui-2b') >= 0 && upper.indexOf('Pair Model') > upper.indexOf('org/gui-2b'), `gui's card, then the pair's: ${upper.slice(0, 200)}`);
+  const alone = status();
+  Object.entries(alone.clusters).forEach(([n, c]) => { if (n !== 'gui') c.state = 'off'; });
+  alone.backends.forEach((b) => { if (b.kind === 'cluster' && b.cluster !== 'gui') b.live = false; });
+  api.renderServers(alone);
+  ok(/org\/gui-2b/.test(byId('lb-servers').innerHTML) && !/Pair Model/.test(byId('lb-servers').innerHTML), 'the other off: gui alone');
   api.select(null);
 }
 // 13. NO FALLBACK (operator, 2026-10-17: "If can't run then can't run, no fallback box"): the page draws no fallback

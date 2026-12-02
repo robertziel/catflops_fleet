@@ -1,0 +1,66 @@
+# THE LOAD-CONTROLS DEMO FLEET: fleet.demo.yml with its one-host observed node replaced by an ssh-controlled
+# pair, so the cluster card shows what an operator starts a pair with — the model picker, every knob, Start and the
+# deployment's saved default. up.sh runs it with DEMO_FLEET=fleet.load.demo.yml. Its boxes' ssh targets are
+# documentation addresses (192.0.2.0/24, RFC 5737) and the image carries no key: the loop's status reads fail with the
+# reason the card shows, and a Start can only fail the same way — no host is ever reached.
+#
+panel:
+  style: vibe
+
+health:
+  hold_s: 20
+  temp_margin_c: 5
+  low_ram_fraction: 0.10
+  busy_gpu_pct: 90
+  low_power_margin_w: 2
+  counter_window_s: 3600
+  backend_down_s: 3600
+  disk_full_pct: 90
+
+boxes:
+  box-a:
+    hostname: box-a-host
+    ssh: demo@192.0.2.10
+    label: box-a-gpu
+    platform: linux/arm64
+    cards:
+      - {index: 0, type: gb10, serves: true}
+  box-b:
+    hostname: box-b-host
+    label: box-b-gpu
+    ssh: demo@192.0.2.11
+    platform: linux/arm64
+    cards:
+      - {index: 0, type: gb10, serves: true}
+  box-c:
+    hostname: box-c-host
+    label: box-c-gpu
+    platform: linux/amd64
+    cards:
+      - {index: 0, type: rtx5090, serves: true}
+  box-d:
+    hostname: box-d-host
+    platform: linux/amd64
+    cards:
+      - {index: 0, type: radeon8060s, serves: false}
+
+clusters:
+  pair:
+    control: ssh
+    iface: eth0
+    link: ethernet
+    run_at_boot: true
+    url: http://127.0.0.1:8102
+    ram_usable_fraction: 0.98
+    max_num_batched_tokens: 8192
+    ranks:
+      - {box: box-a, interconnect: 198.51.100.1}
+      - {box: box-b, interconnect: 198.51.100.2}
+
+backends:
+  box-c: {url: http://127.0.0.1:8001}
+
+checkpoints:
+  qwen3.8-27b-nvidia-nvfp4: {path: Qwen3.8-27B-NVFP4, uncensored: Qwen3.8-27B-NVFP4_uncensored}
+  qwen3.8-27b-dflash2: {path: dflash2-27b-tp2/Qwen3.8-27B-NVFP4-bf16head, draft: dflash2-27b-tp2/Qwen3.8-27B-DFlash2}
+  mai-ui-2b: {path: MAI-UI-2B}

@@ -790,3 +790,39 @@ def test_the_environment_names_the_head_before_the_lbs_env_file(monkeypatch, tmp
     monkeypatch.setattr(session, "LB_ENV_FILE", env)
     monkeypatch.setenv("LB_CLUSTER_URL", "http://shell.example:8100")
     assert session.parse([]).metrics_url == "http://shell.example:8100/metrics"
+
+
+def test_a_process_read_mid_exec_with_no_environment_yet_is_read_again(monkeypatch):
+    """`timeout` forks and the child execs `claude`: for a moment the kernel shows the OLD command line (`timeout …
+    claude`, which names claude) beside the NEW image's environment, still empty. Read once, that was "ANTHROPIC_BASE_URL
+    is not set" for a session that was launched right (seen once in a full test run). An empty environment is no verdict:
+    read again until the environment is filled (up to EXEC_SETTLE_S), then judge."""
+    envs = [{}, {"ANTHROPIC_BASE_URL": "http://lb", "ANTHROPIC_API_KEY": session.DUMMY}]
+    monkeypatch.setattr(session, "_argv_of", lambda pid, root: ["claude", "-p"])
+    monkeypatch.setattr(session, "environ_of", lambda pid, root: envs.pop(0) if len(envs) > 1 else envs[0])
+    monkeypatch.setattr(session, "EXEC_SETTLE_S", 0.2)
+    got, why = session.guard_environ(4243, "http://lb")
+    assert got is True, why
+
+
+def test_an_environment_that_stays_empty_is_still_refused(monkeypatch):
+    monkeypatch.setattr(session, "_argv_of", lambda pid, root: ["claude", "-p"])
+    monkeypatch.setattr(session, "environ_of", lambda pid, root: {})
+    monkeypatch.setattr(session, "EXEC_SETTLE_S", 0.2)
+    got, why = session.guard_environ(4244, "http://lb")
+    assert got is False and "ANTHROPIC_BASE_URL is not set" in why
+
+
+@pytest.mark.parametrize("reads, ok", [([[], [], ["claude", "-p"]], True), ([["claude", "-p"]], True),
+                                       ([[]], False), ([["bash"]], False)])
+def test_a_process_seen_between_two_execs_is_read_again_and_one_that_stays_empty_is_refused(monkeypatch, reads, ok):
+    """`/proc/<pid>/cmdline` is empty while a process execs: no verdict yet. Positive evidence is still required."""
+    seen = list(reads)
+    monkeypatch.setattr(session, "_argv_of", lambda pid, root: seen.pop(0) if len(seen) > 1 else seen[0])
+    monkeypatch.setattr(session, "environ_of", lambda pid, root: {
+        "ANTHROPIC_BASE_URL": "http://lb", "ANTHROPIC_API_KEY": session.DUMMY})
+    monkeypatch.setattr(session, "EXEC_SETTLE_S", 0.2)
+    got, why = session.guard_environ(4242, "http://lb")
+    assert got is ok, why
+    if not ok:
+        assert "is not claude" in why

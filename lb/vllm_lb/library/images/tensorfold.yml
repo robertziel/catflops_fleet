@@ -2,8 +2,10 @@
 # CPU PLATFORM. A recipe names its build; the resolver picks the image for the cluster's accelerator and platform, or
 # REFUSES naming the missing combination. ONE ENTRY PER LINE in this key order (deploy build scripts read it by grep).
 builds:
-  native: {source: "deploy/images/tensorfold: tensorfold-native (TensorFold zig-flashnext db281878 + mia-ai patches f3e1300f4f62) rebuilt with this project's patches 0013 and 0014"}
-  py066: {source: "TensorFold 0.6.6 (cb2ebf0540f4) pip-installed on the mia-ai image (tf066.Dockerfile, worklog/tensorfold-spike.md)"}
+  native: {source: "deploy/images/tensorfold: tensorfold-native (TensorFold zig-flashnext db281878 + mia-ai patches f3e1300f4f62) rebuilt with this project's patches 0013 and 0014", kv_evict: false}
+  py066: {source: "TensorFold 0.6.6 (cb2ebf0540f4) pip-installed on the mia-ai image (tf066.Dockerfile, worklog/tensorfold-spike.md)", kv_evict: false}
+  inkling2: {source: "deploy/images/tensorfold (TARGET inkling2): the Inkling 2 Mini C4 tree (jschmied/TensorFold dc2ca8a = PR #4441 head) + the Inkling recipe's 50 patches @ 3c1c460c (its image_hash 1cc8894236e5) on the pinned nvcr base, with libtfgrammar and the pinned JPEG/WebP decoders; the fleet patches 0013/0014 are the flash-next tree's and take no effect here", kv_evict: false}
 images:
   - {build: native, accelerator: nvidia-sm121, platform: linux/arm64, image: "tensorfold-qwen38fn:zig-db28187-f3e1300f4f62-fleet.2", source: "the catalog's pin for qwen3.8-flash-next-tensorfold-nvfp4 until 2026-10-30; built once on box-b, copied to box-a by id (deploy/images/build.sh tensorfold native nvidia-sm121, image sha256:b9d1b0869fc9)"}
   - {build: py066, accelerator: nvidia-sm121, platform: linux/arm64, image: "tensorfold-py066:cb2ebf0", source: "the catalog's pin for qwen3.8-flash-next-tensorfold-mlx-mtp until 2026-10-30 (tf066.Dockerfile, sha256:717426f22760)"}
+  - {build: inkling2, accelerator: nvidia-sm121, platform: linux/arm64, image: "tensorfold-inkling2:c4-dc2ca8a-1cc8894236e5-fleet.1", source: "the name deploy/images/build.sh tensorfold inkling2 nvidia-sm121 builds under (pin inkling2.nvidia-sm121.env); not built on a box yet, and never started: the row ships with no engine memory, so a Start is refused until it is measured"}

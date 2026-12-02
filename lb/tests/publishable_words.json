@@ -44,5 +44,16 @@
   "f51aeff965a68e6abedade9e440808735677831677c7c4db564e5db54a083c93",
   "f9d8ac4ea7a9893d9f2d51a6ca729e2bdda71293e4825608acbeec6c9c1ef3cd"
  ],
- "canary": "canary_fleet_word"
+ "canary": "canary_fleet_word",
+ "flow_marks_why": "Regexes (case-insensitive) for the marks of the work flow a shipped file must not carry: a board card's number, a pull request's number (an upstream project's is four digits or more and stays), a card's bare #NNN beside a flow word, a review label. A comment says what the code does and why, never which ticket or round of review asked. Read by tests/publishable_words.py (flow_marks) and deploy/tests/test_deploy.py. A hex colour after the word (card #1c1c1e) and a hyphenated hardware name before a model number are not a card number.",
+ "flow_marks": [
+  "(?<![\\w-])card #?\\d{2,}\\b",
+  "\\bPR #?\\d{1,3}\\b",
+  "(?<![\\w&/])#\\d{3}(?= (?:QA|fix|UX|audit|review|moved)\\b|: |/#\\d)",
+  "\\b(?:review|audit|since|pre-|not|the|cards) #\\d{3}\\b",
+  "\\bQA FAIL\\b",
+  "\\bproof image\\b",
+  "\\breview round\\b",
+  "\\bcritic\\b"
+ ]
 }

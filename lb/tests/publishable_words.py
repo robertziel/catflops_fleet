@@ -21,6 +21,9 @@ _LIST = json.loads((HERE / "publishable_words.json").read_text())
 DIGESTS: frozenset[str] = frozenset(_LIST["digests"])
 #: The one listed word spelled out: a guard plants it to prove it bites. No shipped file has a reason to hold it.
 CANARY: str = _LIST["canary"]
+#: The marks of the work flow (a board card's number, a pull request's, a review label): the JSON's
+#: `flow_marks`, one list for this guard and deploy/tests/test_deploy.py.
+FLOW_MARKS = re.compile("|".join(f"(?:{p})" for p in _LIST["flow_marks"]), re.I)
 
 #: Spellings that contain a forbidden token but name something else: NVIDIA's product and the upstream recipes built
 #: for it. Removed before tokenizing.
@@ -38,6 +41,11 @@ def tokens(text: str) -> set[str]:
     """Every word, every hyphenated word and every IPv4 address's first two octets of `text`, lowercase."""
     text = ALLOWED.sub(" ", unicodedata.normalize("NFC", text).lower())
     return set(_WORD.findall(text)) | set(_HYPHENATED.findall(text)) | set(_IPV4.findall(text))
+
+
+def flow_marks(text: str) -> list[str]:
+    """What `text` says of the work flow, as written, sorted — [] is the only publishable answer."""
+    return sorted({m.group(0) for m in FLOW_MARKS.finditer(text)})
 
 
 def offenders(text: str) -> list[str]:

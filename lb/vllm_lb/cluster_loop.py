@@ -34,7 +34,7 @@ from vllm_lb.cluster import (CLUSTER_MODE, RELEASE, BoxObs, Desired, DesiredStor
 from vllm_lb.topology import observed_view
 from vllm_lb.probe import ollama_ps_reply
 from vllm_lb.saturation import gpu_view
-from vllm_lb.cluster_defaults import engine_pool, kv_choices_run, recommended_for
+from vllm_lb.cluster_defaults import engine_pool, kv_choices_run, recommended_for, tier_ram_gb
 from vllm_lb.cluster_exec import LOG_LINES_RANGE, launch_problem, resolved_launch
 from vllm_lb.memory_estimate import GIB, MemoryEstimate, estimate_memory
 from vllm_lb.cluster_startup import StartupPhase, read_startup, stated_prefill_budget
@@ -787,6 +787,7 @@ class ClusterLoop:
                 running_jobs=jobs.get(h.label) if jobs is not None else None,
                 rank=rank, broker_vllm_running=_flag(raw, "broker_vllm_running"),
                 mem_available_gib=_number(raw, "mem_available_gib"),
+                kv_offload=raw.get("kv_offload") if isinstance(raw, dict) else None,
                 mem_total_gib=_number(raw, "mem_total_gib"),
                 mem_stable_gib=self._stable_mem(h.box), mem_peak_gib=self._peak_mem(h.box),
                 requeued_s=requeued_s,
@@ -1140,7 +1141,9 @@ class ClusterLoop:
                 # every box, and the gate is the only thing standing between a selection and an NVRM
                 # out-of-memory on a pair that shares one LPDDR5X pool.
                 ple_replicate=desired.ple_replicate, kv_cache_memory=desired.kv_cache_memory,
-                launched_gib=launched, kv_cache_dtype=desired.kv_cache_dtype), ""
+                launched_gib=launched, kv_cache_dtype=desired.kv_cache_dtype,
+                tier_ram_gb=tier_ram_gb(next(h for h in self.hosts if h.box == box), desired.kv_offload_gib,
+                                        self.store.catalog.get(desired.model_choice))), ""
         except ValueError as exc:                         # classic vLLM's memory is broker_parrot's; MemTotal unread
             return None, str(exc)
 
@@ -1489,6 +1492,8 @@ class ClusterLoop:
                             # What it can be COUNTED ON to have — the number the planner gates on.
                             "mem_stable_gib": o.mem_stable_gib,
                             "mem_total_gib": o.mem_total_gib,
+                            # The disk its KV tier is written to: what a Start with a tier is judged by.
+                            "kv_offload": o.kv_offload,
                             # NOTHING the LB can wait for holds its RAM: what it has free is the most it will free,
                             # so a selection that does not fit it is refused at the Start (`memory_admission`).
                             "at_rest": (o.mem_stable_gib is not None and not (o.rank and o.rank.present)
@@ -1569,7 +1574,7 @@ class ClusterLoop:
             # The measured maximum for the STORED model's own pool and per-token cost at ITS context (its row's
             # tuned one) — per model, so it is worked out each time, never once per process; None for a choice the
             # catalog does not know.
-            "recommended": ((lambda sp: recommended_for(self.cfg, sp).view() if sp is not None else None)
+            "recommended": ((lambda sp: rec.view() if sp is not None and (rec := recommended_for(sp)) is not None else None)
                             (self.store.catalog.get(desired.model_choice))),
             "clamp": self.store.published_clamp(desired, engine=measured),
             "store_error": self.store.last_error,

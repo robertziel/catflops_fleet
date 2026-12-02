@@ -175,7 +175,8 @@ def observed_box(host, *, live: bool, error: str) -> dict:
     return {"label": host.label, "reservation": None, "park": None, "running_jobs": None,
             "broker_vllm_running": None, "mem_available_gib": None, "mem_stable_gib": None, "mem_total_gib": None,
             "at_rest": None, "mem_rest_gib": None,
-            "mem_at_launch": None, "mem_release_target": None, "rank": rank, "availability": None, "memory": None,
+            "kv_offload": None, "mem_at_launch": None, "mem_release_target": None, "rank": rank,
+            "availability": None, "memory": None,
             "holds": None, "gpu": None, "network": None,
             "hold": {"reservation_status": None, "claimed_by": None, "waiting_s": 0.0, "deadline_s": None,
                      "blockers": []},
@@ -344,8 +345,9 @@ def local_desired(cfg, wish: dict | None) -> dict:
 def applied_launch(cluster, overrides: dict):
     """The launch a node's host APPLIED: the fleet's boot default moved by the applied intent's model and figures, AS
     APPLIED — never re-judged by today's fleet (a stricter fit since does not change what runs, nor may the boot
-    default stand in for it). The model's checkpoint and served name are its catalog row's. None for a model no
-    longer among the fleet's choices: what it loaded is then not known here."""
+    default stand in for it). The model's checkpoint, served name and image are its catalog row's and the fleet's
+    image for that row (`Cluster.images`: the 27B and Inkling run different TensorFold images), never the
+    boot default's. None for a model no longer among the fleet's choices: what it loaded is then not known here."""
     from dataclasses import replace
     boot = cluster.launch
     ref = overrides.get("model", getattr(boot, "model", None))
@@ -354,7 +356,8 @@ def applied_launch(cluster, overrides: dict):
         return None
     from vllm_lb.fleet import MOVABLE
     figures = {k: overrides[k] for k in MOVABLE if k != "model" and k in overrides}
-    return replace(boot, model=model.ref, checkpoint=model.checkpoint, served_name=model.spec.served_name, **figures)
+    return replace(boot, model=model.ref, checkpoint=model.checkpoint, served_name=model.spec.served_name,
+                   image=cluster.images[model.spec.id], **figures)
 
 
 def released_config(cfg, intent: dict) -> dict | None:
@@ -424,7 +427,9 @@ def local_choices(cfg) -> list[dict]:
     (each fit-checked against the serving card at load) as the catalog names them: the ref an intent sends, the row, the
     checkpoint it loads, its weights and its own limits — `overhead_chunk`, the prefill chunk its one-card overhead
     was measured at (null where the catalog names none): the largest chunk the fit can check — and `kv_pin_max`, the
-    largest pool the fit takes PINNED on the serving card (fleet.pin_ceiling; null where a term is not stated)."""
+    largest pool the fit takes PINNED on the serving card (fleet.pin_ceiling; null where a term is not stated) — and
+    `refused`, why THAT choice cannot start ("" = it fits: fleet `Cluster.refused`, e.g. a row with no measured
+    engine_memory), so the panel says so beside it while the node's other choices still start."""
     from vllm_lb.fleet import pin_ceiling
     cluster = fleet_cluster(cfg)
 
@@ -436,17 +441,19 @@ def local_choices(cfg) -> list[dict]:
              "overhead_chunk": chunk(m), "kv_pin_max": pin_ceiling(m, cluster.serving_cards[0].type),
              # ITS ENGINE (fleet.ENGINES; /lb/status `clusters.<name>.engines` declares each): what the panel renders
              # its settings from when it is selected.
-             "engine": m.spec.node_engine}
+             "engine": m.spec.node_engine, "refused": cluster.refused.get(m.ref, "")}
             for m in getattr(cluster, "choices", ())]
 
 
 def local_kv_cache_dtypes(cluster) -> dict:
     """`cluster.kv_cache_dtypes` for a node the LB requests: per fleet choice (the ref an intent sends), every KV dtype
     and why its launch image cannot run it on the serving cards — the ONE library the fleet's validator asks
-    (fleet._kv_dtype), in the pair's shape (`ModelSpec.kv_cache_dtype_choices`). One image serves every choice."""
+    (fleet._kv_dtype), in the pair's shape (`ModelSpec.kv_cache_dtype_choices`). Each choice is read off ITS image
+    (`Cluster.images`: one engine may run a different image per model), the one its Start would run."""
     from vllm_lb import kv_dtype
     archs = [c.type.arch.value for c in cluster.serving_cards]
-    return {m.ref: kv_dtype.library().choices(cluster.launch.image, archs) for m in getattr(cluster, "choices", ())}
+    return {m.ref: kv_dtype.library().choices(cluster.images[m.spec.id], archs)
+            for m in getattr(cluster, "choices", ())}
 
 
 #: How many lines of the node's log the view carries while it starts or has failed: the last words, not the log.

@@ -34,14 +34,19 @@ GPU_RUNTIMES = ("nvidia", "rocm")
 NODE_GPU = tuple(f"node-gpu.{rt}.yml" for rt in GPU_RUNTIMES)
 #: Which server the node runs, one compose override per engine family (lb/vllm_lb/fleet.py ENGINES, the catalog row's
 #: `node_engine`): up.sh picks the file BY THAT VALUE (EDGE_NODE_ENGINE), never by a branch on a model.
-ENGINES = ("vllm", "faster-whisper", "nemo", "sglang")
+ENGINES = ("vllm", "faster-whisper", "nemo", "sglang", "tensorfold")
 NODE_ENGINE = tuple(f"node-engine.{e}.yml" for e in ENGINES)
 #: THE SIGNED-IN EDGE (docker-compose.yml: two gates + nginx on nginx.conf.template) is built against a private
-#: sign-in client, so the public release ships WITHOUT it: PUBLISHING.md's recipe drops those two files and cuts
-#: .env.example at GATE_MARKER (the door lines only the edge reads). Everything of it here is conditional on the
+#: sign-in client, so the public release ships WITHOUT it: PUBLISHING.md's recipe drops those two files and
+#: EDGE_EXAMPLE (the door lines only the edge reads). Everything of it here is conditional on the
 #: file being present; the rest of the standalone fleet (node, LB, bench, chat) is the same tree either way.
 EDGE = (SA / "docker-compose.yml").exists()
-GATE_MARKER = "GATE-BELOW"
+#: THE SERVER FILE'S TWO EXAMPLES. `.env.example` documents what every tree reads and ships as an ordinary file: a
+#: change that adds a line to it publishes that line in its own commit. EDGE_EXAMPLE documents the lines only the
+#: signed-in edge and the chat read, and leaves a published tree with them. A server's `.env` is still ONE file: the
+#: lines of both, where the tree has both.
+PUBLIC_EXAMPLE = ".env.example"
+EDGE_EXAMPLE = ".env.edge.example"
 TEMPLATE = "nginx.conf.template"
 EDGE_COMPOSE = ("docker-compose.yml",) if EDGE else ()
 EDGE_TEMPLATE = (TEMPLATE,) if EDGE else ()
@@ -53,8 +58,8 @@ DOOR_VARS = {"EDGE_LOCAL_LISTEN", "EDGE_GATE_LOCAL_BIND", "EDGE_LOCAL_ORIGIN", "
              "EDGE_PUBLIC_CHAT_LISTEN", "EDGE_PUBLIC_VLLM_ORIGIN", "EDGE_AUTH_ISSUER"}
 needs_edge = unittest.skipUnless(EDGE, "the signed-in edge is not in this tree (PUBLISHING.md drops it from the release)")
 #: THE CHAT FRONT-END (chat.override.yml: the chat on this server's LB) is its own project, catflops_chat, so the public
-#: release ships WITHOUT it: PUBLISHING.md's recipe drops chat/ and the override, and its server-file lines sit under
-#: GATE_MARKER too. up.sh then has no `chat` target, and a full bring-up is node lb bench (+edge where the edge is).
+#: release ships WITHOUT it: PUBLISHING.md's recipe drops chat/ and the override, and its server-file lines sit in
+#: EDGE_EXAMPLE too. up.sh then has no `chat` target, and a full bring-up is node lb bench (+edge where the edge is).
 CHAT = (SA / "chat.override.yml").exists()
 needs_chat = unittest.skipUnless(CHAT, "the chat front-end is not in this tree (PUBLISHING.md drops it from the "
                                        "release: it is its own project, catflops_chat)")
@@ -64,6 +69,8 @@ CHAT_VARS = {"EDGE_CHAT_PUBLISH", "EDGE_PUBLIC_CHAT_ORIGIN", "EDGE_CHAT_AUDIENCE
 CHAT_COMPOSE = ("chat.override.yml",) if CHAT else ()
 COMPOSE = EDGE_COMPOSE + ("node.yml", "lb.override.yml") + CHAT_COMPOSE + NODE_GPU + (
     "node-mfu.on.yml", "node-mfu.off.yml") + NODE_ENGINE
+#: The examples this tree has (up.sh reads the required names from each): copied whole into every layout a test runs.
+EXAMPLES = (PUBLIC_EXAMPLE,) + ((EDGE_EXAMPLE,) if EDGE or CHAT else ())
 #: The compose projects up.sh needs a `.env` of before a full bring-up: the LB's, and the chat's where it is.
 PROJECTS = ("lb",) + (("chat",) if CHAT else ())
 #: A compose interpolation — never `$${…}`, compose's escape for a `${…}` the container's own shell expands.
@@ -123,12 +130,14 @@ if not CHAT:
 #: vLLM's alone): documented commented out, refused by compose, named, the moment that engine runs without them —
 #: node-env renders them for its launch alone.
 VLLM_ONLY = {"EDGE_NODE_SERVED_NAME": "some-model", "EDGE_NODE_MAX_MODEL_LEN": "131072", "EDGE_NODE_GPU_MEM_UTIL": "0.90"}
+#: What only TensorFold's node reads (node-engine.tensorfold.yml, `${VAR:?}` there), documented commented out likewise.
+TENSORFOLD_ONLY = {"EDGE_NODE_KV_POOL_GIB": "60", "EDGE_NODE_DRAFT": "Some-Drafter"}
 
 #: What a server file MAY leave out (.env.example names each commented out): the node's prefill chunk, absent = vLLM's
 #: own default. The fleet's renderer names the same (lb/vllm_lb/fleet.py OPTIONAL_NODE_ENV).
 OPTIONAL = {"EDGE_NODE_MAX_NUM_BATCHED_TOKENS", "EDGE_NODE_KV_CACHE_MEMORY", "EDGE_NODE_KV_OFFLOAD_RAM_GIB",
             "EDGE_NODE_REASONING_PARSER", "EDGE_NODE_KV_CACHE_DTYPE", "EDGE_NODE_TOOL_CALL_PARSER",
-            "EDGE_NODE_MAX_QUEUE", "EDGE_NODE_COMPUTE_TYPE"}
+            "EDGE_NODE_MAX_QUEUE", "EDGE_NODE_COMPUTE_TYPE", "EDGE_NODE_VISION"}
 #: Host wiring of a node-only server file whose node runs on ANOTHER box's docker (up.sh, the applier): never rendered.
 REMOTE_ONLY = {"EDGE_NODE_DOCKER_HOST"}
 #: Host wiring only the ROCm override reads (`${VAR:?}` there): the host's NUMERIC video and render groups, which differ
@@ -157,6 +166,16 @@ def _code(path: Path) -> list[str]:
     return [ln for ln in path.read_text().splitlines() if not ln.lstrip().startswith("#")]
 
 
+def _documented() -> str:
+    """Every line this tree's examples document: what one server's `.env` may hold."""
+    return "".join((SA / name).read_text() for name in EXAMPLES)
+
+
+def _names(text: str) -> set[str]:
+    """The EDGE_ names a text documents, required (`NAME=`) or optional (`#NAME=`)."""
+    return set(re.findall(r"^#?\s*(EDGE_[A-Z0-9_]+)=", text, re.M))
+
+
 def _vars(text: str) -> list[tuple[str, str]]:
     return VAR.findall(text)
 
@@ -174,7 +193,7 @@ def _check(env: dict[str, str], *targets: str) -> subprocess.CompletedProcess:
 class StandaloneLayout(unittest.TestCase):
     def test_the_server_directory_became_the_generic_one(self):
         self.assertFalse((ROOT / "deploy" / "site-b").exists(), "deploy/site-b must be moved, not copied")
-        for name in COMPOSE + EDGE_TEMPLATE + ("up.sh", ".env.example"):
+        for name in COMPOSE + EDGE_TEMPLATE + ("up.sh", *EXAMPLES):
             self.assertTrue((SA / name).is_file(), name)
 
     def test_no_server_specific_literal_in_code(self):
@@ -195,32 +214,31 @@ class StandaloneVariables(unittest.TestCase):
                 self.assertTrue(rest.startswith(":?"), f"{name}: ${{{var}{rest}}} must be :? (no default)")
 
     def test_every_variable_used_is_documented(self):
-        example = (SA / ".env.example").read_text()
+        example = _documented()
         documented = set(re.findall(r"^#?\s*([A-Z][A-Z0-9_]+)=", example, re.M))
         used = set()
         for name in COMPOSE + EDGE_TEMPLATE:
             used |= {v for v, _ in _vars("\n".join(_code(SA / name)))}
         used.discard("HOME")
-        self.assertFalse(sorted(used - documented), f"used, not in .env.example: {sorted(used - documented)}")
+        self.assertFalse(sorted(used - documented), f"used, in no example ({', '.join(EXAMPLES)}): {sorted(used - documented)}")
         # Required: a line of its own (up.sh refuses the file without it). Optional: documented commented out.
         self.assertEqual(set(GOOD), set(re.findall(r"^(EDGE_[A-Z0-9_]+)=", example, re.M)),
-                         "the test's GOOD file and .env.example must name the same required EDGE_ variables")
-        self.assertEqual(OPTIONAL | ROCM_ONLY | REMOTE_ONLY | set(VLLM_ONLY), set(re.findall(r"^#(EDGE_[A-Z0-9_]+)=", example, re.M)),
+                         "the test's GOOD file and the examples must name the same required EDGE_ variables")
+        self.assertEqual(OPTIONAL | ROCM_ONLY | REMOTE_ONLY | set(VLLM_ONLY) | set(TENSORFOLD_ONLY), set(re.findall(r"^#(EDGE_[A-Z0-9_]+)=", example, re.M)),
                          "and the same optional ones")
 
-    def test_the_door_lines_of_the_server_file_are_exactly_what_the_edge_alone_reads(self):
-        """The release cuts .env.example at GATE_MARKER (PUBLISHING.md), so every line under the marker must be read by
-        the edge's two files ONLY, and every line the rest of the fleet reads must sit above it — else the cut tree
-        either asks for a value nothing reads or refuses to start for one that is gone."""
-        example = (SA / ".env.example").read_text()
+    def test_the_edge_example_documents_exactly_what_the_edge_and_the_chat_alone_read(self):
+        """A published tree ships PUBLIC_EXAMPLE and no EDGE_EXAMPLE (PUBLISHING.md), so every line of EDGE_EXAMPLE must
+        be read by the edge's and the chat's files ONLY, and every line the rest of the fleet reads must be in
+        PUBLIC_EXAMPLE — else the published tree either asks for a value nothing reads or refuses to start for one
+        that is gone. No name is documented twice: one place per value."""
+        public_names = _names((SA / PUBLIC_EXAMPLE).read_text())
+        self.assertEqual((SA / EDGE_EXAMPLE).exists(), EDGE or CHAT, f"{EDGE_EXAMPLE} goes with the edge and the chat")
+        self.assertFalse((DOOR_VARS | CHAT_VARS) & public_names, f"an edge or chat line in {PUBLIC_EXAMPLE}")
         if not EDGE:
-            self.assertNotIn(GATE_MARKER, example, "the edge is gone but its marker (and the lines under it) stayed")
-            self.assertFalse((DOOR_VARS | CHAT_VARS) & set(re.findall(r"^#?\s*(EDGE_[A-Z0-9_]+)=", example, re.M)))
             return
-        self.assertEqual(example.count(GATE_MARKER), 1)
-        above, below = example.split(GATE_MARKER, 1)
-        below_names = set(re.findall(r"^#?\s*(EDGE_[A-Z0-9_]+)=", below, re.M))
-        above_names = set(re.findall(r"^#?\s*(EDGE_[A-Z0-9_]+)=", above, re.M))
+        edge_names = _names((SA / EDGE_EXAMPLE).read_text())
+        self.assertFalse(public_names & edge_names, "documented in both examples")
         # The rest of the fleet: everything the release ships — neither the edge's compose nor the chat's override.
         rest_reads = set()
         for name in COMPOSE:
@@ -230,28 +248,55 @@ class StandaloneVariables(unittest.TestCase):
             v for v, _ in _vars((SA / TEMPLATE).read_text())}
         edge_reads.discard("HOME")
         chat_reads = {v for name in CHAT_COMPOSE for v, _ in _vars("\n".join(_code(SA / name)))}
-        self.assertEqual(below_names, DOOR_VARS | (CHAT_VARS if CHAT else set()))
-        self.assertEqual(below_names, (edge_reads | chat_reads) - rest_reads,
-                         "under the marker: what the edge and the chat alone read")
-        self.assertFalse(rest_reads - above_names, f"read by the rest of the fleet, documented under the marker: {rest_reads - above_names}")
+        self.assertEqual(edge_names, DOOR_VARS | (CHAT_VARS if CHAT else set()))
+        self.assertEqual(edge_names, (edge_reads | chat_reads) - rest_reads,
+                         f"{EDGE_EXAMPLE}: what the edge and the chat alone read")
+        self.assertFalse(rest_reads - public_names, f"read by the rest of the fleet, missing from {PUBLIC_EXAMPLE}: {rest_reads - public_names}")
         code = "\n".join(_code(SA / "up.sh"))
         self.assertIn('EDGE_FILE="$HERE/docker-compose.yml"', code)
         self.assertIn("HAS_EDGE", code)
         self.assertIn('CHAT_FILE="$HERE/chat.override.yml"', code)
         self.assertIn("HAS_CHAT", code)
+        self.assertIn(f'EDGE_EXAMPLE="$HERE/{EDGE_EXAMPLE}"', code)
 
-    def test_the_guard_bites_a_door_line_moved_above_the_marker(self):
-        """A planted violation: EDGE_GATE_KEYS_DIR documented above the marker would ship in the cut file, read by
-        nothing — the set comparison names it."""
-        if not EDGE:
-            self.skipTest("the marker is cut from this tree")
-        example = (SA / ".env.example").read_text()
-        above, below = example.split(GATE_MARKER, 1)
-        planted = above + "EDGE_GATE_KEYS_DIR=\n" + GATE_MARKER + below.replace("EDGE_GATE_KEYS_DIR=\n", "", 1)
-        below_names = set(re.findall(r"^#?\s*(EDGE_[A-Z0-9_]+)=", planted.split(GATE_MARKER, 1)[1], re.M))
-        private = DOOR_VARS | (CHAT_VARS if CHAT else set())
-        self.assertNotEqual(below_names, private)
-        self.assertEqual(private - below_names, {"EDGE_GATE_KEYS_DIR"})
+    def test_the_public_example_is_a_whole_env_file_with_no_cut_marker(self):
+        """PUBLIC_EXAMPLE publishes as it is: nothing in it is cut on the way out, so it holds no cut marker and no
+        `local-only` block (a copied .env refuses a bare marker line)."""
+        text = (SA / PUBLIC_EXAMPLE).read_text()
+        for marker in ("GATE-" + "BELOW", "local-only", "PRIVATE-" + "BELOW"):
+            self.assertNotIn(marker, text)
+        for line in text.splitlines():
+            self.assertRegex(line, r"^(#.*|[A-Z][A-Z0-9_]*=.*|)$", "KEY=VALUE, a comment or a blank line")
+
+    @needs_edge
+    def test_the_guard_bites_a_door_line_moved_into_the_public_example(self):
+        """A planted violation: EDGE_GATE_KEYS_DIR documented in PUBLIC_EXAMPLE would ship, read by nothing — the
+        set comparison names it."""
+        planted = (SA / PUBLIC_EXAMPLE).read_text() + "EDGE_GATE_KEYS_DIR=\n"
+        self.assertEqual((DOOR_VARS | CHAT_VARS) & _names(planted), {"EDGE_GATE_KEYS_DIR"})
+
+    def test_up_reads_the_required_names_from_every_example_the_tree_has(self):
+        """A full bring-up needs every line both examples name (the chat's only for its targets); a tree whose edge or
+        chat is there without its example is refused naming the file, before docker is touched."""
+        import shutil
+        for missing in sorted(set(GOOD) - CHAT_VARS):
+            with self.subTest(missing=missing):
+                r = _check({k: v for k, v in GOOD.items() if k != missing})
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(f"{missing} is not set", r.stderr)
+        if not (EDGE or CHAT):
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp) / "deploy" / "standalone"
+            t.mkdir(parents=True)
+            for name in ("up.sh", PUBLIC_EXAMPLE, *EDGE_COMPOSE, *CHAT_COMPOSE):
+                shutil.copy(SA / name, t / name)
+            env = Path(tmp) / "server.env"
+            env.write_text("".join(f"{k}={v}\n" for k, v in GOOD.items()))
+            r = subprocess.run(["bash", str(t / "up.sh"), "--check", "--env", str(env)],
+                               capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(EDGE_EXAMPLE, r.stderr)
 
     @needs_edge
     def test_the_template_substitutes_only_edge_variables_and_reaches_nginx(self):
@@ -334,7 +379,7 @@ class StandaloneBench(unittest.TestCase):
         import shutil
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (tmp / "deploy" / "standalone").mkdir(parents=True)
-        for name in ("up.sh", ".env.example", *EDGE_COMPOSE, *CHAT_COMPOSE, *NODE_GPU, *NODE_MFU, *NODE_ENGINE):
+        for name in ("up.sh", *EXAMPLES, *EDGE_COMPOSE, *CHAT_COMPOSE, *NODE_GPU, *NODE_MFU, *NODE_ENGINE):
             shutil.copy(SA / name, tmp / "deploy" / "standalone" / name)   # the edge's and the chat's too, when the tree has them
         for project in (*PROJECTS, "lb/bench_runner"):
             (tmp / project).mkdir(parents=True, exist_ok=True)
@@ -394,7 +439,7 @@ class StandaloneBench(unittest.TestCase):
         passes --check exactly as before."""
         r = _check(GOOD)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        documented = set(re.findall(r"^([A-Z][A-Z0-9_]+)=", (SA / ".env.example").read_text(), re.M))
+        documented = set(re.findall(r"^([A-Z][A-Z0-9_]+)=", _documented(), re.M))
         self.assertFalse({v for v in documented if v.startswith("BENCH_")})
 
 
@@ -481,7 +526,7 @@ class StandaloneFleet(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
             (t / "deploy/standalone").mkdir(parents=True)
-            for name in ("up.sh", ".env.example"):
+            for name in ("up.sh", *EXAMPLES):
                 (t / "deploy/standalone" / name).write_text((SA / name).read_text())
             for project in PROJECTS:
                 (t / project).mkdir()
@@ -509,7 +554,7 @@ class StandaloneHosts(unittest.TestCase):
         import shutil
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (tmp / "deploy" / "standalone").mkdir(parents=True)
-        for name in ("up.sh", ".env.example", *EDGE_COMPOSE, *CHAT_COMPOSE):
+        for name in ("up.sh", *EXAMPLES, *EDGE_COMPOSE, *CHAT_COMPOSE):
             shutil.copy(SA / name, tmp / "deploy" / "standalone" / name)
         for project in PROJECTS:
             (tmp / project).mkdir(parents=True, exist_ok=True)
@@ -616,7 +661,7 @@ def _node_argv(tc: unittest.TestCase, name: str, program: str, extra: dict[str, 
     items = [i.replace("$$", "$") for i in items]
     command = re.search(r"\n    command:\n((?:      (?:- .*|#.*)\n)+)", node).group(1)
     args = [a.strip()[2:].strip('"') for a in command.splitlines() if a.strip().startswith("- ")]
-    args = [VAR.sub(lambda m: {**GOOD, **VLLM_ONLY}.get(m.group(1), m.group(1)), a) for a in args]
+    args = [VAR.sub(lambda m: {**GOOD, **VLLM_ONLY, **TENSORFOLD_ONLY}.get(m.group(1), m.group(1)), a) for a in args]
     tmp = Path(tc.enterContext(tempfile.TemporaryDirectory()))
     fake = tmp / program
     fake.write_text(f"#!{sys.executable}\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n")
@@ -670,6 +715,41 @@ class StandaloneSglangNode(unittest.TestCase):
         for var in self.OPTIONAL:
             self.assertRegex(node, rf"\n      {var}:\s*\n", var)
             self.assertNotIn(f"${{{var}", node.replace(f"$${{{var}", ""), var)
+
+
+class StandaloneTensorfoldNode(unittest.TestCase):
+    """node-engine.tensorfold.yml: `tensorfold serve` with the node's figures, its drafter named and its pool pinned."""
+
+    def test_the_node_serves_with_its_figures_and_a_named_drafter(self):
+        argv = _node_argv(self, "node-engine.tensorfold.yml", "tensorfold", {})
+        self.assertEqual(argv[:2], ["serve", f"/models/{GOOD['EDGE_NODE_MODEL']}"])
+        for flag, value in (("--drafter", f"/models/{TENSORFOLD_ONLY['EDGE_NODE_DRAFT']}"),
+                            ("--name", VLLM_ONLY["EDGE_NODE_SERVED_NAME"]),
+                            ("--context", VLLM_ONLY["EDGE_NODE_MAX_MODEL_LEN"]),
+                            ("--parallel", GOOD["EDGE_NODE_MAX_NUM_SEQS"]), ("--host", "0.0.0.0"), ("--port", "8000")):
+            self.assertEqual(argv[argv.index(flag) + 1], value, flag)
+
+    def test_images_only_when_the_checkpoint_takes_them(self):
+        for unset in ({}, {"EDGE_NODE_VISION": ""}):
+            self.assertNotIn("--vision", _node_argv(self, "node-engine.tensorfold.yml", "tensorfold", unset))
+        self.assertIn("--vision", _node_argv(self, "node-engine.tensorfold.yml", "tensorfold", {"EDGE_NODE_VISION": "1"}))
+
+    def test_the_pool_is_the_launchs_and_the_memory_reserve_the_engines(self):
+        code = "\n".join(_code(SA / "node-engine.tensorfold.yml"))
+        self.assertIn("${EDGE_NODE_KV_POOL_GIB:?", code)
+        self.assertNotIn("TENSORFOLD_MEMORY_RESERVE_GIB", code, "the recipe's 0 can freeze a unified-memory box")
+
+    def test_the_images_own_serve_flags_reach_the_engine_only_when_the_image_names_them(self):
+        # The build's measured serving defaults (the inkling2 image's EDGE_NODE_TF_FLAGS: its thinking default and its
+        # fp8 KV flag, which its tree takes as a flag, not the 27B image's TENSORFOLD_KV_DTYPE env): unset on an image
+        # without them, word-split on the one that has them.
+        for unset in ({}, {"EDGE_NODE_TF_FLAGS": ""}):
+            argv = _node_argv(self, "node-engine.tensorfold.yml", "tensorfold", unset)
+            self.assertNotIn("--thinking", argv)
+            self.assertNotIn("--kv-cache", argv)
+        argv = _node_argv(self, "node-engine.tensorfold.yml", "tensorfold", {"EDGE_NODE_TF_FLAGS": "--thinking --kv-cache fp8"})
+        self.assertIn("--thinking", argv)
+        self.assertEqual(argv[argv.index("--kv-cache") + 1], "fp8")
 
 
 class StandaloneNodePrefillChunk(unittest.TestCase):
@@ -790,7 +870,7 @@ class StandaloneNodeApplier(unittest.TestCase):
         import shutil
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (tmp / "deploy" / "standalone").mkdir(parents=True)
-        for name in ("up.sh", ".env.example", *EDGE_COMPOSE, *CHAT_COMPOSE, *NODE_GPU, *NODE_MFU, *NODE_ENGINE):
+        for name in ("up.sh", *EXAMPLES, *EDGE_COMPOSE, *CHAT_COMPOSE, *NODE_GPU, *NODE_MFU, *NODE_ENGINE):
             shutil.copy(SA / name, tmp / "deploy" / "standalone" / name)   # the edge's and the chat's too, when the tree has them
         for project in PROJECTS:
             (tmp / project).mkdir(parents=True, exist_ok=True)

@@ -55,7 +55,6 @@ PAIR = SETUP / "answers.example.yml"
 #: The reference blueprints (lb/vllm_lb/library/blueprints): the 2× GB10 pair's and the one-RTX-5090 node's.
 PAIR_BP, NODE_BP = "2x-gb10-qwen3.8-flash-next-hibrid48", "1x-rtx5090-qwen3.8-27b-nvfp4"
 STANDALONE = SETUP / "answers.standalone.example.yml"
-GATE_MARKER = "GATE-BELOW"
 
 
 def _questions():
@@ -63,9 +62,8 @@ def _questions():
 
 
 def _env_keys(path: Path, *, documented: bool) -> list[str]:
-    """The keys an env example names: uncommented `KEY=` lines (required), or with `documented` also `# KEY=` ones —
-    read only above the GATE-BELOW marker, the part of deploy/standalone/.env.example a published tree keeps."""
-    text = path.read_text(encoding="utf-8").split(GATE_MARKER, 1)[0]
+    """The keys an env example names: uncommented `KEY=` lines (required), or with `documented` also `# KEY=` ones."""
+    text = path.read_text(encoding="utf-8")
     pat = r"^(?:#\s*)?([A-Z][A-Z0-9_]*)=" if documented else r"^([A-Z][A-Z0-9_]*)="
     return re.findall(pat, text, re.M)
 
@@ -165,6 +163,18 @@ class QuestionLibrary(unittest.TestCase):
                 if q.kind in ("choice", "multi"):
                     self.assertTrue(q.raw.get("choices") or q.raw.get("choices_from") or q.raw.get("also_from"),
                                     f"{q.id}: a choice lists them")
+
+    def test_a_nodes_image_may_be_one_per_model_on_an_engine(self):
+        """One engine, a different image per model it serves (TensorFold's 27B and Inkling builds) — the
+        sheet takes what the fleet loader takes, {engine: {catalog row id: pinned}}, and refuses an unpinned one."""
+        q = next(q for q in self.lib.questions if q.id == "cluster.image")
+        pin = "sha256:" + "0" * 64
+        check = lambda v: render._check(self.lib, q, q.raw, v, {}, "cluster.image")   # noqa: E731
+        self.assertIsNone(check(pin))
+        self.assertIsNone(check({"vllm": pin, "tensorfold": {"model-a": pin, "model-b": pin}}))
+        self.assertIn("model-b", check({"tensorfold": {"model-a": pin, "model-b": "repo:latest"}}) or "")
+        self.assertIsNotNone(check({"tensorfold": {}}))
+        self.assertIn("{engine: {model: pinned image}}", q.raw["validate"])
 
     def test_questions_are_grouped_in_the_sections_asking_order(self):
         order = [s["id"] for s in self.lib.sections]
@@ -356,7 +366,7 @@ class Libraries(unittest.TestCase):
                                                                      else []))],
             "uncensored_models": [m["id"] for m in models if "uncensored" in m],
             "draft_models": [r["model"] for r in recipes
-                             if any(p.get("draft_checkpoint") for p in r["launch"].values())],
+                             if r.get("node_draft_checkpoint") or any(p.get("draft_checkpoint") for p in r["launch"].values())],
             "node_engines": list(catalog.NODE_ENGINES),
             "cluster_engines": list(catalog.CLUSTER_ENGINES),
             "engines": sorted(engine_library.engines()),

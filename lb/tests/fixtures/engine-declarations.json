@@ -422,5 +422,95 @@
   "tiles": [
    "speech"
   ]
+ },
+ "tensorfold/chat": {
+  "name": "tensorfold",
+  "label": "TensorFold",
+  "task": "chat",
+  "vocabulary": "tensorfold",
+  "memory": "the pinned KV pool + the catalog's engine_memory",
+  "whole_file": "engine",
+  "settings": [
+   {
+    "key": "model",
+    "name": "model",
+    "env": "EDGE_NODE_MODEL",
+    "options": [],
+    "unset": null
+   },
+   {
+    "key": "max_num_seqs",
+    "name": "seats",
+    "env": "EDGE_NODE_MAX_NUM_SEQS",
+    "options": [],
+    "unset": null
+   },
+   {
+    "key": "max_model_len",
+    "name": "context",
+    "env": "EDGE_NODE_MAX_MODEL_LEN",
+    "options": [],
+    "unset": null
+   },
+   {
+    "key": "kv_cache_memory",
+    "name": "KV pool",
+    "env": "EDGE_NODE_KV_CACHE_MEMORY",
+    "options": [],
+    "unset": "from GPU memory"
+   }
+  ],
+  "tiles": [
+   "generated",
+   "prefill",
+   "prompt",
+   "queue",
+   "kv",
+   "bandwidth",
+   "compute",
+   "saturation",
+   "swarm"
+  ]
+ },
+ "tensorfold/transcription": {
+  "name": "tensorfold",
+  "label": "TensorFold",
+  "task": "transcription",
+  "vocabulary": "tensorfold",
+  "memory": "the pinned KV pool + the catalog's engine_memory",
+  "whole_file": "engine",
+  "settings": [
+   {
+    "key": "model",
+    "name": "model",
+    "env": "EDGE_NODE_MODEL",
+    "options": [],
+    "unset": null
+   },
+   {
+    "key": "max_num_seqs",
+    "name": "seats",
+    "env": "EDGE_NODE_MAX_NUM_SEQS",
+    "options": [],
+    "unset": null
+   },
+   {
+    "key": "max_model_len",
+    "name": "context",
+    "env": "EDGE_NODE_MAX_MODEL_LEN",
+    "options": [],
+    "unset": null
+   },
+   {
+    "key": "kv_cache_memory",
+    "name": "KV pool",
+    "env": "EDGE_NODE_KV_CACHE_MEMORY",
+    "options": [],
+    "unset": "from GPU memory"
+   }
+  ],
+  "tiles": [
+   "speech"
+  ]
  }
 }

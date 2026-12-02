@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import time
 
 import pytest
 
@@ -59,6 +60,15 @@ def _post(proxy):
     return r.status
 
 
+def _released(hub):
+    """The last answer's turn no longer counts against its server. The client has the answer before the proxy's thread
+    releases it, and until then box-a is as deep as box-b: 44 of 3000 runs under load sent the next turn there."""
+    deadline = time.monotonic() + 10
+    while any(b.inflight or b.routed for b in hub.snapshot().backends):
+        assert time.monotonic() < deadline, "a finished turn was never released"
+        time.sleep(0.001)
+
+
 def test_a_backend_that_only_5xxes_is_taken_out_of_rotation(stack):
     bad = FakeBackend()
     bad.reply_status = 500
@@ -68,6 +78,7 @@ def test_a_backend_that_only_5xxes_is_taken_out_of_rotation(stack):
 
     for _ in range(3):
         assert _post(proxy) == 500, "the 5xx is relayed, never invented"
+        _released(hub)
     assert _post(proxy) == 200, "after the streak the turn must go somewhere that works"
     assert [q for q in good.requests if q["method"] == "POST"], "the other server served it"
     bad.close()

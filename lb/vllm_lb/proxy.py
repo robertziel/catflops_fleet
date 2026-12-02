@@ -45,23 +45,25 @@ from vllm_lb import events, health, multipart, panel_styles, prompt_count, roles
 from vllm_lb.bench import BenchStore
 from vllm_lb.benchswarm import CAP_MIN_RANGE, BenchSwarm, SwarmRefused
 from vllm_lb.catalog import SGLANG as SGLANG_ENGINE
-from vllm_lb.catalog import VLLM as VLLM_ENGINE
 from vllm_lb.catalog import (CLASSIC, CLUSTER_MODE, ENGINE_MODELED_PERF, MAX_MODEL_LEN_CAP, RANK_ROLES, ModelCatalog,
                              UnknownModelChoice)
-from vllm_lb.cluster import (KV_AUTO, KV_CACHE_MEMORY_RANGE, KV_OFFLOAD_GIB_RANGE, LONG_PREFILL_TOKEN_THRESHOLD_RANGE,
-                            MAX_NUM_BATCHED_TOKENS_RANGE, NUM_SPECULATIVE_TOKENS_RANGE)
-from vllm_lb.cluster_defaults import box_total, kv_auto, kv_auto_resolver, memory_admission, restart_basis
+from vllm_lb.cluster import (KV_AUTO, KV_CACHE_MEMORY_RANGE, KV_OFFLOAD_GIB_RANGE, MAX_NUM_BATCHED_TOKENS_RANGE,
+                            NUM_SPECULATIVE_TOKENS_RANGE, parse_settings)
+from vllm_lb.cluster_defaults import box_total, kv_auto, kv_auto_resolver, restart_basis, start_admission, tier_ram_gb
 from vllm_lb.config import Config
 from vllm_lb.fleet import BLUEPRINTS_MOVED
 from vllm_lb.host_guard import HostGuard
 from vllm_lb import observe_routes
 from vllm_lb import fidelity
 from vllm_lb.hub import Hub
+from vllm_lb import kv_scope
+from vllm_lb.kv_retention import KvRefused, KvRetention
 from vllm_lb.memory_estimate import CLASSIC_MEMORY, estimate_memory
 from vllm_lb.models_view import models_payload
 from vllm_lb.connect import LB_SESSION, connect_view
 from vllm_lb import cores
 from vllm_lb import request_kill
+from vllm_lb.saved_default import SavedDefault
 from vllm_lb import request_queue
 from vllm_lb import pricing as _pricing
 from vllm_lb.perflog import (BOOT_PREFIX, PerfLog, effective_config, engine_start, of_cluster, sessions,
@@ -776,6 +778,10 @@ class Proxy:
         self.perf = PerfLog(cfg.perf_dir)
         self.boots = PerfLog(cfg.perf_dir, prefix=BOOT_PREFIX)     # the cluster boot log, same dir, same range
         self.perf_recorder = perf_recorder
+        #: What KV the servers keep, and dropping it (kv_retention.py).
+        self.kv_retention = KvRetention(cfg, hub, self.catalog)
+        #: Each cluster's saved default (saved_default.py), by its switch's path: built on first read.
+        self._saved_defaults: dict[str, SavedDefault] = {}
         #: The names routed EXACTLY (`router.exact_models`): served as named or refused, never moved.
         self._exact_models = {t: router.exact_models(cfg, self.catalog, t) for t in (router.CHAT, router.TRANSCRIPTION)}
         self._server: _Server | None = None
@@ -1013,14 +1019,11 @@ class Proxy:
                 return b.url
         return None
 
-    def _cluster_engine(self, cluster: dict) -> str:
+    def _cluster_engine(self, cluster: dict) -> str | None:
         """Which server the pair is running, for the words the page puts beside the engine's own
         figures. The profile of whatever the cluster EFFECTIVELY launched, not what is stored — a
-        selection that has not started yet describes nothing. Falls back to vLLM, which is what every
-        profile was before 2026-10-03 and what the page said unconditionally until then."""
-        # catalog.VLLM, not state.VLLM: the two spell the same string today and mean different things
-        # — a backend KIND against an ENGINE — and this is the engine.
-        return effective_engine(cluster, self.catalog) or VLLM_ENGINE
+        selection that has not started yet describes nothing: None, and no engine is named."""
+        return effective_engine(cluster, self.catalog)
 
     def _cluster_traffic(self, cluster: dict):
         """The catalog's `traffic` (`StepTraffic`, `RoutedStepTraffic`) for what the pair EFFECTIVELY launched, at the
@@ -1584,7 +1587,8 @@ class Proxy:
             # THE one cluster as its loop last published it; {"configured": false} when there is none — or several
             # (then it lists their names). `clusters`: EVERY cluster by name (worklog/parallel-clusters.md).
             "cluster": snap.extra.get("cluster") or {"configured": False},
-            "clusters": {n: {**v, "serves": self._serves(v), **figures.get(n, {}), **self._engine_block(n, v)}
+            "clusters": {n: {**v, "serves": self._serves(v), **figures.get(n, {}), **self._engine_block(n, v),
+                             "kv_retention": self.kv_retention.view(n, v), "saved_default": self._saved_view(n)}
                          for n, v in (snap.extra.get("clusters") or {}).items()},
             # EVERY cluster the fleet DECLARES — in the run or not, and whether it may join now (cluster_run.py).
             "declared": self.run.declared() if self.run is not None else [],
@@ -1966,6 +1970,10 @@ class Proxy:
         if name not in names:
             return h.send_json(404, {"error": {"type": "cluster_unknown",
                                                "message": f"no cluster {name!r}: the fleet declares {', '.join(names)}"}})
+        if action == "kv/clear":
+            return self.kv_clear(h, name)
+        if action in ("default", "default/clear"):
+            return self.saved_default_request(h, name, clear=action == "default/clear")
         if action in ("activate", "deactivate"):
             from vllm_lb.cluster_run import RunRefused
             h.read_body()
@@ -1987,6 +1995,73 @@ class Proxy:
             return h.send_json(409, {"error": {"type": "cluster_inactive",
                                                "message": f"cluster {name!r} is not in this run: POST /lb/clusters/{name}/activate first"}})
         return self.cluster_switch_request(h, name=name)
+
+    def kv_clear(self, h: _Handler, name: str) -> None:
+        """POST /lb/clusters/<name>/kv/clear {"scope": ...} (kv_scope.py) — drop what its server caches in that scope
+        (kv_retention.py): 200 `{cleared: {...}}`, 400 for a body naming no scope, or the refusal's own status and
+        words. JSON only, the CSRF rule of every LB write route."""
+        raw = h.read_body()
+        if not _is_json_type(h.headers.get("Content-Type")):
+            return h.send_json(415, {"error": {"type": "unsupported_media_type", "message": (
+                f"a clear is a POST with `Content-Type: application/json` and a body of {kv_scope.SHAPES}; any other "
+                "type is one a cross-site page could send")}})
+        try:
+            scope = kv_scope.parse(json.loads(raw or b"null"))
+        except ValueError as exc:
+            return h.send_json(400, {"error": {"type": "kv_bad_scope", "message": str(exc)}})
+        who = (h.headers.get(GATE_USER_HEADER) or "").strip()[:request_kill.WHO_CHARS] or "an unnamed caller"
+        try:
+            return h.send_json(200, {"cleared": self.kv_retention.clear(name, who, scope)})
+        except KvRefused as exc:
+            return h.send_json(exc.status, {"error": {"type": exc.kind, "message": str(exc)}})
+
+    def _saved_default(self, name: str) -> SavedDefault | None:
+        """Cluster `name`'s saved default — beside its switch — or None for a cluster with none (a node: its wish is
+        its own store; one this LB only observes)."""
+        switch = self._switch_for(name)
+        if switch is None:
+            return None
+        found = self._saved_defaults.get(switch.path)
+        if found is None:
+            found = self._saved_defaults[switch.path] = SavedDefault(switch)
+        return found
+
+    def _saved_view(self, name: str) -> dict | None:
+        saved = self._saved_default(name)
+        return saved.view() if saved is not None else None
+
+    def saved_default_request(self, h: _Handler, name: str, *, clear: bool) -> None:
+        """POST /lb/clusters/<name>/default `{settings: {model_choice, uncensored, max_num_seqs, …}}` — keep that whole
+        selection as THIS deployment's default for the cluster (saved_default.py): 200 `{saved_default: view}`; a value
+        of the wrong type 400, a model the catalog cannot launch 400 `unknown_model_choice`, anything a Start of it
+        would refuse 409 `default_refused`, in the Start's words — nothing written. POST …/default/clear `{}` — forget
+        it: 200 `{cleared: bool}`. Neither touches the switch: a saved default starts nothing and is not "save for next
+        start"; it is stored as the next start's selection at the next gateway boot while the pair is off. JSON only,
+        the CSRF rule of every LB write route; admin only (roles.py: no member POSTs here)."""
+        raw = h.read_body()
+        ctype = h.headers.get("Content-Type")
+        if not _is_json_type(ctype):
+            return h.send_json(415, {"error": {"type": "unsupported_media_type", "message": (
+                "a saved default is a POST with `Content-Type: application/json`; any other type is one a cross-site "
+                "page could send")}})
+        saved = self._saved_default(name)
+        if saved is None:
+            return h.send_json(409, {"error": {"type": "default_refused", "message": (
+                f"cluster {name!r} has no switch on this gateway: there is no selection to keep as its default")}})
+        if clear:
+            return h.send_json(200, {"cleared": saved.clear()})
+        body = _as_json(raw, ctype)
+        if not isinstance(body, dict) or not isinstance(body.get("settings"), dict):
+            return h.send_json(400, {"error": {"type": "invalid_request",
+                                               "message": "a JSON body with a `settings` object is required"}})
+        who = (h.headers.get(GATE_USER_HEADER) or "").strip()[:request_kill.WHO_CHARS] or "an unnamed caller"
+        try:
+            view = saved.save(body["settings"], by=who, now=time.time())
+        except UnknownModelChoice as exc:
+            return h.send_json(400, {"error": {"type": "unknown_model_choice", "message": str(exc)}})
+        except ValueError as exc:
+            return h.send_json(409, {"error": {"type": "default_refused", "message": str(exc)}})
+        return h.send_json(200, {"saved_default": view})
 
     def cluster_switch_request(self, h: _Handler, name: str | None = None) -> None:
         """POST /lb/cluster `{enabled, restart?, model_choice?, max_num_seqs?, max_model_len?,
@@ -2050,82 +2125,10 @@ class Proxy:
             return self._refuse_observed(h)
         if cfg.cluster_configured and cfg.cluster_control == topology.LOCAL:
             return self._local_switch(h, body, cfg)
-        settings = {}
-        for key in ("max_num_seqs", "max_model_len"):
-            value = body.get(key)
-            if value is None:
-                continue
-            if isinstance(value, bool) or not isinstance(value, int):
-                return h.send_json(400, {"error": {"type": "invalid_request",
-                                                   "message": f"`{key}` must be an integer"}})
-            settings[key] = value
-        for key, (lo, hi) in (("max_num_batched_tokens", MAX_NUM_BATCHED_TOKENS_RANGE),
-                              ("num_speculative_tokens", NUM_SPECULATIVE_TOKENS_RANGE),
-                              ("kv_cache_memory", KV_CACHE_MEMORY_RANGE),
-                              ("kv_offload_gib", KV_OFFLOAD_GIB_RANGE),
-                              ("long_prefill_token_threshold", LONG_PREFILL_TOKEN_THRESHOLD_RANGE)):
-            if key not in body:
-                continue                                  # left out: the stored value stays
-            value = body[key]
-            if key == "kv_cache_memory" and value == KV_AUTO:
-                settings[key] = KV_AUTO                   # sized by this Start, from what the boxes report
-                continue
-            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi):
-                return h.send_json(400, {"error": {"type": "invalid_request",
-                                                   "message": f"`{key}` must be an integer from {lo} to {hi}"
-                                                              + (" (0 turns speculation off)"
-                                                                 if key == "num_speculative_tokens" else "")
-                                                              + (" (0 turns the disk tier off)"
-                                                                 if key == "kv_offload_gib" else "")
-                                                              + (" (0 turns it off)"
-                                                                 if key == "long_prefill_token_threshold" else "")
-                                                              + (f", \"{KV_AUTO}\" to size it to what the boxes "
-                                                                 f"have left" if key == "kv_cache_memory" else "")
-                                                              + ", or null for the default"}})
-            settings[key] = value
-        # WHERE THE PLE TABLE LIVES — true/false, or null for the model's own placement. Not a range, so it
-        # is checked for its type here and for nothing else: what it COSTS is the start gate's business.
-        if "ple_replicate" in body:
-            value = body["ple_replicate"]
-            if value is not None and not isinstance(value, bool):
-                return h.send_json(400, {"error": {"type": "invalid_request",
-                                                   "message": "`ple_replicate` must be true, false, "
-                                                              "or null for the model's default"}})
-            settings["ple_replicate"] = value
-        # THE KV CACHE DTYPE — a dtype name, or null for the profile's own. Whether the model's engine image runs it on
-        # these cards is the switch's refusal (409, the image's own words); here only its type.
-        if "kv_cache_dtype" in body:
-            value = body["kv_cache_dtype"]
-            if value is not None and not isinstance(value, str):
-                return h.send_json(400, {"error": {"type": "invalid_request",
-                                                   "message": "`kv_cache_dtype` must be a dtype name (e.g. "
-                                                              "fp8_e4m3, nvfp4), or null for the profile's own"}})
-            settings["kv_cache_dtype"] = value
-        # WHICH CHECKPOINT — true (the model's uncensored twin), false (the original), or null for the model's
-        # default. Whether the model HAS a twin is the switch's refusal (409), like a depth for a model with
-        # no drafter.
-        if "uncensored" in body:
-            value = body["uncensored"]
-            if value is not None and not isinstance(value, bool):
-                return h.send_json(400, {"error": {"type": "invalid_request",
-                                                   "message": "`uncensored` must be true, false, "
-                                                              "or null for the model's default checkpoint"}})
-            settings["uncensored"] = value
-        # THE ESTIMATE, THE OPERATOR'S EXPLICIT CHOICE (docs/design/engines.md): true starts a model never measured on
-        # these cards sized by memory_estimate's computation from its config.json — labelled "estimated" everywhere.
-        # Whether the model IS unmeasured here, and can be estimated, is the switch's refusal (409); here only its type.
-        if "estimated" in body:
-            value = body["estimated"]
-            if not isinstance(value, bool):
-                return h.send_json(400, {"error": {"type": "invalid_request",
-                                                   "message": "`estimated` must be true or false"}})
-            settings["estimated"] = value
-        choice = body.get("model_choice")
-        if choice is not None:
-            if not isinstance(choice, str) or not choice.strip():
-                return h.send_json(400, {"error": {"type": "invalid_request",
-                                                   "message": "`model_choice` must be a model id"}})
-            settings["model_choice"] = choice
+        # THE ONE PARSER of a selection's settings (cluster.parse_settings): the switch's and the saved default's.
+        settings, problem = parse_settings(body)
+        if problem:
+            return h.send_json(400, {"error": {"type": "invalid_request", "message": problem}})
         # A RESTART: reload the pair at these settings without passing through classic, which is what hands
         # the GB10 boxes back to the fleet (worklog/vllm-cluster-handover.md D1). Absent = False, so every
         # existing client keeps the old refusal and no stray Start can replace a serving pair.
@@ -2142,7 +2145,7 @@ class Proxy:
         resolve = kv_auto_resolver(cfg, self.catalog, view_of)
         try:
             desired = switch.set(enabled=body["enabled"], restart=restart, resolve_kv_auto=resolve,
-                                 admit=memory_admission(cfg, self.catalog, view_of),
+                                 admit=start_admission(cfg, self.catalog, view_of),
                                               **settings)
         except UnknownModelChoice as exc:
             # The caller named something this gateway cannot launch: their mistake, and the message
@@ -2378,6 +2381,11 @@ class Proxy:
         if pin_raw and pin_raw != KV_AUTO and not (pin_raw.isdigit() and lo_pin <= int(pin_raw) <= hi_pin):
             return refuse(f"kv_cache_memory must be a whole number of bytes between {lo_pin} and {hi_pin}, "
                           f"or {KV_AUTO}")
+        tier_raw = one("kv_offload_gib")
+        lo_tier, hi_tier = KV_OFFLOAD_GIB_RANGE
+        if tier_raw and not (tier_raw.isdigit() and lo_tier <= int(tier_raw) <= hi_tier):
+            return refuse(f"kv_offload_gib must be a whole number between {lo_tier} and {hi_tier}")
+        tier = int(tier_raw) if tier_raw else None       # its RAM buffer is part of what the selection needs (SGLang)
         ple_raw = one("ple_replicate")
         if ple_raw not in (None, "", "true", "false"):
             return refuse("ple_replicate must be true or false")
@@ -2392,7 +2400,7 @@ class Proxy:
         # published figures — and, asked for as the pool, the size every box below is estimated at.
         auto = kv_auto(cfg, self.catalog, view, spec, max_num_seqs=seqs, max_model_len=ctx,
                        max_num_batched_tokens=batched, num_speculative_tokens=int(drafts) if drafts else None,
-                       ple_replicate=None if not ple_raw else ple_raw == "true")
+                       ple_replicate=None if not ple_raw else ple_raw == "true", kv_offload_gib=tier)
         pin = auto.kv_cache_memory if pin_raw == KV_AUTO else (int(pin_raw) if pin_raw else None)
         # A PIN THE PROFILE CANNOT TAKE is refused here in the launch's words, with the maximum — the same refusal the
         # switch gives (`cluster._check_pin_ceiling`), while the knob can still be turned. `auto` is sized under it.
@@ -2404,6 +2412,7 @@ class Proxy:
         engine_blocks = self._engine_blocks(cfg, view, spec, pin)
         try:                                             # what each box keeps free: the fleet's reserve needs MemTotal
             policies = {host.box: cfg.memory_policy(box_total(view, host.box)) for host in cfg.cluster_hosts}
+            buffers = {host.box: tier_ram_gb(host, tier, spec) for host in cfg.cluster_hosts}
         except ValueError as exc:
             return refuse(str(exc), "cluster_rejected")
         boxes = []
@@ -2421,7 +2430,8 @@ class Proxy:
                 **policies[host.box],
                 kv_cache_memory=pin, engine_blocks=engine_blocks,
                 ple_replicate=(None if not ple_raw else ple_raw == "true"),
-                speculative=int(drafts) > 0 if drafts else None, kv_cache_dtype=dtype).view(),
+                speculative=int(drafts) > 0 if drafts else None, kv_cache_dtype=dtype,
+                tier_ram_gb=buffers[host.box]).view(),
                 "available_basis": basis, "credited_gib": credited,
                 # Nothing the LB can wait for holds its RAM: the page refuses a Start this does not fit (`admit`).
                 "at_rest": ((view.get("boxes") or {}).get(host.box) or {}).get("at_rest") is True})
@@ -2763,9 +2773,8 @@ class Proxy:
         deadline = time.monotonic() + self.cfg.admission_wait_s
         while (left := deadline - time.monotonic()) > 0 and turn.killed is None:
             time.sleep(min(_CLAIM_POLL_S, left))
-            snap = self.hub.snapshot()
-            backend = router.choose(snap, self.cfg, exclude=frozenset(excluded), model=route.model, exact=route.exact,
-                                    task=route.task)
+            snap, backend = self.hub.route(turn, lambda s: router.choose(
+                s, self.cfg, exclude=frozenset(excluded), model=route.model, exact=route.exact, task=route.task))
             if backend is not None or not snap.db_ok:
                 return backend
         return None
@@ -2878,8 +2887,8 @@ class Proxy:
             with self._turns_cv:
                 if self._draining:
                     return None, _DRAINING        # still holding: the drain does not wait for it
-                backend = router.choose(snap, cfg, exclude=frozenset(excluded), model=route.model, exact=route.exact,
-                                    task=route.task)
+                _, backend = self.hub.route(turn, lambda s: router.choose(
+                    s, cfg, exclude=frozenset(excluded), model=route.model, exact=route.exact, task=route.task))
                 if backend is not None:
                     turn.holding = False          # in flight from here on: a drain waits for it
             if backend is not None:
@@ -2908,12 +2917,19 @@ class Proxy:
                              name=f"prompt-count-{turn.id}", daemon=True).start()
 
     def forward(self, h: _Handler, path: str, body: bytes, parsed=_UNPARSED, turn: _Turn | None = None) -> None:
+        """`_forward`, and whichever way it ends the turn counts against no server it was chosen for (`Hub.route`)."""
+        if turn is None:
+            turn = _Turn(h)                      # called directly: tracked for its own hold, booked nowhere
+        try:
+            self._forward(h, path, body, parsed, turn)
+        finally:
+            self.hub.unroute(turn)
+
+    def _forward(self, h: _Handler, path: str, body: bytes, parsed, turn: _Turn) -> None:
         t0 = time.monotonic()
         inference = h.command == "POST"
         if inference:
             self.hub.note_request()
-        if turn is None:
-            turn = _Turn(h)                      # called directly: tracked for its own hold, booked nowhere
         refusal: _Refusal | None = None
 
         # Who is signed in is the gate's word to THIS process, never an engine's business (GATE_USER_HEADER).
@@ -2962,9 +2978,8 @@ class Proxy:
             # KILLED with no connection open — before the first backend, or between two: answered here, never sent.
             if turn.killed is not None:
                 return self._answer_killed(h, turn)
-            snap = self.hub.snapshot()
-            backend = router.choose(snap, self.cfg, exclude=frozenset(excluded), model=route.model, exact=route.exact,
-                                    task=route.task)
+            snap, backend = self.hub.route(turn, lambda s: router.choose(
+                s, self.cfg, exclude=frozenset(excluded), model=route.model, exact=route.exact, task=route.task))
             if inference and not tried:
                 # STARVED ADMISSION, decided on the first choice for this request: nothing
                 # leased (shape 1), or settling for a demoted vLLM while the broker reports a box
@@ -3105,7 +3120,7 @@ class Proxy:
             # happens HERE, after the headers. Budget the first BODY byte with it; every read
             # after that is an inactivity budget and gets `stall_timeout_s`.
             if inference:
-                self.hub.note_request_start(backend.url)   # covers TTFT, not just the stream
+                self.hub.note_request_start(backend.url, turn)   # covers TTFT, not just the stream
 
             first = b""
             try:

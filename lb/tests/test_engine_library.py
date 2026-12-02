@@ -79,3 +79,15 @@ def test_an_unknown_engine_is_refused_naming_the_ones_there_are():
         engine("llama.cpp")
     for known in engines():
         assert known in str(e.value)
+
+
+def test_sglang_states_its_disk_tiers_page_and_ram_factor_with_their_sources():
+    tier = engine("sglang").tier
+    assert (tier["tier_page"].value, tier["tier_ram_factor"].value, tier["tier_host_reserve_gib"].value) == (64, 1.32, 10)
+    assert all(len(f.source) >= 20 for f in tier.values())
+
+
+@pytest.mark.parametrize("key", ["tier_page", "tier_ram_factor", "tier_host_reserve_gib"])
+def test_a_tier_figure_an_engine_does_not_state_is_refused_naming_it(key):
+    with pytest.raises(ValueError, match=f"vllm.*{key}"):
+        engine("vllm").tier_fact(key)

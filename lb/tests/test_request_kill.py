@@ -225,6 +225,13 @@ def live_row(proxy: Proxy, state: str | None = None) -> dict:
     return wait(lambda: next((r for r in proxy.queue_view()["inflight"] if state in (None, r["state"])), None))
 
 
+def sent_row(proxy: Proxy, engine: Engine) -> dict:
+    """The live row once the ENGINE holds the turn's POST: the row is live as soon as the LB has the turn, and under load
+    a kill or a toggle sent then reaches it before anything was sent."""
+    wait(lambda: any(p["path"] != "/tokenize" for p in engine.posts()))
+    return live_row(proxy)
+
+
 def finished(proxy: Proxy) -> dict:
     return wait(lambda: (x := proxy.queue_view()["recent"]) and x[0])
 
@@ -388,7 +395,7 @@ def test_a_queued_openai_turn_gets_the_openai_error_shape(lb):
     proxy, _ = lb(engine)
     out: dict = {}
     t = ask(proxy.port, "/v1/chat/completions", openai_body(stream=False), out)
-    r = live_row(proxy)
+    r = sent_row(proxy, engine)
     assert kill(proxy.port, r["id"])[0] == 200
     t.join(5)
     body = assert_told_not_to_retry(out, "openai")
@@ -464,7 +471,7 @@ def test_a_second_kill_is_200_already_killed(lb):
     proxy, _ = lb(engine)
     out: dict = {}
     t = ask(proxy.port, "/v1/messages", anthropic_body(), out)
-    r = live_row(proxy)
+    r = sent_row(proxy, engine)
     assert kill(proxy.port, r["id"])[0] == 200
     t.join(5)
     status, got = kill(proxy.port, r["id"])
@@ -481,7 +488,7 @@ def test_a_kill_that_is_not_json_is_refused_and_kills_nothing(lb, ctype):
     proxy, _ = lb(engine)
     out: dict = {}
     ask(proxy.port, "/v1/messages", anthropic_body(), out)
-    r = live_row(proxy)
+    r = sent_row(proxy, engine)
     status, got = kill(proxy.port, r["id"], ctype=ctype)
     assert status == 415 and got["error"]["type"] == "unsupported_media_type", got
     status, got = kill(proxy.port, r["id"], body=b"[1]")

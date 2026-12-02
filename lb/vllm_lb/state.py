@@ -32,6 +32,8 @@ class Backend:
     waiting: int = 0                # vllm:num_requests_waiting (queue pressure)
     running: int = 0                # vllm:num_requests_running
     inflight: int = 0               # requests THIS LB is proxying to it right now
+    #: Requests CHOSEN for it whose engine has not answered yet (Hub.route): not in `inflight` until it does.
+    routed: int = 0
     penalty_until: float = 0.0      # skipped until then, after a connect failure
     failure_streak: int = 0         # consecutive 5xx, no success in between
     depth_known: bool = True        # did /metrics answer? unknown depth = busy

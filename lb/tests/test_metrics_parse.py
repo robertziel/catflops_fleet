@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from vllm_lb.probe import CACHE_KEYS, MODEL_INPUT_KEYS, POOL_INPUT_KEYS, SPEECH_KEYS, parse_vllm_metrics
+from vllm_lb.probe import CACHE_KEYS, MODEL_INPUT_KEYS, POOL_INPUT_KEYS, SPEECH_KEYS, TIER_KEYS, parse_vllm_metrics
 
 FIXTURES = Path(__file__).parent / "fixtures" / "throughput"
 
@@ -138,8 +138,9 @@ def test_the_real_cluster_head_exposes_every_family_the_lb_reads():
     # Every key but the three only SGLang feeds — the modeled bandwidth's inputs, null on vLLM by design — and the
     # five only a KV tier in the host's RAM feeds: this pair runs none (`kv_offloading_size="None"`) — and the speech
     # figures only a transcription service publishes — and the input of a pool reserved per seat (TensorFold's) — and
-    # the prefix cache's token count, which vLLM does not publish.
-    sglang_only = {key for key, _ in (*MODEL_INPUT_KEYS, *POOL_INPUT_KEYS, *CACHE_KEYS, *SPEECH_KEYS)}
+    # the prefix cache's token count, which vLLM does not publish — and SGLang's KV tiers counted in tokens (HiCache's
+    # host pool and disk: `TIER_KEYS`), which no vLLM family states.
+    sglang_only = {key for key, _ in (*MODEL_INPUT_KEYS, *POOL_INPUT_KEYS, *CACHE_KEYS, *TIER_KEYS, *SPEECH_KEYS)}
     ram_tier = {"kv_offload_ram_gib", "kv_offload_load_bytes_total", "kv_offload_load_seconds_total",
                 "kv_offload_store_bytes_total", "kv_offload_store_seconds_total"}
     assert [key for key, value in got.items() if value is None and key not in sglang_only | ram_tier] == []

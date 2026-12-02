@@ -1,0 +1,62 @@
+diff --git a/zig/build/server.zig b/zig/build/server.zig
+index af6108a..993f443 100644
+--- a/zig/build/server.zig
++++ b/zig/build/server.zig
+@@ -152,6 +152,7 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
+     b.step("test-tool-visibility-http-host", "Rejected tool envelopes survive actual chat JSON and SSE replies").dependOn(&http.step);
+     const windows = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "Nemotron window:", "model discovery", "thinking reserve" } }));
+     b.step("test-nemotron-window-host", "Nemotron advertised capacity and unchanged chat admission without devices").dependOn(&windows.step);
++    b.step("test-fleet-late-system", "The fleet's gate: where a mid-conversation system message is taken, and the tool_reference blocks Claude Code's ToolSearch returns").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "fleet late system:", "deferred tools:" } })).step);
+     b.step("test-thinking-request-host", "Client refusals and internal note and lesson requests without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"thinking request:"} })).step);
+     b.step("test-thinking-benchmark-host", "Benchmark thinking capability and request bodies without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"thinking benchmark:"} })).step);
+     const deepseek = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"DeepSeek chat:"} }));
+diff --git a/zig/src/server/late_system_test.zig b/zig/src/server/late_system_test.zig
+index a93bd95..3508186 100644
+--- a/zig/src/server/late_system_test.zig
++++ b/zig/src/server/late_system_test.zig
+@@ -550,3 +550,45 @@ test "tool visibility HTTP: whole replies retain an unoffered call" {
+ test "tool visibility HTTP: streamed replies retain an unoffered call" {
+     try unofferedVisible(true);
+ }
++
++// The fleet's gate on /v1/messages (deploy/images/tensorfold): the shapes Claude Code sends are answered, the others
++// are refused in this translator's words.
++test "fleet late system: Claude Code's trailing system message is answered in place, any other place is refused" {
++    const U = "{\"role\":\"user\",\"content\":\"hi\"}";
++    const A = "{\"role\":\"assistant\",\"content\":\"yo\"}";
++    const S = "{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"reminder\"}]}";
++    const T = "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"f\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"r\"}]}";
++    var text: DropLate = .{};
++    var backend: Capture = .{};
++    defer std.testing.allocator.free(backend.prompt);
++    var srv = try server.Server.init(std.testing.allocator, std.testing.io, backend.engine(), text.text(), .{
++        .served_name = "m",
++        .model_ids = &.{"m"},
++        .enable_thinking = false,
++        .use_drafts = false,
++    }, null);
++    defer srv.deinit();
++    const Shape = struct { status: u16, messages: []const u8, reminders: usize = 0 };
++    const shapes = [_]Shape{
++        .{ .status = 200, .messages = U ++ "," ++ S, .reminders = 1 },
++        .{ .status = 200, .messages = U ++ "," ++ A ++ "," ++ U ++ "," ++ S, .reminders = 1 },
++        .{ .status = 200, .messages = U ++ "," ++ T ++ "," ++ S, .reminders = 1 },
++        .{ .status = 200, .messages = U ++ "," ++ S ++ "," ++ T ++ "," ++ S, .reminders = 2 },
++        .{ .status = 200, .messages = U ++ "," ++ S ++ "," ++ S, .reminders = 2 },
++        .{ .status = 400, .messages = U ++ "," ++ S ++ "," ++ U },
++        .{ .status = 400, .messages = U ++ "," ++ A ++ "," ++ S },
++        .{ .status = 400, .messages = S ++ "," ++ U },
++    };
++    for (shapes) |shape| {
++        const body = try std.mem.concat(std.testing.allocator, u8, &.{ "{\"model\":\"m\",\"max_tokens\":4,\"system\":[{\"type\":\"text\",\"text\":\"S1\"}],\"messages\":[", shape.messages, "]}" });
++        defer std.testing.allocator.free(body);
++        const got = try exchange(srv, "/v1/messages", body);
++        defer std.testing.allocator.free(got.body);
++        try std.testing.expectEqual(shape.status, got.status);
++        if (shape.status == 200) {
++            const rendered = try promptText(backend.prompt);
++            defer std.testing.allocator.free(rendered);
++            try std.testing.expectEqual(shape.reminders, std.mem.count(u8, rendered, "[user]reminder"));
++        } else try std.testing.expect(std.mem.indexOf(u8, got.body, "mid-conversation system messages must follow a user turn and precede an assistant or end") != null);
++    }
++}

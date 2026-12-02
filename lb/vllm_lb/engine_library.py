@@ -35,6 +35,9 @@ from vllm_lb.hardware import Fact, read_fact, read_keys
 #: The engine capability library this repo ships: one YAML file per engine, named by the catalog's engine word.
 ENGINES_DIR = Path(__file__).resolve().parent / "library" / "engines"
 _FACTS = {"formats": "words", "architectures": "names", "quant_formats": "words"}
+#: What the KV DISK TIER of an engine that writes it itself runs at (optional; `Engine.tier_fact` refuses where
+#: unstated): its page in tokens, where the launch profile names none, and the RAM a GB of its buffer takes, at most.
+_TIER_FACTS = {"tier_page": "count", "tier_ram_factor": "number", "tier_host_reserve_gib": "number"}
 #: How a model's architectures are read when they are missing (vllm_lb/model_facts.py).
 FACTS_TOOL = "python -m vllm_lb.model_facts <checkpoint folder>"
 
@@ -48,6 +51,15 @@ class Engine:
     formats: Fact
     architectures: Fact
     quant_formats: Fact
+    tier: Mapping[str, Fact]
+
+    def tier_fact(self, key: str):
+        """The tier figure `key` (`_TIER_FACTS`) — or ValueError naming the engine that does not state it."""
+        found = self.tier.get(key)
+        if found is None or found.value is None:
+            raise ValueError(f"engine {self.key} states no {key} (vllm_lb/library/engines/{self.key}.yml): "
+                             f"its disk tier is not established")
+        return found.value
 
     def view(self) -> dict:
         return {"key": self.key, "name": self.name, **{k: getattr(self, k).view() for k in _FACTS}}
@@ -57,9 +69,11 @@ def _engine(key: str, raw, source: str) -> Engine:
     read_keys(f"{source}: the engine", raw, ("name", "facts"))
     if not isinstance(raw["name"], str) or not raw["name"].strip():
         raise ValueError(f"{source}: name must be the engine's name")
-    facts = read_keys(f"{source}: facts", raw["facts"], tuple(_FACTS))
+    facts = read_keys(f"{source}: facts", raw["facts"], tuple(_FACTS), tuple(_TIER_FACTS))
     return Engine(key=key, name=raw["name"].strip(),
-                  **{k: read_fact(f"{source}: facts.{k}", facts[k], kind) for k, kind in _FACTS.items()})
+                  **{k: read_fact(f"{source}: facts.{k}", facts[k], kind) for k, kind in _FACTS.items()},
+                  tier=MappingProxyType({k: read_fact(f"{source}: facts.{k}", facts[k], kind)
+                                         for k, kind in _TIER_FACTS.items() if k in facts}))
 
 
 def load_engines(directory: str | Path) -> Mapping[str, Engine]:

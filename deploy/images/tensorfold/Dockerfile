@@ -1,9 +1,16 @@
-# The fleet's TensorFold image: the mia-ai recipe's image (BASE: TensorFold zig-flashnext + the recipe's patch set,
-# built and published by MiaAI-Lab), with tensorfold-native rebuilt from the SAME tree plus the fleet's patches.
-# Everything else in BASE (the Triton kernel set, the Python tree the vision helper runs, the CUDA/torch userland) is
-# kept as published. Every pin (the base and its id, the tree, the Zig) is the accelerator's, in
-# <build>.<accelerator>.env beside this file — none is defaulted here. Build with deploy/images/build.sh tensorfold
-# <build> <accelerator> remote <build-box> [<box> ...] (deploy/tensorfold/image/build.sh pins the pair's cell).
+# The fleet's TensorFold images, one stage chain per BUILD (the pin names the build's TARGET; the native pin names none,
+# so the LAST stage stays the native image):
+#
+# native — the mia-ai recipe's image (BASE: TensorFold zig-flashnext + the recipe's patch set, built and published by
+# MiaAI-Lab), with tensorfold-native rebuilt from the SAME tree plus the fleet's patches. Everything else in BASE (the
+# Triton kernel set, the Python tree the vision helper runs, the CUDA/torch userland) is kept as published.
+#
+# inkling2 — the Inkling 2 Mini recipe (Inkling-2-Mini-DGX-Spark-TensorFold): a DIFFERENT TensorFold tree (the C4 head,
+# PR #4441) over the recipe's nvcr PyTorch base, built entirely here — stages inkling_codecs, inkling_build, inkling2.
+#
+# Every pin (the base and its id, the tree, the Zig) is the build's and the accelerator's, in <build>.<accelerator>.env
+# beside this file — none is defaulted here. Build with deploy/images/build.sh tensorfold <build> <accelerator>
+# remote <build-box> [<box> ...] (deploy/tensorfold/image/build.sh pins the pair's cell).
 #
 # Applied after the recipe's patches (each made against the tree the ones before it leave):
 #   0013-anthropic-merge-late-system  /v1/messages answered every Claude Code turn 400 "the model's chat template does
@@ -24,6 +31,9 @@
 #                                     verify_width, busy_seconds_total, request_prefill_computed_tokens_total)
 ARG BASE
 FROM ${BASE:?pass--build-arg-BASE=the-mia-ai-image} AS build
+# Every git URL this build dials is https, so git's `ext::` transport — an arbitrary helper git would exec — is
+# refused in every stage that runs git.
+ENV GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.ext.allow GIT_CONFIG_VALUE_0=never
 # Zig's tarball for the build platform (ZIG_PLATFORM: aarch64-linux on an arm64 host), held to its checksum.
 ARG ZIG_VERSION
 ARG ZIG_PLATFORM
@@ -52,6 +62,128 @@ RUN cd /tensorfold && ZIG=/opt/zig/zig bash zig/tests/server/zig_test.sh && \
 RUN cd /tensorfold && /opt/zig/zig build -Dnvcc=/usr/local/cuda/bin/nvcc -Doptimize=fast --prefix /opt/tf-fleet \
       -j"$(nproc)" fatbins install native && \
     test -x /opt/tf-fleet/native/bin/tensorfold-native
+
+# ── THE INKLING2 BUILD ─────────────────────────────────────────────────────────────────────────────
+# The C4 tree is another TensorFold lineage than the flash-next tree the fleet patches 0013/0014 were made against,
+# and they do not apply to it (git apply --check on the recipe-patched tree). It needs no 0013: its /v1/messages
+# translator keeps a mid-conversation system message in place, in the template's late-system role, where it follows a
+# user turn and ends the conversation or precedes an assistant turn — the shape Claude Code sends, a tool result before
+# it included (a gate of this build: inkling2-late-system-test.diff). Any other place is its 400,
+# "mid-conversation system messages must follow a user turn and precede an assistant or end". Its
+# /metrics publishes no pass counters yet — porting the COMPUTE-tile counters to this tree is a follow-up.
+# Everything else is the recipe's own build (scripts/prepare.sh @ RECIPE_REF):
+# the pinned decoders, the Zig, the build line with -Dnative-fp-decode, and libtfgrammar.so over xgrammar at its
+# pinned commit. What the fleet adds: `tensorfold` on PATH beside tensorfold-native (the node's entrypoint names it,
+# deploy/standalone/node-engine.tensorfold.yml), the image's OWN serve defaults as EDGE_NODE_TF_FLAGS — the recipe's
+# measured defaults: thinking on and `--kv-cache fp8`, which THIS tree takes as a serve flag, not the native image's
+# TENSORFOLD_KV_DTYPE env (the node's entrypoint word-splits this variable) — the recipe's measured kernel env
+# (TF_INKLING2_* on: its published accuracy figures were taken with them) and its 9 GiB memory floor, and the
+# tf.patches label = the recipe's own image_hash (PATCHES_HASH).
+FROM ${BASE} AS inkling_codecs
+# PNG is built into the engine; JPEG and WebP images go through these two pinned decoders, which the engine loads from
+# <binary dir>/../lib. aarch64: libjpeg-turbo's NEON code builds with gcc's assembler, so no nasm.
+ARG JPEG_SHA256
+ARG WEBP_SHA256
+RUN : "${JPEG_SHA256:?}" "${WEBP_SHA256:?}" && apt-get update && \
+    apt-get install -y --no-install-recommends cmake make && \
+    rm -rf /var/lib/apt/lists/* && \
+    mkdir -p /opt/codecs/lib /opt/codecs/doc && \
+    curl -fsSL --retry 3 -o /tmp/libjpeg-turbo.tar.gz "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.1.4.1/libjpeg-turbo-3.1.4.1.tar.gz" && \
+    echo "${JPEG_SHA256}  /tmp/libjpeg-turbo.tar.gz" | sha256sum -c - && \
+    tar -xzf /tmp/libjpeg-turbo.tar.gz -C /tmp && \
+    cmake -S /tmp/libjpeg-turbo-3.1.4.1 -B /tmp/build-jpeg -DCMAKE_BUILD_TYPE=Release -DENABLE_SHARED=ON -DENABLE_STATIC=OFF -DWITH_TURBOJPEG=ON && \
+    cmake --build /tmp/build-jpeg --target turbojpeg -j"$(nproc)" && \
+    cp -a /tmp/build-jpeg/libturbojpeg.so.0* /opt/codecs/lib/ && \
+    cp /tmp/libjpeg-turbo-3.1.4.1/LICENSE.md /opt/codecs/doc/libjpeg-turbo-LICENSE.md && \
+    curl -fsSL --retry 3 -o /tmp/libwebp.tar.gz "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz" && \
+    echo "${WEBP_SHA256}  /tmp/libwebp.tar.gz" | sha256sum -c - && \
+    tar -xzf /tmp/libwebp.tar.gz -C /tmp && \
+    cmake -S /tmp/libwebp-1.6.0 -B /tmp/build-webp -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DWEBP_BUILD_ANIM_UTILS=OFF -DWEBP_BUILD_CWEBP=OFF -DWEBP_BUILD_DWEBP=OFF -DWEBP_BUILD_GIF2WEBP=OFF -DWEBP_BUILD_IMG2WEBP=OFF -DWEBP_BUILD_VWEBP=OFF -DWEBP_BUILD_WEBPINFO=OFF -DWEBP_BUILD_WEBPMUX=OFF -DWEBP_BUILD_EXTRAS=OFF -DWEBP_BUILD_LIBWEBPMUX=OFF && \
+    cmake --build /tmp/build-webp --target webpdecoder -j"$(nproc)" && \
+    cp -a /tmp/build-webp/libwebpdecoder.so.3* /opt/codecs/lib/ && \
+    cp /tmp/libwebp-1.6.0/COPYING /opt/codecs/doc/libwebp-BSD-3-Clause.txt && \
+    rm -rf /tmp/libjpeg-turbo* /tmp/build-jpeg /tmp/libwebp* /tmp/build-webp
+
+FROM ${BASE} AS inkling_build
+# git's ext transport refused here too (the build stage above; the xgrammar clone below).
+ENV GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.ext.allow GIT_CONFIG_VALUE_0=never
+# Zig's tarball for the build platform, held to its checksum (the recipe's own download line, platform from the pin).
+ARG ZIG_VERSION
+ARG ZIG_PLATFORM
+ARG ZIG_SHA256
+RUN : "${ZIG_VERSION:?}" "${ZIG_PLATFORM:?}" "${ZIG_SHA256:?}" && \
+    curl -fsSL -o /tmp/zig.tar.xz "https://ziglang.org/download/${ZIG_VERSION}/zig-${ZIG_PLATFORM}-${ZIG_VERSION}.tar.xz" && \
+    echo "${ZIG_SHA256}  /tmp/zig.tar.xz" | sha256sum -c - && \
+    mkdir -p /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1 && rm /tmp/zig.tar.xz && \
+    /opt/zig/zig version
+ARG TF_REPO
+ARG TF_REF
+ARG RECIPE_REPO
+ARG RECIPE_REF
+RUN : "${TF_REPO:?}" "${TF_REF:?}" "${RECIPE_REPO:?}" "${RECIPE_REF:?}" && \
+    git init -q /tensorfold && cd /tensorfold && git remote add origin "${TF_REPO}" && \
+    git fetch -q --depth 1 origin "${TF_REF}" && git checkout -q --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = "${TF_REF}" && \
+    git init -q /recipe && cd /recipe && git remote add origin "${RECIPE_REPO}" && \
+    git fetch -q origin && git checkout -q --detach "${RECIPE_REF}" && \
+    cd /tensorfold && for p in /recipe/patches/*.patch; do git apply --check "$p" && git apply "$p" || exit 1; done
+# The pin is held to the checkout, not the other way round: the recipe's OWN image_hash() (patches + prepare.sh +
+# its pins) must equal PATCHES_HASH, or this checkout is not the patch set the pin and the tag name.
+ARG PATCHES_HASH
+RUN cd /recipe && test "$(bash -c 'source scripts/config.sh >/dev/null; image_hash')" = "${PATCHES_HASH:?}" || { \
+      echo "inkling2: the recipe checkout at RECIPE_REF is not image_hash ${PATCHES_HASH}"; exit 1; }
+# Where /v1/messages takes a system message (this stage's head comment), run in the tree's own server harness before
+# anything is built: five shapes answered, three refused, and the tree's own tests of the `tool_reference` blocks
+# Claude Code's ToolSearch returns (an engine without them answers every later turn 400). On a copy — the tree that ships stays the recipe's.
+COPY inkling2-late-system-test.diff /tmp/
+RUN cp -a /tensorfold /late-system && cd /late-system && git apply --check /tmp/inkling2-late-system-test.diff && \
+    git apply /tmp/inkling2-late-system-test.diff && /opt/zig/zig build test-fleet-late-system -j"$(nproc)" && \
+    rm -rf /late-system
+# The recipe's build line: the kernels are embedded in the binary (fatbins + native, no install), the FP4/FP8 expert
+# and projection kernels decode their codes with PTX ISA 9.2's native cvt instructions on sm_121a (nvcc 13.2+).
+ARG NATIVE_FP_DECODE
+RUN : "${NATIVE_FP_DECODE:?}" && cd /tensorfold && NFP=false && if [ "${NATIVE_FP_DECODE}" = 1 ]; then NFP=true; fi && \
+    /opt/zig/zig build -Dnvcc=/usr/local/cuda/bin/nvcc -Doptimize=fast -Dnative-fp-decode=$NFP --prefix /opt/tf-inkling \
+      -j"$(nproc)" fatbins native && \
+    test -x /opt/tf-inkling/native/bin/tensorfold-native
+# libtfgrammar.so (structured output, required tool calls) from the patched tree's tf_grammar.cc over xgrammar
+# v0.2.8 at its pinned commit; the engine finds it in <binary dir>/../lib, i.e. /opt/tf-inkling/native/lib.
+# The recipe's patch 0013 (its own numbering) turns xgrammar's compile cache off (a v0.2.8 bug).
+ARG XGRAMMAR_REPO
+ARG XGRAMMAR_TAG
+ARG XGRAMMAR_REF
+RUN : "${XGRAMMAR_REPO:?}" "${XGRAMMAR_TAG:?}" "${XGRAMMAR_REF:?}" && \
+    git clone -q --depth 1 --branch "${XGRAMMAR_TAG}" --recurse-submodules --shallow-submodules "${XGRAMMAR_REPO}" /opt/xgrammar && \
+    test "$(git -C /opt/xgrammar rev-parse HEAD)" = "${XGRAMMAR_REF}" && \
+    cd /tensorfold && /opt/zig/zig build grammar -Dxgrammar=/opt/xgrammar -Doptimize=ReleaseFast --prefix /opt/tf-inkling -j"$(nproc)" && \
+    test -s /opt/tf-inkling/native/lib/libtfgrammar.so && \
+    mkdir -p /opt/tf-inkling/share/doc/tensorfold/LICENSES-grammar && \
+    cp /opt/xgrammar/LICENSE /opt/tf-inkling/share/doc/tensorfold/LICENSES-grammar/xgrammar-Apache-2.0.txt && \
+    cp /opt/xgrammar/NOTICE /opt/tf-inkling/share/doc/tensorfold/LICENSES-grammar/xgrammar-NOTICE.txt && \
+    cp /opt/xgrammar/3rdparty/dlpack/LICENSE /opt/tf-inkling/share/doc/tensorfold/LICENSES-grammar/dlpack-Apache-2.0.txt
+RUN mkdir -p /opt/tf-inkling/share/doc/tensorfold && cd /tensorfold && \
+    for f in LICENSE LICENSE.md LICENSES NOTICE THIRD_PARTY_NOTICES.md; do \
+      if [ -e "$f" ]; then cp -a "$f" /opt/tf-inkling/share/doc/tensorfold/ || exit 1; fi; done
+
+FROM ${BASE} AS inkling2
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
+COPY --from=inkling_build /opt/tf-inkling /opt/tensorfold
+COPY --from=inkling_codecs /opt/codecs/lib/ /opt/tensorfold/native/lib/
+COPY --from=inkling_codecs /opt/codecs/doc/ /opt/tensorfold/share/doc/tensorfold/LICENSES-codecs/
+RUN ln -s /opt/tensorfold/native/bin/tensorfold-native /usr/local/bin/tensorfold-native && \
+    ln -s /opt/tensorfold/native/bin/tensorfold-native /usr/local/bin/tensorfold
+ENV EDGE_NODE_TF_FLAGS="--thinking --kv-cache fp8" \
+    TF_INKLING2_ATTN_FP8=1 \
+    TF_INKLING2_PREFILL_TC=1 \
+    TF_INKLING2_ATTN_FP8_TC=1 \
+    TENSORFOLD_MEMORY_RESERVE_GIB=9 \
+    CUDA_CACHE_PATH=/cache/nv
+WORKDIR /workspace
+ARG FLEET_PATCHES
+ARG PATCHES_HASH
+RUN : "${FLEET_PATCHES:?}" "${PATCHES_HASH:?}"
+LABEL tf.fleet.patches=${FLEET_PATCHES} tf.patches=${PATCHES_HASH} tf.kernels=embedded
 
 FROM ${BASE}
 COPY --from=build /opt/tf-fleet/native /opt/tensorfold/native

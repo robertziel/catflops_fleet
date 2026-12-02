@@ -45,6 +45,7 @@ from pathlib import Path
 
 from vllm_lb.catalog import CLUSTER_MODE, SGLANG, TENSORFOLD, VLLM, Availability, ModelSpec
 from vllm_lb.cluster import LONG_PREFILL_TOKEN_THRESHOLD_RANGE, NUM_SPECULATIVE_TOKENS_RANGE, ClusterHost
+from vllm_lb.engine_library import engine
 from vllm_lb.kv_dtype import library as kv_dtypes
 
 #: tp-rank's own limits, mirrored so a bad plan fails before it costs a round trip.
@@ -63,11 +64,6 @@ TP_RANK_NUM_SPECULATIVE_TOKENS = 4
 ERROR_MAX_CHARS = 500
 #: A name `env` sets as given and the remote shell cannot misread.
 _ENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-
-
-#: What `up` writes the LMCache config to on the box, and mounts into the engine container. Only ever
-#: touched when the operator turned the disk tier on; off, no directory is made and no flag is passed.
-OFFLOAD_DIR = "~/.cache/vllm-cluster-kv"
 
 
 def offload_yaml(gib: int) -> str:
@@ -211,9 +207,19 @@ def launch_env(spec: ModelSpec, *, num_speculative_tokens: int | None = None,
         if profile.engine == SGLANG:
             if pin is None:
                 raise ValueError(f"{spec.id}: SGLang needs a measured KV pin")
+            if kv_offload_gib:
+                # THE DISK TIER WRITES ONE FILE PER PAGE, and SGLang's page is one token: the tier runs at the engine's
+                # `tier_page` (library/engines/sglang.yml) unless the profile names its own — and the prefill chunk must
+                # be whole pages (arg_groups/validation_hook.py asserts it).
+                page = args.setdefault("page_size", engine(SGLANG).tier_fact("tier_page"))
+                if max_num_batched_tokens is not None and max_num_batched_tokens % page:
+                    raise ValueError(f"{spec.id}: the disk tier runs at pages of {page} tokens, and the prefill "
+                                     f"budget {max_num_batched_tokens} is not a whole number of them")
             _sglang_kv_args(spec, int(pin), args)
         if num_speculative_tokens is not None:
             args["draft_tokens"] = num_speculative_tokens
+        elif profile.engine == SGLANG:
+            args["draft_tokens"] = 0        # no speculation in the profile: said, since tp-rank fills nothing in
         if took is not None and took.attention_backends:
             args["prefill_attention_backend"] = took.attention_backends["prefill"]
             args["decode_attention_backend"] = took.attention_backends["decode"]
@@ -250,7 +256,8 @@ def launch_env(spec: ModelSpec, *, num_speculative_tokens: int | None = None,
     # disk tier existed, which is what keeps a default start byte-identical.
     if kv_offload_gib:
         env["CLUSTER_KV_OFFLOAD_GIB"] = str(int(kv_offload_gib))
-        env["CLUSTER_KV_OFFLOAD_YAML"] = offload_yaml(int(kv_offload_gib))
+        if profile.engine == VLLM:                 # SGLang's tier is its own flags (tp-rank `sglang_cmd`), no document
+            env["CLUSTER_KV_OFFLOAD_YAML"] = offload_yaml(int(kv_offload_gib))
     return env
 
 
@@ -328,8 +335,8 @@ def _profile_ple(spec: ModelSpec | None) -> bool | None:
 
 
 def _profile_pin(spec: ModelSpec | None) -> int | None:
-    """The KV pool a launch with no operator value gets: its LaunchProfile's pin, else None — tp-rank's own
-    CLUSTER_KV_CACHE_MEMORY default then stands."""
+    """The KV pool a launch with no operator value gets: its LaunchProfile's pin, else None: nothing is sent,
+    and tp-rank refuses a vLLM launch without one."""
     profile = spec.profile(CLUSTER_MODE) if spec is not None else None
     return profile.kv_cache_memory if profile is not None else None
 
@@ -545,6 +552,12 @@ class SshExecutor(ClusterExecutor):
         no path on the box: bash comes from the box's PATH, the script from stdin. `extra` is this
         call's own settings: a ModelChoice's LaunchProfile, or what `availability` is to look for."""
         env = {**self.env, **(extra or {}), "CLUSTER_HOST_IP": host.interconnect}
+        # WHERE THIS BOX'S DISK TIER IS WRITTEN (the fleet's `ranks[].kv_offload`): each box's own, so never in
+        # `self.env`.
+        if host.kv_offload is not None:
+            env.update(CLUSTER_KV_OFFLOAD_DIR=host.kv_offload.dir, CLUSTER_KV_OFFLOAD_MOUNT=host.kv_offload.mount,
+                       CLUSTER_KV_OFFLOAD_DISK_RANKS=str(host.kv_offload.disk_ranks),
+                       CLUSTER_KV_OFFLOAD_RAM_GB=str(host.kv_offload.ram_gb or ""))
         bad = [key for key in env if not _ENV_KEY.fullmatch(key)]
         if bad:
             raise ValueError(f"env keys must be variable names, not {bad!r}")

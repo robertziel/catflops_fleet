@@ -37,15 +37,15 @@ below is guessed, and nothing is re-derived:
     (13.03x), 26 at 65,536 (26.06x). 1,708,150 against vLLM's printed 1,708,119 is 0.002 %.
 
 Sizing the POOL was once deliberately not here, while `CLUSTER_KV_CACHE_MEMORY` was a tp-rank default the
-LB did not forward (§5.3). It is an operator knob now (`Desired.kv_cache_memory`), and its `auto` value —
+LB did not forward (§5.3; tp-rank has had no default since 2026-12-01). It is an operator knob now (`Desired.kv_cache_memory`), and its `auto` value —
 the pool sized at each Start to what the boxes have left — is resolved here (`kv_auto`), from what the
 cluster loop publishes, with M8's arithmetic (`memory_estimate.resolve_kv_auto`).
 
 PER MODEL. Those two numbers are Flash-Next's. Every other ModelSpec says its own — the pool its cluster
 LaunchProfile pins and its MemoryFootprint's `kv_bytes_per_token` (the dense 27B: 48 GB at 36,860 B, vLLM's own
 1,302,238 tokens and 4.97x on generation 103) — so the arithmetic takes them as ARGUMENTS and owns no
-configuration of its own: `pool_of(cfg, spec)` picks them, `recommended_for` and `fits_for` use them, and the
-`Config` pair is only what stands in when no spec says. `auto` is never sized for a spec nobody calibrated.
+configuration of its own: `pool_of(spec)` picks them, `recommended_for` uses them, and a
+spec that says neither is recommended nothing. `auto` is never sized for a spec nobody calibrated.
 There is one estimator, and it is not here: GiB, weights, overhead and the danger floor are
 `memory_estimate.py`'s M8.
 """
@@ -53,23 +53,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from vllm_lb.catalog import CLUSTER_MODE, RANK_ROLES
+from vllm_lb.catalog import CLUSTER_MODE, RANK_ROLES, SGLANG
 from vllm_lb.cluster import (KV_AUTO, KV_CACHE_MEMORY_RANGE, KV_CACHE_MEMORY_STEP, MAX_NUM_SEQS_RANGE, Desired,
                              DesiredStore)
 from vllm_lb.memory_estimate import KvAuto, KvAutoBox, estimate_memory, resolve_kv_auto
 from vllm_lb.topology import serving_cards
 
-#: The KV cache one rank reserves, in bytes: tp-rank's `CLUSTER_KV_CACHE_MEMORY` default
-#: (lb/cluster/tp-rank:66), which vLLM echoed back as `kv_cache_memory_bytes: 28000000000`.
-CLUSTER_KV_CACHE_MEMORY = 28_000_000_000
-#: Bytes of KV pool one token costs on one rank. Measured — see the module docstring, §5.1.
-KV_BYTES_PER_TOKEN_PER_RANK = 16_392
+GIB = 2**30
+
 #: Where a reader checks every number above.
 SOURCE = "worklog/vllm-cluster-ram-headroom.md §5 (measured 2026-09-15, generation 5 serving)"
 
 
-def kv_tokens_per_rank(pool_bytes: int,
-                       *, bytes_per_token: int = KV_BYTES_PER_TOKEN_PER_RANK) -> int:
+def kv_tokens_per_rank(pool_bytes: int, *, bytes_per_token: int) -> int:
     """How many tokens of KV one rank's pool holds. Floored: a partial token is not a token."""
     if bytes_per_token <= 0:
         raise ValueError(f"bytes per token must be positive, not {bytes_per_token!r}")
@@ -115,7 +111,7 @@ class RecommendedSetup:
 
 
 def recommend(pool_bytes: int, max_model_len: int,
-              *, bytes_per_token: int = KV_BYTES_PER_TOKEN_PER_RANK,
+              *, bytes_per_token: int,
               seqs_range: tuple[int, int] = MAX_NUM_SEQS_RANGE) -> RecommendedSetup:
     """The measured maximum for one pool at one context."""
     tokens = kv_tokens_per_rank(pool_bytes, bytes_per_token=bytes_per_token)
@@ -239,27 +235,26 @@ def seats_for(spec, pool_bytes: int, max_model_len: int, *, engine: EnginePool |
                             seqs_range=seqs_range)
     if memory is not None and memory.kv_blocks is not None:
         return max(lo, min(hi, memory.kv_blocks.seats(pool_bytes, max_model_len, pool_blocks=pool_blocks)))
-    per_token = bytes_per_token or (memory.kv_bytes_per_token if memory is not None else KV_BYTES_PER_TOKEN_PER_RANK)
+    per_token = bytes_per_token or (memory.kv_bytes_per_token if memory is not None else None)
+    if not per_token:
+        raise ValueError(f"{spec.id if spec is not None else 'no model'}: no cost per token to read the pool at")
     return max_num_seqs_that_fits(kv_tokens_per_rank(pool_bytes, bytes_per_token=per_token), max_model_len,
                                   seqs_range=seqs_range)
 
 
-def pool_of(cfg, spec=None) -> tuple[int, int]:
-    """(pool bytes, bytes per token per rank) a recommendation is made for: the ModelSpec's own cluster pin
-    and KV cost, and the gateway's configured pair (`cfg`, the shipped model's measurement) for whatever a
-    spec does not say — or when there is no spec at all."""
+def pool_of(spec) -> tuple[int, int] | None:
+    """(pool bytes, bytes per token per rank) a recommendation is made for: the ModelSpec's own cluster pin and KV cost.
+    None when its row states either not: another model's pool is not this one's."""
     profile = spec.profile(CLUSTER_MODE) if spec is not None else None
-    pin = profile.kv_cache_memory if profile is not None else None
-    memory = spec.memory if spec is not None else None
-    return (int(pin) if pin else cfg.cluster_kv_cache_memory,
-            memory.kv_bytes_per_token if memory is not None else cfg.cluster_kv_bytes_per_token)
+    if profile is None or not profile.kv_cache_memory or spec.memory is None:
+        return None
+    return int(profile.kv_cache_memory), spec.memory.kv_bytes_per_token
 
 
-def recommended_for(cfg, spec, *, max_model_len: int | None = None) -> RecommendedSetup:
+def recommended_for(spec, *, max_model_len: int | None = None) -> RecommendedSetup | None:
     """The recommendation for `spec` (the stored ModelChoice, each time the view is published) at ITS context —
     its row's `tuned.max_model_len`, or `max_model_len` when the caller names one — for its own pool and
-    per-token cost, the gateway's configured pool standing in for what the spec does not say. The LB has no
-    configured context of its own (LB_CLUSTER_MAX_MODEL_LEN is retired): no spec, nothing to recommend for."""
+    per-token cost; None for a spec that pins no pool (its engine sizes its own). The LB has no configured context of its own (LB_CLUSTER_MAX_MODEL_LEN is retired): no spec, nothing to recommend for."""
     if spec is None:
         raise ValueError("no model to recommend for: the context is the model's own (its row's tuned.max_model_len)")
     if max_model_len is None:
@@ -268,7 +263,10 @@ def recommended_for(cfg, spec, *, max_model_len: int | None = None) -> Recommend
         if tuned is None or tuned.max_model_len is None:
             raise ValueError(f"{spec.id} states no cluster tuned.max_model_len: nothing to recommend at")
         max_model_len = tuned.max_model_len
-    pool, per_token = pool_of(cfg, spec)
+    sized = pool_of(spec)
+    if sized is None:
+        return None
+    pool, per_token = sized
     r = recommend(pool, max_model_len, bytes_per_token=per_token)
     if spec.memory is not None and spec.memory.kv_blocks is not None:
         r = RecommendedSetup(max_num_seqs=seats_for(spec, pool, max_model_len),
@@ -278,14 +276,15 @@ def recommended_for(cfg, spec, *, max_model_len: int | None = None) -> Recommend
     return r
 
 
-def fits_for(cfg):
-    """`(max_model_len, pool_bytes, bytes_per_token) -> the concurrency that fits it`, for a store to warn a
-    write with. The store passes the pool the pair would launch with — the operator's pin, else the chosen
-    ModelSpec's — and that spec's own cost per token; either left out is the gateway's configured one."""
+def fits_for():
+    """`(max_model_len, pool_bytes, bytes_per_token, spec) -> the concurrency that fits it`, for a store to warn a write
+    with — None when the pool or its cost per token is not known. The store passes the pool the pair would launch with:
+    the operator's pin, else the chosen ModelSpec's, and that spec's own cost per token."""
     def fits(max_model_len: int, pool_bytes: int | None = None, bytes_per_token: int | None = None,
-             spec=None) -> int:
-        return seats_for(spec, pool_bytes or cfg.cluster_kv_cache_memory, max_model_len,
-                         bytes_per_token=bytes_per_token or cfg.cluster_kv_bytes_per_token)
+             spec=None) -> int | None:
+        if not pool_bytes or not bytes_per_token:
+            return None
+        return seats_for(spec, pool_bytes, max_model_len, bytes_per_token=bytes_per_token)
 
     return fits
 
@@ -302,7 +301,7 @@ def desired_store(cfg, *, catalog=None) -> DesiredStore:
     return DesiredStore(cfg.cluster_state_path, catalog=catalog,
                         offers=cfg.clusters[0].offers if len(cfg.clusters) == 1 else None,
                         kv_dtypes=cfg.clusters[0].kv_dtypes if len(cfg.clusters) == 1 else None,
-                        fits=fits_for(cfg),
+                        fits=fits_for(),
                         # The serving cards' arch facts: what a KV dtype bound to some cards is checked against.
                         archs=tuple(c.type.arch.value for c in serving_cards(cfg)))
 
@@ -319,7 +318,8 @@ def _whole(v) -> bool:
 
 
 def kv_auto(cfg, catalog, view, spec, *, max_num_seqs: int, max_model_len: int, max_num_batched_tokens: int,
-            num_speculative_tokens: int | None = None, ple_replicate: bool | None = None) -> KvAuto:
+            num_speculative_tokens: int | None = None, ple_replicate: bool | None = None,
+            kv_offload_gib: int | None = None) -> KvAuto:
     """What a Start at `auto` would pin NOW for this selection, from what the cluster loop last published (`view`,
     the `cluster` of /lb/status): each box's lowest recent MemAvailable and the most it had while the pair
     rested, whether the pair serves, and what it was launched with (`cluster.effective`) — sized by M8.
@@ -360,16 +360,19 @@ def kv_auto(cfg, catalog, view, spec, *, max_num_seqs: int, max_model_len: int, 
                                   max_model_len=max_model_len, max_num_batched_tokens=max_num_batched_tokens,
                                   speculative=(None if num_speculative_tokens is None
                                                else num_speculative_tokens > 0),
-                                  ple_replicate=ple_replicate, **common, **policy)
+                                  ple_replicate=ple_replicate, tier_ram_gb=tier_ram_gb(host, kv_offload_gib, spec),
+                                  **common, **policy)
             returned = 0.0
             if serving:
                 drafts = eff.get("num_speculative_tokens")
+                ran = catalog.get(eff.get("model_choice"))
                 returned = estimate_memory(
-                    catalog.get(eff.get("model_choice")), box=host.box, role=role,
+                    ran, box=host.box, role=role,
                     max_num_seqs=int(eff["max_num_seqs"]), max_model_len=int(eff["max_model_len"]),
                     max_num_batched_tokens=eff.get("max_num_batched_tokens"),
                     speculative=drafts > 0 if _whole(drafts) else None, ple_replicate=eff.get("ple_replicate"),
-                    kv_cache_memory=eff.get("kv_cache_memory"), **common, **policy).total_gib
+                    kv_cache_memory=eff.get("kv_cache_memory"),
+                    tier_ram_gb=tier_ram_gb(host, eff.get("kv_offload_gib"), ran), **common, **policy).total_gib
             boxes.append(KvAutoBox(box=host.box, available_gib=_number(seen.get("mem_stable_gib")),
                                    rest_gib=_number(seen.get("mem_rest_gib")) if serving else None,
                                    returned_gib=returned, beside_pool_gib=new.beside_pool_gib,
@@ -431,7 +434,9 @@ def memory_admission(cfg, catalog, view_of):
                     max_num_seqs=selection.max_num_seqs, max_model_len=selection.max_model_len,
                     max_num_batched_tokens=budget, speculative=None if drafts is None else drafts > 0,
                     ple_replicate=selection.ple_replicate, kv_cache_memory=selection.kv_cache_memory,
-                    kv_cache_dtype=selection.kv_cache_dtype, tp=len(cfg.cluster_hosts) or 2, available_gib=free,
+                    kv_cache_dtype=selection.kv_cache_dtype,
+                    tier_ram_gb=tier_ram_gb(host, selection.kv_offload_gib, spec),
+                    tp=len(cfg.cluster_hosts) or 2, available_gib=free,
                     **cfg.memory_policy(_number(seen.get("mem_total_gib"))))
             except ValueError:                   # not estimable here: the launch gate is the loop's, as before
                 continue
@@ -446,6 +451,85 @@ def memory_admission(cfg, catalog, view_of):
     return admit
 
 
+def tier_ram_gb(host, kv_offload_gib, spec) -> int:
+    """The RAM buffer (GB, fleet `ram_gb`) `spec` launched with this disk tier takes on `host`: 0 with the tier off and
+    on an engine whose tier has none. SGLang's always has one: not named for the rank = ValueError, never 0."""
+    profile = spec.profile(CLUSTER_MODE) if spec is not None else None
+    if not kv_offload_gib or profile is None or profile.engine != SGLANG or "kv_offload_gib" in profile.refuses:
+        return 0
+    why = _no_place(host) or _no_buffer(host)
+    if why:
+        raise ValueError(why)
+    return int(host.kv_offload.ram_gb)
+
+
+def _no_place(host) -> str:
+    return "" if host.kv_offload is not None else (
+        f"{host.box}: the fleet file names no kv_offload (dir, mount, disk) for its rank")
+
+
+def _no_buffer(host) -> str:
+    return "" if host.kv_offload.ram_gb is not None else (
+        f"{host.box}: SGLang's tier needs a RAM buffer, and the fleet file names no kv_offload.ram_gb for its rank")
+
+
+def disk_admission(cfg, catalog, view_of):
+    """`DesiredStore.set`'s `admit` for the DISK tier: a Start whose `kv_offload_gib` the disks it would be written to
+    cannot hold is refused, naming the box, the GiB asked and the GiB free (tp-rank `up` asks it again at the launch).
+    Ranks on one disk need the sum of their tiers. A place not named, or not read, is a refusal: never assumed to fit,
+    and the tier is never shrunk to what does.
+
+    A RESTART replaces the rank standing there, and its tier is emptied when it goes down: the space is credited with
+    at most the running tier's size (`cluster.effective`). The launch measures what really came back."""
+    def admit(selection: Desired) -> None:
+        spec = catalog.get(selection.model_choice)
+        profile = spec.profile(CLUSTER_MODE) if spec is not None else None
+        gib = selection.kv_offload_gib
+        if not gib or (profile is not None and "kv_offload_gib" in profile.refuses):
+            return
+        view = view_of() or {}
+        published, running = view.get("boxes") or {}, (view.get("effective") or {}).get("kv_offload_gib") or 0
+        unread, disks = [], {}
+        for host in cfg.cluster_hosts:
+            place = host.kv_offload
+            if place is None:
+                unread.append(_no_place(host))
+                continue
+            if profile is not None and profile.engine == SGLANG and place.ram_gb is None:
+                unread.append(_no_buffer(host))
+                continue
+            at = published.get(host.box) or {}
+            seen, back = at.get("kv_offload") or {}, running * GIB if (at.get("rank") or {}).get("present") else 0
+            free = seen.get("free_bytes")
+            if free is None:
+                unread.append(f"{host.box}: {seen.get('why') or f'the free space of {place.dir} was not read'}")
+                continue
+            disks.setdefault(place.disk, []).append((host.box, free, back))
+        if unread:
+            raise ValueError(f"kv_offload_gib {gib}: " + "; ".join(unread))
+        short = []
+        for disk, ranks in disks.items():
+            asked, free = gib * len(ranks), min(f for _, f, _ in ranks) + sum(b for _, _, b in ranks)
+            if asked * GIB > free:
+                each = " + ".join(f"{box} {gib}" for box, _, _ in ranks)
+                short.append(f"{disk}'s disk: {asked} GiB asked ({each}), {free * 10 // GIB / 10:.1f} GiB free")
+        if short:
+            raise ValueError("not enough disk for the KV tier: " + "; ".join(short))
+
+    return admit
+
+
+def start_admission(cfg, catalog, view_of):
+    """Everything a Start is refused for before it is stored: the boxes' RAM, then the KV tier's disks."""
+    checks = (memory_admission(cfg, catalog, view_of), disk_admission(cfg, catalog, view_of))
+
+    def admit(selection: Desired) -> None:
+        for check in checks:
+            check(selection)
+
+    return admit
+
+
 def running_rank_gib(cfg, catalog, view, box: str, role: str) -> float | None:
     """What OUR serving rank on `box` costs by its own estimate — the launch record's settings
     (`cluster.effective`) sized by M8 — or None when no pair serves, or it cannot be estimated."""
@@ -455,13 +539,17 @@ def running_rank_gib(cfg, catalog, view, box: str, role: str) -> float | None:
         return None
     drafts = eff.get("num_speculative_tokens")
     try:
+        ran = catalog.get(eff.get("model_choice"))
         return estimate_memory(
-            catalog.get(eff.get("model_choice")), box=box, role=role, max_num_seqs=int(eff["max_num_seqs"]),
+            ran, box=box, role=role, max_num_seqs=int(eff["max_num_seqs"]),
             max_model_len=int(eff["max_model_len"]), max_num_batched_tokens=eff.get("max_num_batched_tokens"),
             speculative=drafts > 0 if _whole(drafts) else None, ple_replicate=eff.get("ple_replicate"),
-            kv_cache_memory=eff.get("kv_cache_memory"), tp=len(cfg.cluster_hosts) or 2, available_gib=None,
+            kv_cache_memory=eff.get("kv_cache_memory"),
+            tier_ram_gb=tier_ram_gb(next(h for h in cfg.cluster_hosts if h.box == box),
+                                    eff.get("kv_offload_gib"), ran),
+            tp=len(cfg.cluster_hosts) or 2, available_gib=None,
             **cfg.memory_policy(box_total(view, box))).total_gib
-    except (ValueError, TypeError, KeyError):
+    except (ValueError, TypeError, KeyError, StopIteration):
         return None
 
 
@@ -507,7 +595,7 @@ def kv_auto_resolver(cfg, catalog, view_of):
         auto = kv_auto(cfg, catalog, view, spec, max_num_seqs=selection.max_num_seqs,
                        max_model_len=selection.max_model_len, max_num_batched_tokens=budget,
                        num_speculative_tokens=selection.num_speculative_tokens,
-                       ple_replicate=selection.ple_replicate)
+                       ple_replicate=selection.ple_replicate, kv_offload_gib=selection.kv_offload_gib)
         if auto.kv_cache_memory is None:
             raise ValueError(f"kv_cache_memory \"{KV_AUTO}\" cannot be sized now: {auto.refusal}")
         return auto.kv_cache_memory

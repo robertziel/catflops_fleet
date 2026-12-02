@@ -19,8 +19,7 @@ from vllm_lb.cluster import ClusterHost, parse_hosts
 from vllm_lb.connect import parse_flag, parse_tunnel
 from vllm_lb.fleet import CONTROLS, Fleet, load_fleet
 from vllm_lb.host_guard import Authority, parse_allowed
-from vllm_lb.cluster_defaults import (CLUSTER_KV_CACHE_MEMORY, KV_BYTES_PER_TOKEN_PER_RANK,
-                                      recommended_for)
+from vllm_lb.cluster_defaults import recommended_for
 
 
 @dataclass(frozen=True)
@@ -82,6 +81,8 @@ class InCatalog(str):
     """A RETIRED key whose value is a field of the model library (lb/vllm_lb/library): refused naming the field."""
 
 
+RETIRED_KEYS["LB_CLUSTER_KV_CACHE_MEMORY"] = InCatalog("the model catalog: the row's own cluster kv_cache_memory")
+RETIRED_KEYS["LB_CLUSTER_KV_BYTES_PER_TOKEN"] = InCatalog("the model catalog: the row's own memory.kv_bytes_per_token")
 RETIRED_KEYS["LB_CONTEXT_LENGTH"] = InCatalog(
     "the model catalog: the lease model's row, limits.max_model_len (the classic default row, or the row LB_LEASE_MODEL "
     "names)")
@@ -159,7 +160,7 @@ def topology_of(fleet: Fleet | None) -> dict:
         reach = CONTROLS[cluster.control]
         hosts = tuple(ClusterHost(label=fleet.boxes[r.box].label, box=r.box,
                                   ssh_target=(fleet.boxes[r.box].ssh or "") if reach.ssh == "required" else "",
-                                  interconnect=r.interconnect or "")
+                                  interconnect=r.interconnect or "", kv_offload=r.kv_offload)
                       for r in cluster.ranks)
         # A one-host node the broker leases (control local) is named by its box's label — its lane, the name a claim
         # stamps — as a classic server there would be; an observed node (none) takes no lease, so it names no lane.
@@ -468,12 +469,6 @@ class Config:
     #: How many times a HUNG start is torn down and relaunched — its evidence saved first — before it is failed
     #: and halted (vllm_lb/cluster.py START_RETRIES). 0 = fail it at once, as before.
     cluster_start_retries: int = 2
-    #: The KV cache each rank pins, and what one token of it costs — both MEASURED, for the SHIPPED model
-    #: (Flash-Next: worklog/vllm-cluster-ram-headroom.md §4, §5.1). They stand in wherever no ModelSpec says its own: the advice for a
-    #: chosen model — `cluster.recommended`, the tight-pool note — is worked out from THAT spec's pin and
-    #: `kv_bytes_per_token` (`cluster_defaults.pool_of`), never from these two.
-    cluster_kv_cache_memory: int = CLUSTER_KV_CACHE_MEMORY
-    cluster_kv_bytes_per_token: int = KV_BYTES_PER_TOKEN_PER_RANK
     #: SSH status reads: this often while anything is in motion, this often at rest.
     cluster_observe_s: float = 5.0
     cluster_idle_observe_s: float = 60.0
@@ -759,10 +754,6 @@ class Config:
             cluster_start_stall_s=f("LB_CLUSTER_START_STALL_S", cls.cluster_start_stall_s),
             cluster_kill_floor_gib=f("LB_CLUSTER_KILL_FLOOR_GIB", cls.cluster_kill_floor_gib),
             cluster_start_retries=int(e.get("LB_CLUSTER_START_RETRIES", cls.cluster_start_retries)),
-            cluster_kv_cache_memory=int(e.get("LB_CLUSTER_KV_CACHE_MEMORY",
-                                              cls.cluster_kv_cache_memory)),
-            cluster_kv_bytes_per_token=int(e.get("LB_CLUSTER_KV_BYTES_PER_TOKEN",
-                                                 cls.cluster_kv_bytes_per_token)),
             cluster_observe_s=f("LB_CLUSTER_OBSERVE_S", cls.cluster_observe_s),
             cluster_idle_observe_s=f("LB_CLUSTER_IDLE_OBSERVE_S", cls.cluster_idle_observe_s),
             cluster_logs_every_s=f("LB_CLUSTER_LOGS_EVERY_S", cls.cluster_logs_every_s),

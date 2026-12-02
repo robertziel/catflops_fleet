@@ -61,7 +61,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 # THE SIGNED-IN EDGE (docker-compose.yml: two gates + nginx) is built against a private sign-in client, so a published
-# tree ships without it (PUBLISHING.md cuts its files and the door lines of .env.example): the `edge` target then does
+# tree ships without it (PUBLISHING.md drops its files, .env.edge.example -- the door lines -- among them): the `edge` target then does
 # not exist, and the proxy in front of the LB is the operator's own. THE CHAT (chat.override.yml, on chat/) is its own
 # project, catflops_chat, and leaves the published tree the same way: no `chat` target without the override.
 EDGE_FILE="$HERE/docker-compose.yml"
@@ -80,7 +80,16 @@ fi
 CHAT_VARS=(EDGE_CHAT_PUBLISH EDGE_PUBLIC_CHAT_ORIGIN EDGE_CHAT_AUDIENCE)
 RUNS_CHAT=0
 printf '%s\n' "${TARGETS[@]}" | grep -qx 'chat\|edge' && RUNS_CHAT=1
-[ -f "$ENV_FILE" ] || die "no server file at $ENV_FILE -- copy $HERE/.env.example to it and fill in every line"
+# THE SERVER FILE'S EXAMPLES: .env.example documents what every tree reads; .env.edge.example the lines the edge and
+# the chat alone read, in a tree that has either -- there it must be present (a tree with a door and no list of the
+# door's lines would start it on values nobody checked). One server file holds the lines of every example here.
+EDGE_EXAMPLE="$HERE/.env.edge.example"
+EXAMPLES=("$HERE/.env.example")
+if [ "$HAS_EDGE" = 1 ] || [ "$HAS_CHAT" = 1 ]; then
+    [ -f "$EDGE_EXAMPLE" ] || die "$EDGE_EXAMPLE is missing: this tree has the signed-in edge or the chat, whose server-file lines it documents"
+    EXAMPLES+=("$EDGE_EXAMPLE")
+fi
+[ -f "$ENV_FILE" ] || die "no server file at $ENV_FILE -- copy ${EXAMPLES[*]} into it (one file, in that order) and fill in every line"
 
 # The server file is READ, never sourced: KEY=VALUE lines only, nothing in it is executed.
 declare -A V=()
@@ -112,12 +121,12 @@ fi
 NODE_ONLY=1
 for t in "${TARGETS[@]}"; do case "$t" in node|node-stop) ;; *) NODE_ONLY=0 ;; esac; done
 
-# Required = the EDGE_ names .env.example documents (all, or the node section): one list, the same one the tests read.
+# Required = the EDGE_ names the examples document (all, or the node section): one list, the same one the tests read.
 if [ "$NODE_ONLY" = 1 ]; then
-    mapfile -t REQUIRED < <(sed -n 's/^\(EDGE_\(NODE_[A-Z0-9_]*\|MODELS_DIR\)\)=.*/\1/p' "$HERE/.env.example")
+    mapfile -t REQUIRED < <(sed -n 's/^\(EDGE_\(NODE_[A-Z0-9_]*\|MODELS_DIR\)\)=.*/\1/p' "${EXAMPLES[@]}")
     LOOPBACK=(EDGE_NODE_PUBLISH)
 else
-    mapfile -t REQUIRED < <(sed -n 's/^\(EDGE_[A-Z0-9_]*\)=.*/\1/p' "$HERE/.env.example")
+    mapfile -t REQUIRED < <(sed -n 's/^\(EDGE_[A-Z0-9_]*\)=.*/\1/p' "${EXAMPLES[@]}")
     if [ "$RUNS_CHAT" = 0 ]; then
         mapfile -t REQUIRED < <(printf '%s\n' "${REQUIRED[@]}" | grep -vx "$(printf '%s\|' "${CHAT_VARS[@]}")__none__")
     fi
@@ -125,7 +134,7 @@ else
     [ "$RUNS_CHAT" = 1 ] && LOOPBACK+=(EDGE_CHAT_PUBLISH)
     [ "$HAS_EDGE" = 1 ] && LOOPBACK+=(EDGE_LOCAL_LISTEN EDGE_GATE_LOCAL_BIND EDGE_GATE_PUBLIC_BIND)
 fi
-[ ${#REQUIRED[@]} -gt 0 ] || die "$HERE/.env.example names no EDGE_ variable"
+[ ${#REQUIRED[@]} -gt 0 ] || die "${EXAMPLES[*]}: no EDGE_ variable named"
 for k in "${REQUIRED[@]}"; do
     [ -n "${V[$k]:-}" ] || die "$k is not set in $ENV_FILE${APPLIED[1]:+ or ${APPLIED[1]}}"
 done
