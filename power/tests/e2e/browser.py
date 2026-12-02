@@ -127,9 +127,9 @@ def main():
             page.mouse.move(bb["x"] + bb["width"] / 2, bb["y"] + bb["height"] / 2)
             page.mouse.down()
             if mid:
-                page.wait_for_timeout(2500)
+                page.wait_for_timeout(ms // 3)
                 mid()
-                page.wait_for_timeout(ms - 2500)
+                page.wait_for_timeout(ms - ms // 3)
             else:
                 page.wait_for_timeout(ms)
             page.mouse.up()
@@ -150,7 +150,7 @@ def main():
               f"expected '{cl_state}' in: " + text.replace("\n", " | "))
         check("null" not in text and "undefined" not in text, "no stray null/undefined in the dialog", text)
         check(dlg.locator("input[type=text]").count() == 0, "no box name to type any more")
-        check("Press and hold the button for 5 s" in text, "the dialog says how to confirm: a 5 s hold")
+        check("Press and hold the button for 1 s" in text, "the dialog says how to confirm: a 1 s hold")
         hold = dlg.locator("button.pw-hold")
         check(hold.is_disabled(), "the hold button is disabled until the cluster-drop box is ticked")
         page.screenshot(path=f"{out}/dialog-box-b-poweroff.png")
@@ -159,29 +159,29 @@ def main():
         hold.click()
         page.wait_for_timeout(800)
         check(dlg.locator(".pw-out").is_hidden() and fill() == 0, "a plain click runs nothing")
-        hold_for(hold, 2000)
+        hold_for(hold, 400)
         page.wait_for_timeout(300)
-        check(dlg.locator(".pw-out").is_hidden(), "letting go after 2 s runs nothing")
+        check(dlg.locator(".pw-out").is_hidden(), "letting go after 0.4 s runs nothing")
         check(fill() == 0 and "too early" in hold.inner_text(), "... and empties the bar and says so",
               f"fill={fill()} label={hold.inner_text()}")
-        # A script that skips the hold and just CLAIMS it held for 5 s: the service itself refuses
+        # A script that skips the hold and just CLAIMS it held for 1 s: the service itself refuses
         # a confirmation younger than the hold (same page, same origin, same login as the button).
         r = page.evaluate("""async () => {
             const post = (p, b) => fetch('/power/api/' + p, { method: 'POST', credentials: 'same-origin',
                 headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) })
               .then(async (r) => [r.status, await r.json()]);
             const [edge, c] = await post('confirm', { box: 'box-b', action: 'poweroff' });
-            const [s2, e] = await post('execute', { token: c.token, held_ms: 5000, ack_cluster: true });
+            const [s2, e] = await post('execute', { token: c.token, held_ms: 1000, ack_cluster: true });
             return [edge, s2, e.error ? e.error.type : null];
         }""")
-        check(r == [200, 400, "too_soon"], "a script claiming held_ms=5000 at once is refused: too_soon", str(r))
+        check(r == [200, 400, "too_soon"], "a script claiming held_ms=1000 at once is refused: too_soon", str(r))
         mid: dict = {}
 
         def at_half():
             mid["fill"] = fill()
             mid["label"] = hold.inner_text()
             page.screenshot(path=f"{out}/dialog-box-b-holding.png")
-        hold_for(hold, 5500, mid=at_half)
+        hold_for(hold, 1500, mid=at_half)
         check(0.3 < (mid.get("fill") or 0) < 0.75 and "Keep holding" in mid.get("label", ""),
               "halfway through the hold the bar is about half full and counts down", str(mid))
         dlg.locator(".pw-out").wait_for(state="visible", timeout=30000)
@@ -199,7 +199,7 @@ def main():
             check("smart plug" in text and "100+" in text, "box-c dialog: services go down, power-on is its smart plug")
             check(dlg.locator("input[type=checkbox]").count() == 0, "box-c needs no cluster tick")
             page.screenshot(path=f"{out}/dialog-box-c-poweroff.png")
-            hold_for(dlg.locator("button.pw-hold"), 5500)
+            hold_for(dlg.locator("button.pw-hold"), 1500)
             dlg.locator(".pw-out").wait_for(state="visible", timeout=30000)
             res = dlg.locator(".pw-out").inner_text()
             check(res.startswith("DRY RUN — sent"), "box-c dry run sent", res)
@@ -208,14 +208,14 @@ def main():
             print("SKIP the box-c dialog: no box-c card on the page to open it from.", flush=True)
 
         # ── box-a (off): power on via Wake-on-LAN; in the test net the cable route is absent ─────
-        # (held with the KEYBOARD this time: Space down for 5.5 s on the focused hold button)
+        # (held with the KEYBOARD this time: Space down for 1.5 s on the focused hold button)
         page.click('.pw-ctl[data-box="box-a"] .pw-btn')
         dlg.locator("button.pw-hold").wait_for(timeout=10000)
         text = dlg.inner_text()
         check("Power on box-a?" in text and "Wake-on-LAN" in text, "an off GB10 box offers power-on (WoL)")
         dlg.locator("button.pw-hold").focus()
         page.keyboard.down(" ")
-        page.wait_for_timeout(5500)
+        page.wait_for_timeout(1500)
         page.keyboard.up(" ")
         dlg.locator(".pw-out").wait_for(state="visible", timeout=30000)
         res = dlg.locator(".pw-out").inner_text()

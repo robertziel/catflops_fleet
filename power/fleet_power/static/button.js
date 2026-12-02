@@ -11,7 +11,7 @@
  *   - polls /power/api/state for each box's live state (on / off / powering off / waking);
  *   - opens a confirm dialog: the consequences, the cluster state (read-only /lb/status),
  *     an explicit "the cluster will drop" tick when it runs, and a press-and-hold button: hold it
- *     down for 5 s (a bar fills across it) and the action runs; let go earlier and nothing does.
+ *     down for the service's `hold_ms` (1 s; a bar fills across it) and the action runs; let go earlier and nothing does.
  *     The service enforces the wait on its side too (it refuses a confirmation younger than the
  *     hold), so this is an accident guard exactly like the typed box name it replaced.
  * All text from the server goes in by textContent. Nothing here calls the gateway's control API.
@@ -228,7 +228,7 @@
     const fill = el('span', { class: 'pw-fill' });
     const lbl = el('span', { class: 'pw-lbl', text: label });
     const btn = el('button', { type: 'button', class: 'pw-hold' + (on ? ' on-action' : ''),
-      'aria-label': `${label}: press and hold for ${secs} seconds` }, fill, lbl);
+      'aria-label': `${label}: press and hold for ${secs} ${secs === 1 ? 'second' : 'seconds'}` }, fill, lbl);
     let t0 = 0, raf = 0, done = false;
     const paint = (p) => { fill.style.transform = `scaleX(${p})`; };
     const stop = () => { cancelAnimationFrame(raf); raf = 0; t0 = 0; btn.classList.remove('holding'); };
@@ -240,7 +240,7 @@
         onDone(Math.round(held));
         return;
       }
-      lbl.textContent = `Keep holding… ${Math.ceil((ms - held) / 1000)}`;
+      lbl.textContent = ms <= 1000 ? 'Keep holding…' : `Keep holding… ${Math.ceil((ms - held) / 1000)}`;  // a "1" that never changes counts nothing
       raf = requestAnimationFrame(frame);
     }
     function start(e) {
@@ -253,7 +253,7 @@
     function cancel() {
       if (!t0 || done) return;
       stop(); paint(0);
-      lbl.textContent = `Let go too early — hold for the full ${secs} s`;
+      lbl.textContent = `Let go too early — hold for the full ${secs}\u00a0s`;
     }
     const isKey = (e) => e.key === ' ' || e.key === 'Enter';
     btn.addEventListener('pointerdown', (e) => { if (e.button === 0) start(e); });
@@ -286,7 +286,13 @@
       return;
     }
     const c = conf.body;
-    const ms = c.hold_ms || 5000;
+    const ms = c.hold_ms;            // the service's own hold; nothing here picks one
+    if (!(Number.isFinite(ms) && ms > 0)) {   // no hold from the service: refuse, never a guessed one
+      dlg.replaceChildren(el('h2', { id: 'pw-title', text: `${box}: not now` }),
+        el('p', { class: 'pw-bad', text: `the power service sent no hold_ms (got ${JSON.stringify(c.hold_ms)})` }),
+        el('div', { class: 'pw-row' }, el('button', { type: 'button', text: 'Close', onclick: () => dlg.close() })));
+      return;
+    }
     const ack = c.needs_cluster_ack ? el('input', { type: 'checkbox' }) : null;
     const out = el('div', { class: 'pw-out', hidden: '' });
     const cancel = el('button', { type: 'button', text: 'Cancel', onclick: () => dlg.close() });

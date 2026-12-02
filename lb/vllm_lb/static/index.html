@@ -369,7 +369,7 @@
       </details>
 
       <!-- THE ONE PRIMARY ACTION for the state: Stop exactly while the switch is on, Start otherwise.
-           Press and HOLD for five seconds — the track along its bottom fills, then it is sent; let go
+           Press and HOLD for CLUSTER_HOLD_MS — the track along its bottom fills, then it is sent; let go
            earlier and nothing is (gateway.js `holdButton`). Its label and tint are set per poll. -->
       <div class="cp-action">
         <!-- A local node's RAM estimate beside a running pair (cluster_run `_beside_problem`): an alert, Start proceeds. -->
@@ -378,7 +378,7 @@
           <span class="hold-fill" aria-hidden="true"></span>
           <i class="hold-icon" aria-hidden="true"></i>
           <span class="hold-label">Start server</span>
-          <span class="hold-pill">hold 5 s</span>
+          <span class="hold-pill">hold 1 s</span>
           <span class="hold-track" aria-hidden="true"><i></i></span>
         </button>
         <p id="cluster-caption" class="cp-caption" hidden></p>

@@ -13,8 +13,8 @@ The door (every request, before anything else):
 State changes: POST only, `Content-Type: application/json` (else 415), `Origin` in the allowed
 set and `Sec-Fetch-Site` (if sent) same-origin (else 403), bodies ≤ 4 KiB.
 Two steps: `confirm` hands out a short-lived single-use token bound to (user, box, action);
-`execute` needs that token AND, for a power action, a 5 s press-and-hold: the client reports
-`held_ms` ≥ 5000, and the SERVER refuses a token younger than 5 s — the wait is enforced here, so
+`execute` needs that token AND, for a power action, a 1 s press-and-hold: the client reports
+`held_ms` ≥ 1000, and the SERVER refuses a token younger than 1 s — the wait is enforced here, so
 a script cannot skip it. Like the typed box name it replaced, the hold is an accident guard, not
 an authentication. Powering off a GB10 box while the cluster runs, or while its state is unknown,
 also needs `ack_cluster: true`.
@@ -45,10 +45,10 @@ CLOCK_MIN_MHZ = 300
 CLOCK_CAPS_MHZ = (2200, 2300)
 GPU_MAX_MHZ = 3003                              # the GB10's own maximum, for the consequence text
 TOKEN_TTL_S = 120
-# A power action is a 5 s press-and-hold. The client reports how long it held (`held_ms`), and the
+# A power action is a 1 s press-and-hold. The client reports how long it held (`held_ms`), and the
 # server itself refuses a token younger than the hold: the token is issued BEFORE the hold starts
 # (the dialog/sheet asks for it to show the consequences), so an honest hold always clears this.
-HOLD_S = 5.0
+HOLD_S = 1.0
 HOLD_MS = int(HOLD_S * 1000)
 MAX_BODY = 4096
 PER_BOX_WINDOW_S = 60          # one executed power action per box per minute
@@ -92,7 +92,7 @@ class ActionSpec:
     box, so no number a client sends can ever reach root. `limit_mhz` is what this action caps the
     GPU at, for the panel to show; None for a release or a power action."""
     kind: str            # "power" | "clock": which rate-limit bucket, and which runner
-    needs_hold: bool     # a 5 s press-and-hold to confirm — for the actions you cannot take back
+    needs_hold: bool     # a 1 s press-and-hold to confirm — for the actions you cannot take back
     key_attr: str        # the Settings field naming this action's own key
     sent: str            # the word handed to ssh; the box ignores it and runs its forced command
     title: str
