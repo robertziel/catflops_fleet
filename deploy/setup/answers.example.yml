@@ -42,6 +42,9 @@ models.staged:
   - qwen3.8-flash-next-sglang
   - qwen3.8-flash-next-tensorfold-nvfp4
   - qwen3.8-flash-next-tensorfold-mlx-mtp
+  - qwen3.8-27b-tensorfold-nvfp4
+  - qwen3.8-27b-tensorfold-mlx
+  - inkling-2-mini-tensorfold-nvfp4
   - qwen3.8-27b-nvidia-nvfp4
   - qwen3.8-27b-nvfp4
   - qwen3.8-27b-dflash2
@@ -84,6 +87,9 @@ checkpoint.path:
   qwen3.8-flash-next-sglang: qwen38-flash-next-cluster/Qwen3.8-Flash-Next-hibrid48
   qwen3.8-flash-next-tensorfold-nvfp4: tensorfold-hf/hub/models--nvidia--Qwen3.8-Flash-Next-NVFP4/snapshots/fc694b54fb0174e0913e6adf86691ef85a4ead47
   qwen3.8-flash-next-tensorfold-mlx-mtp: tensorfold-hf/hub/models--TensorFold--Qwen3.8-Flash-Next-MLX-4bit-MTP/snapshots/2b170fa6309d5d1ee380b35636075fac7945f286
+  qwen3.8-27b-tensorfold-nvfp4: Qwen3.8-27B-NVFP4
+  qwen3.8-27b-tensorfold-mlx: Qwen3.8-27B-MLX-4bit
+  inkling-2-mini-tensorfold-nvfp4: Inkling-2-Mini
   qwen3.8-27b-nvidia-nvfp4: Qwen3.8-27B-NVFP4
   qwen3.8-27b-nvfp4: base.qwen3.8-dense-nvfp4-vllm
   qwen3.8-27b-dflash2: dflash2-27b-tp2/Qwen3.8-27B-NVFP4-bf16head
@@ -96,11 +102,16 @@ checkpoint.path:
   faster-whisper-large-v3: faster-whisper-large-v3
   parakeet-tdt-0.6b-v3: parakeet-tdt-0.6b-v3
 checkpoint.uncensored:
+  qwen3.8-27b-tensorfold-nvfp4: Qwen3.8-27B-NVFP4_uncensored
+  inkling-2-mini-tensorfold-nvfp4: Inkling-2-Mini-Derisked
   qwen3.8-flash-next-hibrid48: qwen38-flash-next-cluster/Qwen3.8-Flash-Next-hibrid48_uncensored
   qwen3.8-flash-next-sglang: qwen38-flash-next-cluster/Qwen3.8-Flash-Next-hibrid48_uncensored
   qwen3.8-27b-nvidia-nvfp4: Qwen3.8-27B-NVFP4_uncensored
   qwen3.8-27b-sglang-dflash2: Qwen3.8-27B-NVFP4_uncensored
 checkpoint.draft:
+  qwen3.8-27b-tensorfold-nvfp4: Qwen3.8-27B-DFlash2
+  qwen3.8-27b-tensorfold-mlx: Qwen3.8-27B-DFlash2
+  inkling-2-mini-tensorfold-nvfp4: Inkling-2-Mini-DFlash2
   qwen3.8-27b-dflash2: dflash2-27b-tp2/Qwen3.8-27B-DFlash2
   qwen3.8-27b-sglang-dflash2: Qwen3.8-27B-DFlash2
 

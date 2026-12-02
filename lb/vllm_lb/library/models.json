@@ -241,6 +241,139 @@
       }
     },
     {
+      "id": "qwen3.8-27b-tensorfold-nvfp4",
+      "label": "Qwen3.8 27B NVFP4 · TensorFold (one box) · DFlash2",
+      "served_name": "Qwen/Qwen3.8-27B-TensorFold-NVFP4",
+      "size_gib": 20.4,
+      "quant_method": {
+        "value": "modelopt_mixed",
+        "source": "what vLLM reports for this NVFP4 checkpoint (nvidia/Qwen3.8-27B-NVFP4: quant_method modelopt, MIXED_PRECISION) — the key vLLM's MFU model has no byte size for, so lb/cluster/tp-rank and the standalone node load the 0.5625 B/weight patch for it (deploy/standalone/vllm-mfu/sitecustomize.py)"
+      },
+      "quant_format": {
+        "value": "modelopt_mixed",
+        "source": "its quantization_config's method (this row's quant_method source)"
+      },
+      "format": {
+        "value": "hf",
+        "source": "a Hugging Face folder whose config.json names its architectures"
+      },
+      "architectures": {
+        "value": [
+          "Qwen3_5ForConditionalGeneration"
+        ],
+        "source": "worklog/prefill-audit.md: the Qwen3.8-27B NVFP4 checkpoint's model_config facts printed by vLLM from its config.json: architectures = ['Qwen3_5ForConditionalGeneration'] (the same name read 2026-10-30 in base.qwen3.6-dense-nvfp4-vllm/config.json, the dense family's staged folder)"
+      },
+      "chat": {
+        "value": true,
+        "source": "a Qwen3.8 instruct checkpoint served through TensorFold's OpenAI and Anthropic APIs (MiaAI-Lab Qwen3.8-27B-DGX-Spark-TensorFold @ c11ff13; the pair's 27B spike, worklog/tensorfold-27b-spike.md: greedy answer and tool call passed, 2026-10-29)"
+      },
+      "task": {
+        "value": "chat",
+        "source": "a generative LLM checkpoint served through the engine's OpenAI and Anthropic chat APIs; it takes no audio upload"
+      },
+      "limits": {
+        "max_model_len": 262144,
+        "max_num_seqs": [
+          1,
+          8
+        ]
+      },
+      "uncensored": {
+        "default": true,
+        "calibration": "the same twin as the vLLM and SGLang 27B rows' (its config.json read 2026-11-30: quant_method modelopt, the original's shape); never started on TensorFold"
+      }
+    },
+    {
+      "id": "qwen3.8-27b-tensorfold-mlx",
+      "label": "Qwen3.8 27B MLX 4-bit · TensorFold (one box) · DFlash2",
+      "served_name": "Qwen/Qwen3.8-27B-TensorFold-MLX",
+      "size_gib": 15.0,
+      "quant_method": {
+        "value": null,
+        "source": "MLX's own `quantization` (affine 4-bit, groups of 64), which only TensorFold reads — no vLLM method, so none"
+      },
+      "quant_format": {
+        "value": "mlx",
+        "source": "MiaAI-Lab Qwen3.8-27B-DGX-Spark-TensorFold @ c11ff13: 'affine 4-bit, groups of 64'"
+      },
+      "format": {
+        "value": "hf",
+        "source": "a Hugging Face folder whose config.json names its architectures"
+      },
+      "architectures": {
+        "value": [
+          "Qwen3_5ForConditionalGeneration"
+        ],
+        "source": "TensorFold/Qwen3.8-27B-MLX-4bit's config.json (sha256 14b65a0ee065, read 2026-11-30 where it is staged): Qwen3_5ForConditionalGeneration. The recipe names Vontra/Qwen3.8-27B-MLX-4bit: the same architectures and quantization (affine 4-bit, group 64) and the same 2,180 tensors, 333 of them the vision tower's (both indexes read 2026-11-30)"
+      },
+      "vision": {
+        "value": true,
+        "source": "MiaAI-Lab Qwen3.8-27B-DGX-Spark-TensorFold @ c11ff13 patch 0001: images and video on the MLX checkpoint"
+      },
+      "chat": {
+        "value": true,
+        "source": "a Qwen3.8 instruct checkpoint served through TensorFold's OpenAI and Anthropic APIs (MiaAI-Lab Qwen3.8-27B-DGX-Spark-TensorFold @ c11ff13; the pair's 27B spike, worklog/tensorfold-27b-spike.md: greedy answer and tool call passed, 2026-10-29)"
+      },
+      "task": {
+        "value": "chat",
+        "source": "a generative LLM checkpoint served through the engine's OpenAI and Anthropic chat APIs; it takes no audio upload"
+      },
+      "limits": {
+        "max_model_len": 262144,
+        "max_num_seqs": [
+          1,
+          8
+        ]
+      }
+    },
+    {
+      "id": "inkling-2-mini-tensorfold-nvfp4",
+      "label": "Inkling 2 Mini NVFP4 · TensorFold (one box) · DFlash2",
+      "served_name": "thinkingmachines/Inkling-2-Mini",
+      "size_gib": 20.0,
+      "quant_method": {
+        "value": "modelopt",
+        "source": "the checkpoint's own config.json (thinkingmachines/Inkling-2-Mini rev 7a67ae23, read 2026-11-30 off Hugging Face): quantization_config quant_method modelopt, quant_algo NVFP4 — NVFP4 experts at layers 0-19 and MXFP8 at 20-23, its bf16 MTP module aside"
+      },
+      "quant_format": {
+        "value": "modelopt",
+        "source": "its quantization_config's method (this row's quant_method source)"
+      },
+      "format": {
+        "value": "hf",
+        "source": "a Hugging Face folder whose config.json names its architectures"
+      },
+      "architectures": {
+        "value": [
+          "Inkling2LoopForConditionalGeneration"
+        ],
+        "source": "the checkpoint's own config.json at the recipe's pin (thinkingmachines/Inkling-2-Mini rev 7a67ae23, read 2026-11-30 off Hugging Face): architectures [\"Inkling2LoopForConditionalGeneration\"], model_type inkling2_loop"
+      },
+      "vision": {
+        "value": true,
+        "source": "the checkpoint's own inkling2_vision tower (23 layers, 0.59 GiB bf16; PNG, JPEG, WebP), on by the recipe's default (MiaAI-Lab Inkling-2-Mini-DGX-Spark-TensorFold @ 3c1c460c, patch 0016)"
+      },
+      "chat": {
+        "value": true,
+        "source": "a Thinking Machines instruct checkpoint served through TensorFold's OpenAI and Anthropic APIs (MiaAI-Lab Inkling-2-Mini-DGX-Spark-TensorFold @ 3c1c460c: structured output and tool_choice 10/10, its smoke test and vision check passed, 2026-11-29)"
+      },
+      "task": {
+        "value": "chat",
+        "source": "a generative LLM checkpoint served through the engine's OpenAI and Anthropic chat APIs; it takes no audio upload"
+      },
+      "limits": {
+        "max_model_len": 262144,
+        "max_num_seqs": [
+          1,
+          8
+        ]
+      },
+      "uncensored": {
+        "default": true,
+        "calibration": "the Blackfrost-AI/Inkling-2-Mini-Derisked derivative: behaviorally modified, most safety refusals removed, its output untrusted data; its shard differs from upstream's byte for byte (the recipe's two SHA-256 checks, its MTP module byte-identical); a published source (Blackfrost-AI/Inkling-2-Mini-Derisked on Hugging Face, rev c352150aacc7, read 2026-12-01: the weight shard's SHA-256 b1156b5d53dd and the MTP module's, its edit scripts and captures, a publisher of twenty such derivatives; the card calls it a private preview and its edit method proprietary) that the MiaAI-Lab recipe itself serves and measured on one DGX Spark (its readiness check PASS, its published figures), so a Start that names no checkpoint launches it; never measured on a box of this fleet"
+      }
+    },
+    {
       "id": "qwen3.8-27b-nvidia-nvfp4",
       "label": "Qwen3.8 27B · dense NVFP4",
       "served_name": "Qwen/Qwen3.8-27B",

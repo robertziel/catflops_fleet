@@ -8,6 +8,7 @@ the kind's own fields — and GET /lb/events reads it back newest first, filtere
 
 THE KINDS (`KINDS`, closed: an unknown kind is a programming error, refused at the call):
   cluster.state     a cluster's state changed (cluster_loop `_note_state`): state, previous, detail
+  kv.cleared        a server's cached KV was dropped, by hand or by its idle clock (kv_retention.py): by, what went
   request.killed    the operator killed a turn (proxy `kill_request`): id, by, and what it had produced
   finding.firing    a health finding held for its hold time (health.py): box, kind, value, threshold
   finding.cleared   a firing finding stopped holding (health.py)
@@ -43,7 +44,7 @@ log = logging.getLogger(__name__)
 
 PREFIX = "events"
 RECORD_VERSION = 1
-KINDS = frozenset(("cluster.state", "request.killed", "finding.firing", "finding.cleared",
+KINDS = frozenset(("cluster.state", "request.killed", "kv.cleared", "finding.firing", "finding.cleared",
                    "alert.sent", "alert.failed", "power.action"))
 #: The directory's budget for event files: the boot log's (perflog.BootRecorder). Past it the oldest days go.
 MAX_TOTAL_BYTES = 16 << 20

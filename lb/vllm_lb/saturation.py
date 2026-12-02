@@ -22,7 +22,7 @@ This module exists to keep the two apart:
   0 — `throughput.Throughput.engine_perf`), and a flat counter is never shown as 0.
 * **Those two rates are not per box.** Only the head rank exposes /metrics (rank 1 is --headless), and
   vLLM's estimate is the model's cost per step divided by the TP size — the same for both ranks by
-  construction. The panel shows them once, labelled as that (`RATES_MEAN`), and never as a per-rank
+  construction. The panel shows them once, labelled as that (`rates_mean`), and never as a per-rank
   figure. What each box DOES measure on its own — SM fill, power, clock, temperature — is shown per
   rank, in rank order, each SM fill with its own history (`History`).
 
@@ -68,13 +68,13 @@ NO_GPU_BOX = ("no GPU reading from this box: it could not be asked, nvidia-smi d
               "GPU telemetry is off")
 #: What the TFLOP/s and GB/s ARE, stated beside them, because a per-box reading would be natural to
 #: assume on a two-box panel and none exists (module docstring).
-def rates_mean(engine: str = "vllm", modeled: bool = False, flops_modeled: bool = False) -> str:
+def rates_mean(engine: str | None, modeled: bool = False, flops_modeled: bool = False) -> str:
     """What the two rates ARE, naming the engine that published them. It said "vLLM's" unconditionally
     until 2026-10-03, which was true of every generation until the pair first served SGLang — and then
     told the operator the wrong engine's name on a figure whose whole purpose is to say where it came
     from (worklog/sglang-ui-audit.md C6). `modeled`: the GB/s is the LB's own model, not the engine's;
     `flops_modeled`: so is the TFLOP/s."""
-    name = ENGINE_NAMES.get(engine, engine)
+    name = "the engine" if engine is None else ENGINE_NAMES.get(engine, engine)
     if modeled and flops_modeled:
         return (f"both modeled by this LB per GPU from {name}'s own pass, token, context and busy-time counters: "
                 f"the FLOP/s prices the model's real layers, split by TP, and full attention only where the model "
@@ -94,8 +94,6 @@ def rates_mean(engine: str = "vllm", modeled: bool = False, flops_modeled: bool 
 
 #: How each engine is written where an operator reads it.
 ENGINE_NAMES = {"vllm": "vLLM", "sglang": "SGLang", "tensorfold": "TensorFold"}
-#: The vLLM wording, kept as the name the rest of the code imported before `rates_mean` existed.
-RATES_MEAN = rates_mean("vllm")
 
 #: An SM fill at or above this is "the SMs always have work" — busy, whatever the ceiling turns out
 #: to be. Below it the pair has idle time, and no ceiling can be the binding one.
@@ -303,7 +301,7 @@ def judge(*, gpus: list[dict], tflops_per_gpu: float | None, gbps_per_gpu: float
           window_s: float | None = None, gpu_count: int = 1,
           peak_tflops_precision: str = "", ranks: list[dict] | None = None,
           rates_from: str | None = None, window_widened: str | None = None,
-          engine: str = "vllm", bytes_model: dict | None = None, flops_model: dict | None = None) -> dict:
+          engine: str | None = None, bytes_model: dict | None = None, flops_model: dict | None = None) -> dict:
     """The saturation block of /lb/status.
 
     `gpus` are `gpu_view` objects, one per box that reported one, each with its `box`. `ranks` is the

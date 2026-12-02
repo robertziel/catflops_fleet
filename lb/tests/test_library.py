@@ -37,8 +37,16 @@ TRAFFIC_FAMILY = {"qwen3.8-27b-sglang-dflash2": "dense", "qwen3.8-flash-next-ten
 READ_SINCE = {("qwen3.8-flash-next-tensorfold-nvfp4", "architectures")}
 
 
+#: What tp-rank used to fill in, STATED by the row since (2026-12-01): the launch it makes is the same command.
+STATED_SINCE = {"qwen3.8-27b-sglang-dflash2": {"speculative_algorithm": "DFLASH", "kv_cache_dtype": "fp8_e4m3"}}
+
+
 def _rows(doc: dict) -> dict:
     return {m["id"]: m for m in doc["models"]}
+
+
+#: Rows added since the split: no figure before it to hold them to.
+ADDED = {"qwen3.8-27b-tensorfold-nvfp4", "qwen3.8-27b-tensorfold-mlx", "inkling-2-mini-tensorfold-nvfp4"}      # one box each, 2026-11-30
 
 
 # ── the regression: the pair's catalog is unchanged ─────────────────────────────────────────────────
@@ -47,7 +55,8 @@ def test_the_reference_fleets_document_is_the_catalog_the_pair_ran_before_the_sp
     doc = document()
     assert doc["absent"] == {}
     got, want = _rows(doc), _rows(BEFORE)
-    assert list(got) == list(want), "the same models, in the same order"
+    assert [m for m in got if m not in ADDED] == list(want), "the same models, in the same order"
+    got = {m: row for m, row in got.items() if m not in ADDED}
     for mid, row in got.items():
         row = dict(row)
         covers = row.pop("measured_on", None)
@@ -62,6 +71,11 @@ def test_the_reference_fleets_document_is_the_catalog_the_pair_ran_before_the_sp
             if "traffic" in want[mid]:
                 assert traffic == want[mid]["traffic"], mid
             want[mid] = {k: v for k, v in want[mid].items() if k != "traffic"}
+        stated = STATED_SINCE.get(mid, {})
+        if stated:
+            args = dict(row["launch"]["cluster"]["engine_args"])
+            assert {k: args.pop(k) for k in stated} == stated, mid
+            row["launch"] = {**row["launch"], "cluster": {**row["launch"]["cluster"], "engine_args": args}}
         for fixed, key in READ_SINCE:
             if fixed == mid:
                 assert row.pop(key)["value"] == want[mid][key]["value"], (mid, key)

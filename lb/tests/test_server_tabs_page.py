@@ -50,7 +50,7 @@ def test_the_page_is_two_sections_the_selected_server_and_the_cluster_of_boxes()
     # machines a fifth, never the server's. The `default` template keeps the card beside the three (tests/test_layouts.py).
     assert re.search(r'<section id="cluster-panel" data-ly="server"[^>]*role="tabpanel"', html), "a tab controls the server's card"
     assert "tab-server" not in html and 'aria-controls="cluster-panel"' in (STATIC / "clusters.js").read_text()
-    for own, ly in (("cluster-panel", "server"), ("lb-servers", "engine"), ("lb-requests", "requests"), ("sat-section", "saturation")):
+    for own, ly in (("cluster-panel", "server"), ("lb-servers", "engine"), ("lb-requests-cols", "requests"), ("sat-section", "saturation")):
         assert re.search(rf'id="{own}" data-ly="{ly}"', html), f"{own} is the selected server's tile {ly}"
     assert re.search(r'id="lb-backends"(?! data-ly)', html) and 'id="cluster-section" data-ly="cluster"' in html, \
         "the machines are the Cluster tile, not the server's"

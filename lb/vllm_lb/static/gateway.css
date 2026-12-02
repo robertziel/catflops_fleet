@@ -395,6 +395,8 @@ body {
   background: var(--panel); border: var(--rule); border-radius: var(--radius-card);
   padding: .65rem .75rem; display: flex; flex-direction: column; gap: .5rem; min-width: 0;
   container-type: inline-size;
+  /* A card scrolled to (#pair, a sidebar link) lands below the sticky top bar and the layout bar, not under them. */
+  scroll-margin-top: 5.5rem;
 }
 .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: .6rem; min-width: 0; }
 .box-id { display: flex; align-items: flex-start; gap: .55rem; min-width: 0; flex-wrap: wrap; }
@@ -748,6 +750,16 @@ body {
 .stat > span { color: var(--ink-faint); margin-right: .3rem; }
 .stat > b { font-size: var(--fs-80); font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
 .stat.dim > b { color: var(--ink-faint); }
+
+/* KV · DISK (gateway.js `kvDiskRow`): the disk tier's figures as a grid of FIXED cells, one a figure — the number of
+   rows follows the card's width, never the data, so a value that grows never moves the card. A value too long for its
+   cell is cut there (the cell's hover carries its reason); no dot between cells, the grid separates them. */
+.tier-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: .1rem .6rem;
+  min-width: 0; font-size: var(--small); line-height: 1.4; }
+.tier-row > .stat { display: block; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tier-row > .stat:not(:first-child) { margin-left: 0; }
+.tier-row > .stat:not(:first-child)::before { content: none; }
+.tier-row > .stat:first-child > span { color: var(--ink-dim); font-weight: 600; }
 
 .card-foot { font-size: var(--fs-74); color: var(--ink-dim); border-top: var(--rule); padding-top: .35rem; overflow-wrap: anywhere; }
 .card-foot .job { font-family: var(--mono); color: var(--ink); }
@@ -1106,7 +1118,7 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; b
    options are one radio group of boxes that WRAP (never scroll: a hidden box is a "which one is missing?"). A box is the
    value bold and its qualifiers small under it; the pick is lit in the accent; a MODE (the pool's auto, a node's % of
    card) leads the row, set apart by a gap and a dashed edge; a refused value stays, struck and dim, its reason the hover. */
-.cluster-settings select.seg-held { display: none; }
+:is(.cluster-settings, .kv-scope) select.seg-held { display: none; }
 .seg { display: flex; flex-wrap: wrap; gap: .25rem; min-width: 0; flex: 0 1 auto; }   /* the unit follows the boxes on their line */
 .seg-box {
   position: relative; display: flex; flex-direction: column; justify-content: center; align-items: center;
@@ -1114,7 +1126,7 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; b
   background: var(--panel); cursor: pointer; line-height: 1.2; font-variant-numeric: tabular-nums;
   transition: border-color .12s, background-color .12s;
 }
-.cluster-settings .seg-box input { position: absolute; opacity: 0; width: 1px; height: 1px; min-height: 0; margin: 0; padding: 0; border: 0; pointer-events: none; }
+:is(.cluster-settings, .kv-scope) .seg-box input { position: absolute; opacity: 0; width: 1px; height: 1px; min-height: 0; margin: 0; padding: 0; border: 0; pointer-events: none; }
 .seg-v { font-size: var(--fs-82); font-weight: 600; color: var(--ink); white-space: nowrap; }
 .seg-s { font-size: var(--small); color: var(--ink-faint); white-space: nowrap; }
 .seg-box:hover { border-color: var(--ink-faint); }
@@ -1306,6 +1318,20 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; b
 .cluster-confirm p { margin: 0; }
 .cc-buttons { display: flex; flex-wrap: wrap; gap: .5rem; }
 @container (max-width: 480px) { .cs-actions > button, .cc-buttons > button { flex: 1 1 auto; } }
+/* THE SAVED DEFAULT: its line — what this deployment keeps as the default, who saved it and when — then
+   Save as default and Clear as ghosts (they send no switch), and what the last one did. A refused one is red: named,
+   never replaced. Its confirm is the restart's box in the accent's colour, the cost being nothing but a default. */
+.cs-saved { display: grid; gap: .4rem; min-width: 0; padding-top: .55rem; border-top: var(--rule); }
+.cs-saved-line { margin: 0; font-size: var(--fs-76); color: var(--ink-dim); overflow-wrap: anywhere; min-width: 0; }
+.cs-saved-line b { color: var(--ink); font-weight: 600; }
+.cs-saved-line.bad, .cs-saved-line.bad b, .cs-saved-say.bad { color: var(--bad); }
+.cs-saved-who { color: var(--ink-faint); }
+.cs-saved-buttons { display: flex; flex-wrap: wrap; gap: .5rem .6rem; }
+.cs-saved-say { margin: 0; font-size: var(--fs-74); color: var(--ink-dim); overflow-wrap: anywhere; }
+.cs-saved-tag { color: var(--accent); }
+#cluster-default-confirm { border-left-color: var(--accent); }
+#cluster-default-confirm .cc-go { --tint: var(--accent-rgb); color: var(--accent); }
+@container (max-width: 480px) { .cs-saved-buttons > button { flex: 1 1 auto; } }
 
 /* What the selection needs on each GB10 box, under the choosers: one block per box. */
 .cluster-estimate { display: grid; gap: .35rem; font-size: var(--fs-76); color: var(--ink-dim); min-width: 0; }
@@ -1375,6 +1401,10 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; b
 .hold.swarm.live .hold-track i { transition: transform .4s linear; }
 @media (prefers-reduced-motion: reduce) { .hold.swarm.live .hold-track i { transition: none; } }
 
+.hold.kv-clear { --tint: var(--accent-rgb); --pill: var(--hold-pill-swarm); min-height: 44px; font-size: var(--fs-95); }
+.hold.kv-clear[hidden] { display: none; }
+.kv-scope { margin: .35rem 0 .25rem; }
+.kv-scope[hidden] { display: none; }
 .cp-caption { margin: 0; font-size: var(--fs-76); color: var(--ink-dim); overflow-wrap: anywhere; }
 .cp-caption.bad { color: var(--warn); }
 .cluster-error, .swarm-error {
@@ -1425,6 +1455,23 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; b
    the page never scrolls sideways. Under 1100 px of card the model and the box leave the row, under 860 px the
    messages / tools and the split too — the client's title carries all four. */
 .requests { gap: .35rem; }
+/* Several servers running: a column of stats, requests and saturation each, side by side while each column has room for
+   its tiles (440 px; a request table 520 px), one under the other below that and on a phone. */
+.rq-cols { display: grid; gap: var(--gap); min-width: 0; align-items: start; }
+.rq-more { display: contents; }
+.servers[data-n]:not([data-n="1"]):not([data-n="0"]) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); }
+/* A request table needs ~520 px for its narrowest set of columns: below that the cards stack, one server under the other. */
+.rq-cols[data-n]:not([data-n="1"]) { grid-template-columns: repeat(auto-fit, minmax(min(100%, 520px), 1fr)); }
+.sat[data-n]:not([data-n="0"]):not([data-n="1"]) { display: grid; gap: var(--gap); align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); }
+.sat-col { display: grid; gap: .5rem; min-width: 0; align-content: start; }
+.sat-name { margin: 0; font-size: var(--fs-86); color: var(--muted); }
+.server-states { list-style: none; margin: 0 0 .6rem; padding: 0; display: grid; gap: .3rem; }
+.server-states[hidden] { display: none; }
+.server-states li { display: flex; align-items: center; gap: .5rem; min-width: 0; font-size: var(--fs-84); }
+.server-states progress { flex: 1 1 4rem; min-width: 0; height: .4rem; }
+.server-states .ss-state, .server-states .ss-said { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rq-top { align-items: baseline; flex-wrap: wrap; }
 .rq-title { margin: 0; font-size: var(--small); font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--ink-dim); }
 .rq-counts { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .4rem; font-size: var(--fs-76); color: var(--ink-faint); min-width: 0; }
@@ -1523,6 +1570,12 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; b
   .rq-state:has(> .rq-kill) { gap: .2rem; }
   .rq-st { display: flex; flex-direction: column; align-items: flex-start; gap: 0; line-height: 1.15; }
   .rq-st .badge { letter-spacing: .03em; padding: .08rem .25rem; }
+}
+/* A card beside another (a column per server): the last byte / stop reason goes, the table fits the card. */
+@container (max-width: 620px) {
+  .rq-table { grid-template-columns: repeat(6, auto) minmax(0, 1fr); }
+  .rq-table.rq-finished { grid-template-columns: repeat(5, auto) minmax(0, 1fr); }
+  .rq-last { display: none; }
 }
 
 /* ── the sections below the app's three parts ───────────────────────────── */
@@ -1798,4 +1851,17 @@ html[data-role="member"] .cl-act { display: none !important; }
   .ac-switch { width: 100%; }
   .ac-role { flex: 1 1 0; min-height: 2.2rem; }
   .ac-chip, .ac-save { min-height: 2.2rem; }
+}
+
+/* The header's freshness words never widen the page (a long "gateway unreachable — …"): they shrink and end in an
+   ellipsis. On a phone they step aside as they do beside Access (still read to a screen reader; the dot keeps its colour)
+   and a stale page says why under the header (#lb-stale). */
+.conn { min-width: 0; }
+.conn #status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 480px) {
+  .conn #status-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .lb-stale:not([hidden]) { display: block; }
+  /* the style and layout buttons shrink too ("default · edited" after an arrangement), their words whole in the title */
+  .top-right > * { min-width: 0; }
+  :is(.ly-open, .st-open) { max-width: 36vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }

@@ -598,7 +598,8 @@ def test_the_published_view_carries_the_contract_the_page_reads(world):
     assert v["desired"] == {"mode": "cluster", "generation": 1, "max_num_seqs": 8, "max_model_len": 131072,
                             "model_choice": FLASH, "max_num_batched_tokens": None,
                             "num_speculative_tokens": None, "ple_replicate": None, "kv_cache_memory": None, "kv_offload_gib": None,
-                            "kv_cache_auto": False, "long_prefill_token_threshold": None, "uncensored": True, "kv_cache_dtype": None}
+                            "kv_cache_auto": False, "long_prefill_token_threshold": None, "uncensored": True, "kv_cache_dtype": None,
+                            "estimated": False}
     assert set(v["boxes"]) == {"box-a", "box-b"}
     box_a = v["boxes"]["box-a"]
     job_id = box_a["reservation"]["job_id"]
@@ -636,6 +637,8 @@ def test_the_published_view_carries_the_contract_the_page_reads(world):
         "gpu": None,
         # The TP link's rate: null until two RDMA readings exist — the fake GB10 box reports none.
         "network": None,
+        # The rank's SGLang disk tier: none, for a vLLM rank.
+        "kv_offload": None,
         "error": ""}
     assert v["url"] == TP and v["limits"] == {"max_num_seqs": [1, 48], "max_model_len": [1024, 262144],
                                               "max_num_batched_tokens": [2048, 65536],
@@ -2014,3 +2017,12 @@ def test_the_launch_line_states_the_gates_own_need(world, caplog):
     assert need > v["boxes"]["box-a"]["memory"]["total_gib"], "the headroom is part of the need"
     line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("[cluster] up box-a: ok"))
     assert f"needs {need:.1f}" in line, line
+
+
+def test_a_stored_row_that_pins_no_pool_is_published_with_no_recommendation(world):
+    """TensorFold sizes its own pool: the loop's view says None and keeps publishing."""
+    unpinned = "qwen3.8-flash-next-tensorfold-nvfp4"
+    assert world.tick()["recommended"]["kv_tokens"] == 1_708_150
+    world.store.set(enabled=False, model_choice=unpinned)
+    view = world.tick()
+    assert (view["desired"]["model_choice"], view["recommended"]) == (unpinned, None)

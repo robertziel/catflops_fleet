@@ -234,7 +234,14 @@ def test_a_relay_whose_target_resolves_public_dials_nothing(echo):
     Anthropic's above all — is refused per connection, before a byte is sent."""
     e = Running(allow_to_loopback, relays=[(0, "160.79.104.10", 443)])
     try:
-        answer = talk(e.relay_port(0), b"anything", read_until_close=True)
+        # The relay closes without reading: TCP ends that with a reset when the bytes had already arrived and with a
+        # plain close when they had not. Both are a refusal that sent nothing back.
+        with socket.create_connection(("127.0.0.1", e.relay_port(0)), timeout=5.0) as s:
+            try:
+                s.sendall(b"anything")
+                answer = s.recv(65536)
+            except (ConnectionResetError, BrokenPipeError):
+                answer = b""
         assert answer == b""
         assert any("REFUSE relay" in line and "Anthropic" in line for line in e.lines), e.lines
     finally:

@@ -18,7 +18,7 @@ import sys
 import threading
 
 from vllm_lb import box_health
-from vllm_lb import events, health, topology
+from vllm_lb import events, health, saved_default, topology
 from vllm_lb.alerts import AlertSender
 from vllm_lb.health import HealthEvaluator, HealthMonitor
 from vllm_lb.catalog import ModelCatalog
@@ -129,6 +129,10 @@ def main() -> int:
     hub = Hub(cfg)
     run = ClusterRun(cfg, hub, catalog)
     switches = run.boot_switches()
+    # THE DEPLOYMENT'S SAVED DEFAULT (saved_default.py): stored as each pair's next start at every boot while
+    # that pair is off — never started by it, never applied over a pair meant to run, refused loudly when it no longer
+    # loads. Before the Hub's first view, so the panel's first poll already shows it.
+    saved_default.apply_at_boot(switches)
     switch = switches.get(cfg.cluster_name)
     if switch is not None:
         # The Hub's view of the cluster before the loop's first tick recommends for the model the switch
@@ -170,6 +174,7 @@ def main() -> int:
                      cluster_loop=run.start(leases), recorder=recorder)
 
     stop = threading.Event()
+    proxy.kv_retention.watch(stop)               # no cluster states kv_idle_clear_hours: no clock runs
 
     def on_signal(*_):
         # THE FIRST SIGNAL DRAINS (`docker compose up -d` recreating this container, `docker stop`): the

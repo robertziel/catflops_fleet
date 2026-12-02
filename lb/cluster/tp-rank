@@ -82,6 +82,7 @@ TP_SIZE=$CLUSTER_TP_SIZE
 # itself states; a fresh tune costs 35 s.
 readonly AUTOTUNE_DIR=/flashinfer-autotune
 readonly AUTOTUNE_TMPFS=$AUTOTUNE_DIR:rw,nosuid,nodev,noexec,size=16m
+readonly KV_EMPTY_TIMEOUT_S=60
 readonly HALT_GRACE_S=10               # SIGTERM, then SIGKILL: a rank hung in a collective ignores the first
 # The drafter a model's LaunchProfile brings when it has one — today's: MTP, proposing four tokens a
 # step. `up` adds the view built for it, and passes no flag at all when the setting is empty.
@@ -104,8 +105,8 @@ readonly MTP_DRAFTER='{"method":"mtp","num_speculative_tokens":4}'
 : "${CLUSTER_MASTER_ADDR:=}"
 : "${CLUSTER_MASTER_PORT:=25000}"
 : "${CLUSTER_IFACE:=}"
-: "${CLUSTER_GPU_MEMORY_UTILIZATION:=0.70}"
-: "${CLUSTER_KV_CACHE_MEMORY:=28000000000}"
+: "${CLUSTER_GPU_MEMORY_UTILIZATION:=}"
+: "${CLUSTER_KV_CACHE_MEMORY:=}"
 # A model's own parsers and drafter, out of the LaunchProfile the LB sends (vllm_lb/catalog.py). EMPTY is
 # how a profile says the model has none of it, and then `up` passes no flag at all — so `=`, not `:=`.
 : "${CLUSTER_TOOL_CALL_PARSER=qwen3_xml}"
@@ -129,6 +130,14 @@ readonly MTP_DRAFTER='{"method":"mtp","num_speculative_tokens":4}'
 # has never started with it. Off by default for exactly that reason.
 : "${CLUSTER_KV_OFFLOAD_GIB:=}"
 : "${CLUSTER_KV_OFFLOAD_YAML:=}"
+# WHERE the tier is written on THIS box — the fleet's `ranks[].kv_offload`, never a folder of this script's own: the
+# dir, the filesystem that must be MOUNTED under it, and how many ranks of the cluster write to that disk (each needs
+# CLUSTER_KV_OFFLOAD_GIB of it). Empty: none named, and an `up` with a tier is refused naming it.
+: "${CLUSTER_KV_OFFLOAD_DIR:=}"
+: "${CLUSTER_KV_OFFLOAD_MOUNT:=}"
+: "${CLUSTER_KV_OFFLOAD_DISK_RANKS:=}"
+# SGLang's tier only: the GB of pinned RAM its pages pass through (the fleet's kv_offload.ram_gb; --hicache-size).
+: "${CLUSTER_KV_OFFLOAD_RAM_GB:=}"
 # Prompt tokens the engine may process per iteration (vLLM --max-num-batched-tokens), shared with
 # decode: at 24 seqs x (1 + 4 drafts) = 120 decode tokens per step, the rest goes to one prefill
 # chunk. Every chunk re-reads the MoE weights it touches, so a bigger chunk shares each 2.76 MB expert
@@ -423,7 +432,7 @@ check_launch_settings() {
   if [[ -n $CLUSTER_KV_OFFLOAD_GIB && ! $CLUSTER_KV_OFFLOAD_GIB =~ ^[0-9]+$ ]]; then
     fail 1 "CLUSTER_KV_OFFLOAD_GIB must be a whole number of GB or empty, not '${CLUSTER_KV_OFFLOAD_GIB:0:64}'"
   fi
-  if [[ -n $CLUSTER_KV_OFFLOAD_GIB && $CLUSTER_KV_OFFLOAD_GIB != 0 && -z $CLUSTER_KV_OFFLOAD_YAML ]]; then
+  if [[ -n $CLUSTER_KV_OFFLOAD_GIB && $CLUSTER_KV_OFFLOAD_GIB != 0 && $CLUSTER_ENGINE == vllm && -z $CLUSTER_KV_OFFLOAD_YAML ]]; then
     fail 1 "CLUSTER_KV_OFFLOAD_GIB needs CLUSTER_KV_OFFLOAD_YAML: the config document is the LB's to write"
   fi
   if [[ ! $CLUSTER_PLE_REPLICATE =~ ^[01]$ ]]; then
@@ -650,6 +659,115 @@ observe_memory() {
   MEM_TOTAL_GIB=$(awk '$1 == "MemTotal:" { printf "%.1f", $2 / 1048576; found = 1; exit }
                        END { exit !found }' "$meminfo" 2>/dev/null) \
     || fail 1 "cannot read MemTotal from $meminfo"
+}
+
+# The free bytes where this rank's disk tier would be written, in KV_FREE — or, with KV_FREE empty, why not in KV_WHY
+# (KV_ASKED=0: the disk did not answer in time). `df` on the nearest folder that exists, from the dir up to its mount
+# and no further: the filesystem it names must BE that mount. A dropped NFS mount leaves an empty folder on the root
+# disk, and `df` there answers for the wrong disk. SIGKILL: a hard NFS mount whose server is gone ignores SIGTERM.
+observe_kv_disk() {
+  KV_FREE='' KV_WHY='' KV_ASKED=1
+  local at=$CLUSTER_KV_OFFLOAD_DIR out rc line
+  while :; do
+    rc=0
+    out=$(LC_ALL=C timeout -s KILL "$TP_RANK_PROBE_TIMEOUT_S" df -B1 --output=avail,target -- "$at" 2>&1) || rc=$?
+    (( rc == 0 )) && break
+    if (( rc == 124 || rc == 137 )); then
+      KV_ASKED=0 KV_WHY="$at did not answer within ${TP_RANK_PROBE_TIMEOUT_S}s"
+      return 0
+    fi
+    if [[ $out != *'No such file or directory'* || $at == "$CLUSTER_KV_OFFLOAD_MOUNT" || $at == / ]]; then
+      KV_WHY="cannot read the free space of $at: $out"
+      return 0
+    fi
+    at=${at%/*}
+    at=${at:-/}
+  done
+  line=${out##*$'\n'}
+  if [[ ! $line =~ ^\ *([0-9]+)\ +(/.*)$ ]]; then
+    KV_WHY="df did not say the free space of $at: $line"
+  elif [[ ${BASH_REMATCH[2]} != "$CLUSTER_KV_OFFLOAD_MOUNT" ]]; then
+    KV_WHY="$CLUSTER_KV_OFFLOAD_MOUNT is not mounted: $at is on ${BASH_REMATCH[2]}"
+  else
+    KV_FREE=${BASH_REMATCH[1]}
+  fi
+}
+
+# That, as `status` reports it, in KV_JSON: null when the fleet names no place for this rank's tier.
+observe_kv_offload() {
+  KV_JSON=null
+  [[ -n $CLUSTER_KV_OFFLOAD_DIR ]] || return 0
+  observe_kv_disk
+  KV_JSON="{\"dir\": $(json_str "$CLUSTER_KV_OFFLOAD_DIR"), \"free_bytes\": ${KV_FREE:-null}, \"why\": $(json_str "$KV_WHY")}"
+}
+
+# THE DISK TIER'S GATE: every rank writing to this disk must fit in what is free on it NOW, or the launch is refused
+# (exit 2: the plan's fault, never retried) with both figures — never shrunk to what fits. A disk that did not answer
+# is a failure of the moment (exit 1), asked again.
+check_kv_offload() {
+  [[ -n $CLUSTER_KV_OFFLOAD_GIB && $CLUSTER_KV_OFFLOAD_GIB != 0 ]] || return 0
+  local name need kv_dir=$CLUSTER_KV_OFFLOAD_DIR/rank$1
+  [[ $CLUSTER_ENGINE != tensorfold ]] || fail 2 "TensorFold has no disk tier: CLUSTER_KV_OFFLOAD_GIB must be empty or 0"
+  if [[ $CLUSTER_ENGINE == sglang ]]; then
+    int_in "$CLUSTER_KV_OFFLOAD_RAM_GB" 1 64 \
+      || fail 2 "CLUSTER_KV_OFFLOAD_RAM_GB must be the GB of RAM SGLang's disk tier passes its pages through, 1..64 (the fleet's kv_offload.ram_gb), not '${CLUSTER_KV_OFFLOAD_RAM_GB:0:16}'"
+  fi
+  for name in CLUSTER_KV_OFFLOAD_DIR CLUSTER_KV_OFFLOAD_MOUNT; do
+    [[ ${!name} =~ ^/[A-Za-z0-9._/-]*$ && ! ${!name} =~ //|(^|/)\.\.?(/|$)|./$ ]] \
+      || fail 2 "$name must be a plain absolute path (the fleet's ranks[].kv_offload), not '${!name:0:64}'"
+  done
+  int_in "$CLUSTER_KV_OFFLOAD_DISK_RANKS" 1 64 \
+    || fail 2 "CLUSTER_KV_OFFLOAD_DISK_RANKS must be the ranks writing to the disk, 1..64 (the fleet's ranks[].kv_offload), not '${CLUSTER_KV_OFFLOAD_DISK_RANKS:0:16}'"
+  int_in "$CLUSTER_KV_OFFLOAD_GIB" 0 999999 || fail 2 "CLUSTER_KV_OFFLOAD_GIB must be whole GiB, not '${CLUSTER_KV_OFFLOAD_GIB:0:16}'"
+  observe_kv_disk
+  (( KV_ASKED )) || fail 1 "the KV tier's disk: $KV_WHY"
+  [[ -n $KV_FREE ]] || fail 2 "the KV tier's disk: $KV_WHY"
+  # The rank's own folder as a link would be written through to a disk nobody measured.
+  [[ ! -L $CLUSTER_KV_OFFLOAD_DIR/rank$1 ]] \
+    || fail 2 "the KV tier's folder $CLUSTER_KV_OFFLOAD_DIR/rank$1 is a link: its disk is not the one measured"
+  [[ ! -e $kv_dir ]] || kv_tier_is_ours "$kv_dir" \
+    || fail 2 "the KV tier's folder $kv_dir was not made by this box's rank ($KV_MARK is missing or another box's): it is never emptied or written to"
+  need=$(( CLUSTER_KV_OFFLOAD_GIB * CLUSTER_KV_OFFLOAD_DISK_RANKS ))
+  # What a stopped rank left in its own folder is this launch's to empty (below, once it can happen), and the Start
+  # credited it: it counts as free. Asked only when the disk is short; a running rank's files never count.
+  if (( need * 1073741824 > KV_FREE )) && [[ $RANK_RUNNING != true && -d $kv_dir ]]; then
+    local held
+    held=$(timeout -s KILL "$KV_EMPTY_TIMEOUT_S" du -skx -- "$kv_dir" 2>&1) && held=${held%%[!0-9]*} && [[ -n $held ]] \
+      || fail 1 "what the KV tier's folder $kv_dir holds was not read: $held"
+    KV_FREE=$(( KV_FREE + held * 1024 ))
+  fi
+  (( need * 1073741824 <= KV_FREE )) \
+    || fail 2 "the KV tier needs $need GiB of $CLUSTER_KV_OFFLOAD_MOUNT ($CLUSTER_KV_OFFLOAD_DISK_RANKS x $CLUSTER_KV_OFFLOAD_GIB), $(( KV_FREE / 1073741824 )).$(( KV_FREE % 1073741824 * 10 / 1073741824 )) GiB free"
+}
+
+# A TIER LIVES ONE RUN. SGLang keys its files by the served name, which a model and its uncensored twin share, so files
+# left by one launch would be read as another's KV; and what they hold is what the next launch needs free. The folder
+# is emptied when its rank goes down and again before a launch (a box may have lost power) — and only a folder that
+# carries this script's mark, with THIS box's address in it: two boxes' folders may sit side by side on one disk.
+readonly KV_MARK=.kv-tier
+kv_tier_is_ours() {
+  [[ -d $1 && ! -L $1 && -f $1/$KV_MARK && ! -L $1/$KV_MARK && -n $CLUSTER_HOST_IP && $(<"$1/$KV_MARK") == "$CLUSTER_HOST_IP" ]]
+}
+
+# Everything in it but the mark. find -delete, not a glob: a tier holds more files than an argv may.
+kv_tier_empty() {
+  timeout -s KILL "$KV_EMPTY_TIMEOUT_S" find "$1" -xdev -mindepth 1 ! -path "$1/$KV_MARK" -delete 2>&1
+}
+
+# After `down`: this box's own tier folders. A dropped or silent mount, or a delete that fails, is said on stderr and
+# takes nothing from the `down` — what was left counts as used, and the next launch empties it or refuses.
+empty_kv_tiers() {
+  [[ -n $CLUSTER_KV_OFFLOAD_DIR && -n $CLUSTER_KV_OFFLOAD_MOUNT ]] || return 0
+  observe_kv_disk
+  if [[ -z $KV_FREE ]]; then
+    printf 'the KV tier was not emptied: %s\n' "$KV_WHY" >&2
+    return 0
+  fi
+  local dir out
+  for dir in "$CLUSTER_KV_OFFLOAD_DIR"/rank[0-9] "$CLUSTER_KV_OFFLOAD_DIR"/rank[0-9][0-9]; do
+    kv_tier_is_ours "$dir" || continue
+    out=$(kv_tier_empty "$dir") || printf 'the KV tier %s was not emptied: %s\n' "$dir" "$out" >&2
+  done
 }
 
 # What the GPU is ACTUALLY doing, in GPU_JSON — or `null` when this box has no nvidia-smi, the driver
@@ -1064,6 +1182,14 @@ engine_arg() {
   printf '%s' "${value:-$default}"
 }
 
+# One value the profile MUST state: `engine_req <key>`, printed, or a refusal naming it (exit 2). Nothing a launch
+# depends on is filled in here: what the row leaves out is not known.
+engine_req() {
+  local value; value=$(engine_arg "$1" '')
+  [[ -n $value ]] || fail 2 "engine_args states no $1: the profile's row must"
+  printf '%s' "$value"
+}
+
 # SGLang's `launch_server`, as the measured pair runs it (deploy/sglang-27b-tp2/sglang-rank, and
 # worklog/sglang-27b-tp2-c16.md for why each value is what it is). The head serves CLUSTER_PORT, exactly
 # as vLLM's does, so nothing downstream of the engine changes: :8010 is still the one client address.
@@ -1103,20 +1229,24 @@ sglang_cmd() {
     || fail 1 "sglang_cmd: SGLANG_MODEL_NAME is unset — quant_view did not run before the launch"
   local slots mem_fraction chunked draft_tokens gdn_prefill max_total_tokens
   local spec_algo spec_steps spec_topk ple_offload fp4_gemm page_size graph_max_bs moe_runner kv_dtype pf_attn dc_attn
-  slots=$(engine_arg mamba_slots_per_req 5)
+  slots=$(engine_req mamba_slots_per_req) || exit 2
   gdn_prefill=$(engine_arg linear_attn_prefill_backend '')
-  mem_fraction=$(engine_arg mem_fraction_static 0.80)
+  mem_fraction=$(engine_req mem_fraction_static) || exit 2
   chunked=$(engine_arg chunked_prefill_size "$CLUSTER_MAX_NUM_BATCHED_TOKENS")
-  draft_tokens=$(engine_arg draft_tokens 4)
-  spec_algo=$(engine_arg speculative_algorithm DFLASH)
-  spec_steps=$(engine_arg speculative_num_steps 3)
-  spec_topk=$(engine_arg speculative_eagle_topk 1)
+  draft_tokens=$(engine_req draft_tokens) || exit 2
+  spec_algo=$(engine_req speculative_algorithm) || exit 2
+  # NEXTN's two knobs: DFLASH takes neither.
+  spec_steps=1 spec_topk=1
+  if [[ $spec_algo == NEXTN ]]; then
+    spec_steps=$(engine_req speculative_num_steps) || exit 2
+    spec_topk=$(engine_req speculative_eagle_topk) || exit 2
+  fi
   ple_offload=$(engine_arg ple_offload_embedding 0)
   fp4_gemm=$(engine_arg fp4_gemm_backend '')
   moe_runner=$(engine_arg moe_runner_backend '')
   # The RUN's KV dtype (CLUSTER_KV_CACHE_DTYPE, the LB's `kv_cache_dtype` knob) over the profile's engine_args; neither
   # = fp8_e4m3, as every launch before the knob.
-  kv_dtype=${CLUSTER_KV_CACHE_DTYPE:-$(engine_arg kv_cache_dtype fp8_e4m3)}
+  kv_dtype=${CLUSTER_KV_CACHE_DTYPE:-$(engine_req kv_cache_dtype)} || exit 2
   # The prefill and decode attention backends, apart from --attention-backend flashinfer only where the LB sends
   # them WITH the KV dtype whose pool needs them (lb/vllm_lb/kv_cache_dtypes.json): an NVFP4 pool is read by
   # flashinfer prefill + trtllm_mha decode, an fp4_mx_block16 one by triton. Empty = the one backend, as before.
@@ -1465,11 +1595,12 @@ cmd_status() {
   observe_ollama
   observe_gpu
   observe_net
+  observe_kv_offload
   observe_exit_reason
   printf '{"rank": {"present": %s, "running": %s, "gen": %s, "exit_code": %s, "started_at": %s, "model_choice": %s, "exit_reason": %s}, ' \
     "$RANK_PRESENT" "$RANK_RUNNING" "$RANK_GEN" "$RANK_EXIT" "$RANK_STARTED" "$RANK_CHOICE" "$RANK_REASON"
-  printf '"broker_vllm_running": %s, "mem_available_gib": %s, "mem_total_gib": %s, "port": %s, "ollama": %s, "gpu": %s, "net": %s, "boot_at": %s}\n' \
-    "$BROKER_RUNNING" "$MEM_GIB" "$MEM_TOTAL_GIB" "$CLUSTER_PORT" "$OLLAMA_JSON" "$GPU_JSON" "$NET_JSON" "$BOOT_AT"
+  printf '"broker_vllm_running": %s, "mem_available_gib": %s, "mem_total_gib": %s, "port": %s, "ollama": %s, "gpu": %s, "net": %s, "boot_at": %s, "kv_offload": %s}\n' \
+    "$BROKER_RUNNING" "$MEM_GIB" "$MEM_TOTAL_GIB" "$CLUSTER_PORT" "$OLLAMA_JSON" "$GPU_JSON" "$NET_JSON" "$BOOT_AT" "$KV_JSON"
 }
 
 # When THIS boot of the box began, in BOOT_AT: /proc/stat's `btime` (UTC epoch seconds, the box's own clock —
@@ -1943,6 +2074,7 @@ cmd_up() {
     return 0
   fi
 
+  check_kv_offload "$rank"
   # The checkpoint is found, and the drafter view and the cache dir made ready, before anything is
   # removed: a launch that cannot happen changes nothing.
   check_kv_cache_dtype
@@ -2035,13 +2167,27 @@ PATCH
     [[ -f $patch_dir/sitecustomize.py ]] && \
       mfu_patch=(-v "$patch_dir:/mfu-patch:ro" -e PYTHONPATH=/mfu-patch)
   fi
-  # The disk tier: a directory on THIS box's own NVMe, the LB's config document in it, and vLLM pointed at
-  # LMCache's in-process connector. Empty/0 leaves all three unset, so `run` is assembled as it always was.
+  # The disk tier: this rank's own folder of the dir the fleet names (two ranks may share it), the LB's config
+  # document in it and vLLM pointed at LMCache's in-process connector — or SGLang's HiCache. Empty/0 leaves all
+  # three unset, so `run` is assembled as it always was.
   local offload=()
   local offload_flags=()
   if [[ -n $CLUSTER_KV_OFFLOAD_GIB && $CLUSTER_KV_OFFLOAD_GIB != 0 ]]; then
-    local kv_dir=${CLUSTER_KV_OFFLOAD_DIR:-$HOME/.cache/vllm-cluster-kv}
-    if mkdir -p "$kv_dir" && printf '%s' "$CLUSTER_KV_OFFLOAD_YAML" > "$kv_dir/lmcache.yaml"; then
+    local kv_dir=$CLUSTER_KV_OFFLOAD_DIR/rank$rank
+    out=$(mkdir -p "$kv_dir" 2>&1 && printf '%s\n' "$CLUSTER_HOST_IP" 2>&1 > "$kv_dir/$KV_MARK" && kv_tier_empty "$kv_dir") \
+      || fail 1 "could not make the KV tier's folder $kv_dir empty: $out"
+    if [[ $CLUSTER_ENGINE == sglang ]]; then
+      # HiCache, file backend, in `cache` mode: `buffer_only` raises on the FULL + MAMBA tree this engine's models
+      # have (unified_radix_cache.py init_hicache, 708f51e). The RAM buffer is sized by hand: unset it is 2x the
+      # device pool. MAX_SIZE is per rank and evicts; the metadata cache spares a folder scan per lookup (NFS).
+      # Its own subfolder: the engine's clear deletes every file of its folder, and this box's mark stands beside it.
+      out=$(mkdir "$kv_dir/pages" 2>&1) || fail 1 "could not make the KV tier's folder $kv_dir/pages: $out"
+      offload=(-v "$kv_dir/pages:/kvcache" -e SGLANG_HICACHE_FILE_BACKEND_STORAGE_DIR=/kvcache
+        -e "SGLANG_HICACHE_FILE_BACKEND_MAX_SIZE=$(( CLUSTER_KV_OFFLOAD_GIB * 1073741824 ))"
+        -e SGLANG_HICACHE_FILE_BACKEND_ENABLE_METADATA_CACHE=1)
+      offload_flags=(--enable-hierarchical-cache --hicache-size "$CLUSTER_KV_OFFLOAD_RAM_GB"
+        --hicache-storage-backend file)
+    elif printf '%s' "$CLUSTER_KV_OFFLOAD_YAML" > "$kv_dir/lmcache.yaml"; then
       offload=(-v "$kv_dir:/kvcache" -e LMCACHE_CONFIG_FILE=/kvcache/lmcache.yaml)
       # NOT --kv-offloading-backend lmcache: that wires LMCacheMPConnector to a standalone server whose
       # storage backend accepts only "cpu" (LMCache 0.5.4), which on a GB10 takes from the pool it caches.
@@ -2067,7 +2213,7 @@ PATCH
     engine_env=("${TF_ENV[@]}")
   elif [[ $CLUSTER_ENGINE == sglang ]]; then
     sglang_cmd "$rank" "$seqs" "$len"
-    engine_cmd=("${SGLANG_CMD[@]}")
+    engine_cmd=("${SGLANG_CMD[@]}" ${offload_flags[@]+"${offload_flags[@]}"})
     # NCCL_CUMEM and NVLS off: measured necessary for this pair (deploy/sglang-27b-tp2/sglang-rank).
     # HF_HOME and the Triton cache point inside the same per-profile dir vLLM's caches use, so a profile
     # switch cannot leave one engine reading the other's compiled artefacts.
@@ -2075,6 +2221,8 @@ PATCH
     [[ -n $CLUSTER_CACHE_DIR ]] \
       && engine_env+=(-e HF_HOME=/cache/huggingface -e TRITON_CACHE_DIR=/cache/triton)
   else
+    [[ -n $CLUSTER_GPU_MEMORY_UTILIZATION ]] || fail 2 "CLUSTER_GPU_MEMORY_UTILIZATION is not set: the profile's gpu_memory_utilization, sent with every vLLM launch"
+    [[ -n $CLUSTER_KV_CACHE_MEMORY ]] || fail 2 "CLUSTER_KV_CACHE_MEMORY is not set: the pin of the KV pool in bytes, sent with every vLLM launch"
     engine_env=(-e "VLLM_HOST_IP=$CLUSTER_HOST_IP")
     engine_cmd=(--model "/models/$CLUSTER_MODEL_NAME" --host 0.0.0.0 --port "$CLUSTER_PORT"
       --nnodes "$CLUSTER_NNODES" --node-rank "$rank"
@@ -2250,7 +2398,10 @@ end_rank() {
 # exit code and its log — the only record of why it died — until `down` removes it.
 cmd_halt() { end_rank RANK_RUNNING halted stop -t "$HALT_GRACE_S"; }
 
-cmd_down() { end_rank RANK_PRESENT removed rm -f; }
+cmd_down() {
+  end_rank RANK_PRESENT removed rm -f
+  empty_kv_tiers
+}
 
 cmd_logs() {
   local n=${1:-160}

@@ -84,7 +84,7 @@ def test_a_header_the_engine_would_ignore_is_answered_400_and_never_sent(stack):
 # priority; one already streaming, or on a path whose engine drops the field, is locked, and the row says why.
 
 from tests.test_request_kill import (OPENAI_DELTA, OPENAI_HEAD, Engine, anthropic_body, ask,  # noqa: E402
-                                     lb, live_row, openai_body, wait)  # noqa: F401 — the stack fixture
+                                     lb, live_row, openai_body, sent_row, wait)  # noqa: F401 — the stack fixture
 from vllm_lb.router import PRIORITY_GUI  # noqa: E402
 
 
@@ -110,7 +110,7 @@ def test_a_queued_turn_toggled_on_is_resent_at_its_new_priority_the_client_seein
     proxy, hub = lb(engine)
     out: dict = {}
     ask(proxy.port, CHAT, openai_body(), out)
-    r = live_row(proxy)
+    r = sent_row(proxy, engine)
     assert r["priority"] is None and r["priority_locked"] is None, r
     status, got = toggle(proxy.port, r["id"])
     assert status == 200 and got["priority"] == {"id": r["id"], "active": True, "value": PRIORITY_GUI,
@@ -144,7 +144,7 @@ def test_a_queued_messages_turn_is_resent_with_its_priority_in_the_anthropic_bod
     engine = Engine("hold")
     proxy, _ = lb(engine)
     ask(proxy.port, "/v1/messages", anthropic_body(), {})
-    r = live_row(proxy)
+    r = sent_row(proxy, engine)
     assert r["priority_locked"] is None, r["priority_locked"]
     assert toggle(proxy.port, r["id"])[0] == 200
     posts = wait(lambda: [p for p in engine.posts() if p["path"] == "/v1/messages"][1:])
@@ -167,6 +167,8 @@ def test_a_toggle_that_is_not_a_json_active_flag_is_refused(lb, body, ctype, wan
     proxy, _ = lb(engine)
     ask(proxy.port, CHAT, openai_body(), {})
     r = live_row(proxy)
+    # the row is live as soon as the LB holds the turn; under load the engine has not recorded its POST yet
+    wait(lambda: len(chats(engine)) == 1)
     assert toggle(proxy.port, r["id"], body, ctype or "application/json")[0] == want
     assert len(chats(engine)) == 1
 

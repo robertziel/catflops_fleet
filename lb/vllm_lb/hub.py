@@ -7,6 +7,7 @@ on them), the ones inside a snapshot are copies.
 """
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections import deque
@@ -45,6 +46,9 @@ def _desired_mode(view: dict) -> str | None:
     return (view.get("desired") or {}).get("mode")
 
 
+log = logging.getLogger(__name__)
+
+
 class Hub:
     def __init__(self, cfg: Config, *, clock: Callable[[], float] = time.time, cluster_spec=None) -> None:
         #: `cluster_spec`: the ModelSpec the cluster switch holds when this process starts — whose pool and
@@ -52,6 +56,8 @@ class Hub:
         self.cfg = cfg
         self.clock = clock
         self._lock = threading.RLock()
+        #: turn → the backend it was routed to (`route`).
+        self._routed: dict = {}
         #: WHAT A HELD TURN WAITS ON (proxy `_hold_for_cluster`): bumped and broadcast by every write that can
         #: make a backend routable — a probe result, the cluster loop's view, the leases. A turn holding for
         #: a cluster that is starting sleeps here until the pair is published as held, instead of polling a
@@ -141,7 +147,8 @@ class Hub:
                 # (the catalog did not load): no seats, so the router admits nothing there.
                 "max_depth": (cluster_spec.profile(CLUSTER_MODE).tuned.max_num_seqs
                               if cluster_spec is not None and cluster_spec.profile(CLUSTER_MODE) is not None else None),
-                "recommended": recommended_for(cfg, cluster_spec).view() if cluster_spec is not None else None,
+                "recommended": (rec.view() if cluster_spec is not None and (rec := recommended_for(cluster_spec)) is not None
+                                else None),
                 "clamp": "",
                 "declared": None, "applier": None}
 
@@ -288,10 +295,41 @@ class Hub:
             self.last_request_at = self.clock()
             self.requests_total += 1
 
-    def note_request_start(self, url: str) -> None:
-        """Also stamps `last_used_at`: idleness is judged per BOX, not per fleet."""
+    def route(self, turn, pick):
+        """`(snapshot, pick(snapshot))`, the choice COUNTED against its backend in the same step (`Backend.routed`)
+        until the request starts there (`note_request_start`), is routed again, or ends (`unroute`). Apart from the
+        choice, a burst saw one server empty until its engine's first headers, and all of it went there."""
         with self._lock:
-            b = self._by_url[url]
+            self.unroute(turn)
+            snap = self.snapshot()
+            backend = pick(snap)
+            if backend is not None:
+                # The BACKEND, not its URL: a cluster that leaves the run takes its URL with it (`remove_cluster`).
+                self._routed[turn] = counted = self._by_url[backend.url]
+                counted.routed += 1
+            return snap, backend
+
+    def _still_here(self, url: str) -> Backend | None:
+        """`url`'s backend — or None, SAID: a request may outlive its cluster's place in the run (`remove_cluster`), and
+        what it would have recorded has nowhere to go."""
+        b = self._by_url.get(url)
+        if b is None:
+            log.warning("[hub] %s left the run with a request in flight: its accounting is not kept", url)
+        return b
+
+    def unroute(self, turn) -> None:
+        with self._lock:
+            counted = self._routed.pop(turn, None)
+            if counted is not None:
+                counted.routed -= 1
+
+    def note_request_start(self, url: str, turn=None) -> None:
+        """Also stamps `last_used_at`: idleness is judged per BOX, not per fleet. `turn`: no longer only `routed`."""
+        with self._lock:
+            self.unroute(turn)
+            b = self._still_here(url)
+            if b is None:
+                return
             if b.waiting + max(b.running, b.inflight) == 0:
                 b.progress_at = self.clock()        # the stall clock starts when work arrives
             b.inflight += 1
@@ -299,7 +337,9 @@ class Hub:
 
     def note_request_end(self, url: str) -> None:
         with self._lock:
-            b = self._by_url[url]
+            b = self._still_here(url)
+            if b is None:
+                return
             b.inflight = max(0, b.inflight - 1)
             self._throughput[b.url].request_ended(self.clock())
 
@@ -309,7 +349,9 @@ class Hub:
 
         A server's history stays its own counters' — every client's tokens, never ours laid over them."""
         with self._lock:
-            b = self._by_url[url.rstrip("/")]
+            b = self._still_here(url.rstrip("/"))
+            if b is None:
+                return
             now = self.clock()
             throughput = self._throughput[b.url]
             throughput.note_usage(verdict, now)
@@ -322,13 +364,17 @@ class Hub:
         consistently — not one having a bad minute.
         """
         with self._lock:
-            b = self._by_url[url]
+            b = self._still_here(url)
+            if b is None:
+                return 0
             b.failure_streak = b.failure_streak + 1 if status >= 500 else 0
             return b.failure_streak
 
     def penalise(self, url: str, seconds: float, error: str) -> None:
         with self._lock:
-            b = self._by_url[url]
+            b = self._still_here(url)
+            if b is None:
+                return
             b.penalty_until = self.clock() + seconds
             b.last_error = error[:200]
 

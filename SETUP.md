@@ -219,6 +219,6 @@ yes.**
 - **Cross-answer rules the renderer leaves to the loaders**: whether a box's roles match the ranks, a model
   fits its card, a parser suits its model, a staged model's folder exists. The gateway's loader refuses these,
   naming the value, when it reads the rendered fleet (or, for a folder, at Start).
-- **A tree that also ships the signed-in edge** asks for the edge's lines below `deploy/standalone/.env`'s
-  `GATE-BELOW` marker on a full `up.sh`. This wizard does not cover them: put your own authenticating proxy
+- **A tree that also ships the signed-in edge** asks for the edge's lines (a second example next to
+  `deploy/standalone/.env.example`, which `up.sh` names) on a full `up.sh`. This wizard does not cover them: put your own authenticating proxy
   in front (`exposure`).

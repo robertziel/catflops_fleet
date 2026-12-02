@@ -220,7 +220,7 @@ def test_the_file_setting():
     assert os.path.basename(Config.from_env({**env, "LB_HW_TIERS_FILE": "/x/y.json"}).hw_tiers_file) == "y.json"
 
 
-# ── pruning (review round 1): a silent box and a box the fleet no longer names leave the file ────
+# ── pruning: a silent box and a box the fleet no longer names leave the file ────
 
 def test_a_box_silent_longer_than_the_longest_tier_is_dropped_on_save(tmp_path):
     path = str(tmp_path / "t.json")

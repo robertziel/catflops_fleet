@@ -57,7 +57,7 @@ TASKS = (CHAT, TRANSCRIPTION)
 #: checkpoint is vLLM's, a CTranslate2 one faster-whisper's, a .nemo one nemo's; a row whose launch is SGLang's runs on
 #: SGLang). Each is one class in fleet.py (`ENGINES`): its image, its fit and its node-env. Required on a row a fleet's
 #: one-host node launches (fleet.py `_engine`).
-NODE_ENGINES = (VLLM, "faster-whisper", "nemo", SGLANG)
+NODE_ENGINES = (VLLM, "faster-whisper", "nemo", SGLANG, TENSORFOLD)
 #: THE OPERATOR'S KNOBS AN ENGINE DOES NOT TAKE, and why. Each is refused by the switch where it is given and at a
 #: Start that would launch a stored one (`DesiredStore.set`), locked on the page (`refuses` in the profile's view),
 #: and resolved to what the engine really runs (`cluster_exec.resolved_launch`, `memory_estimate.estimate_memory`) —
@@ -68,7 +68,6 @@ NODE_ENGINES = (VLLM, "faster-whisper", "nemo", SGLANG)
 ENGINE_REFUSES: dict[str, dict[str, str]] = {
     VLLM: {},
     SGLANG: {
-        "kv_offload_gib": "the disk tier is vLLM's LMCache connector, which SGLang is launched without",
         "long_prefill_token_threshold": "SGLang has no per-request prefill cap: its prefill budget bounds every chunk",
         "ple_replicate": "the PLE placement is a patch in the vLLM image, which SGLang does not read",
     },
@@ -141,9 +140,10 @@ VLLM_FLAGS: dict[str, tuple[type, str]] = {
     "reasoning_config": (object, "the reasoning parser's start/end markers, one flat JSON object"),
     "default_chat_template_kwargs": (object, "what the chat template gets when a request names nothing"),
 }
-#: THE KV DTYPE AN SGLANG PROFILE RUNS when its engine_args name none: tp-rank `sglang_cmd`'s own default
-#: (`engine_arg kv_cache_dtype fp8_e4m3`, pinned against the script by tests/test_kv_cache_dtype.py).
-SGLANG_KV_CACHE_DTYPE = "fp8_e4m3"
+#: WHAT AN SGLANG PROFILE'S engine_args MUST STATE (tp-rank `engine_req`): nothing a launch depends on is filled in by the
+#: script. `draft_tokens` is the run's own (`cluster_exec`), so it is not the row's.
+SGLANG_NEXTN_ARGS = ("speculative_num_steps", "speculative_eagle_topk")
+SGLANG_REQUIRED_ARGS = ("mamba_slots_per_req", "mem_fraction_static", "speculative_algorithm", "kv_cache_dtype")
 #: The pair's two ranks: rank 0 serves the API on the head; rank 1 runs headless on the worker.
 RANK_ROLES = ("head", "worker")
 #: The pair's tensor-parallel size: one rank per role. Every PER-RANK figure in this catalog is at this TP —
@@ -190,6 +190,7 @@ RETIRED_ROW_KEYS = {
     "engine_memory": "library/measurements.json, keyed by engine × accelerator × TP",
     "launch": "library/recipes.json",
     "node_engine": "library/recipes.json",
+    "node_draft": "the fleet file's checkpoints.<id>.draft",
 }
 RETIRED_PROFILE_KEYS = {
     "image": "the image matrix (library/images/<engine>.yml): a recipe names its `build`",
@@ -325,7 +326,7 @@ def document(dep: Deployment | None = None) -> dict:
             continue
         recipe = recipes.get(mid) or {"model": mid, "launch": {}}
         _keys(recipe, f"library/recipes.json: {mid}", required={"model", "launch"},
-              optional={"node_engine", "overrides"})
+              optional={"node_engine", "node_draft_checkpoint", "overrides"})
         row = {k: v for k, v in m.items()}
         row["path"] = ck.path
         if "uncensored" in row:
@@ -338,6 +339,13 @@ def document(dep: Deployment | None = None) -> dict:
                              f"none for {mid}")
         if "node_engine" in recipe:
             row["node_engine"] = recipe["node_engine"]
+        # A NODE whose server drafts with a checkpoint of its own (TensorFold's 27B): the recipe says so, the fleet
+        # where.
+        if recipe.get("node_draft_checkpoint"):
+            if ck.draft is None:
+                raise ValueError(f"{dep.source}: {mid}'s node drafts with a separate checkpoint: name its folder at "
+                                 f"checkpoints.{mid}.draft")
+            row["node_draft"] = ck.draft
         entry = measured.get(mid)
         measured_launch = {}
         if entry is not None:
@@ -369,8 +377,9 @@ def document(dep: Deployment | None = None) -> dict:
             if ck.draft is not None and mode == CLUSTER_MODE:
                 profile["draft_path"] = ck.draft
             launch[mode] = profile
-        if ck.draft is not None and CLUSTER_MODE not in launch:
-            raise ValueError(f"{dep.source}: checkpoints.{mid}.draft names a drafter, but {mid} has no cluster recipe")
+        if ck.draft is not None and CLUSTER_MODE not in launch and "node_draft" not in row:
+            raise ValueError(f"{dep.source}: checkpoints.{mid}.draft names a drafter, but {mid} has no cluster "
+                             f"recipe and no node_draft_checkpoint")
         row["launch"] = launch
         rows.append(row)
     return {"models": rows, "absent": absent}
@@ -837,9 +846,9 @@ class LaunchProfile:
     @property
     def kv_cache_dtype(self) -> str | None:
         """The KV dtype this profile launches when the run names none: a vLLM profile's own flag (None = no flag,
-        vLLM's `auto`), an SGLang profile's engine_args, else tp-rank's SGLang default."""
+        vLLM's `auto`), an SGLang profile's engine_args."""
         if self.engine == SGLANG:
-            return str(self.engine_args.get("kv_cache_dtype", SGLANG_KV_CACHE_DTYPE))
+            return str(self.engine_args["kv_cache_dtype"])     # required (`_profile`): tp-rank has no default
         if self.engine == TENSORFOLD:
             return str(self.engine_args["kv_cache_dtype"])     # required (`_profile`): tp-rank has no default
         return self.vllm_flags.get("kv_cache_dtype")
@@ -1076,6 +1085,8 @@ class ModelSpec:
     task: str = CHAT
     #: The server a fleet node runs it on (`NODE_ENGINES`); None = no fleet node launches it.
     node_engine: str | None = None
+    #: The folder of the drafter its NODE loads beside it, under the models directory ("" = none).
+    node_draft: str = ""
     #: THE MODEL AXIS (docs/design/engines.md): what the checkpoint IS, read from its config.json — the format of its
     #: folder (`hf`, `ctranslate2`, `nemo`), its `architectures` (None = never read: every launch of it is refused,
     #: naming vllm_lb.model_facts), and its quant FORMAT (`quant_method`, `mlx` for MLX's own, `none` unquantised).
@@ -1421,7 +1432,7 @@ class ModelCatalog:
 _SPEC_REQUIRED = {"id", "label", "path", "served_name", "limits", "launch", "quant_method", "chat", "task",
                   "format", "architectures", "quant_format"}
 _SPEC_OPTIONAL = {"memory", "size_gib", "unsupported", "traffic", "uncensored", "efforts", "vision", "node_engine",
-                  "engine_memory", "measured_on", "shape"}
+                  "engine_memory", "measured_on", "shape", "node_draft"}
 _PROFILE_OPTIONAL = {"default", "tool_call_parser", "reasoning_parser", "speculative_config",
                      "gpu_memory_utilization", "kv_cache_memory", "ple_replicate", "mtp_prefix", "overhead_gib",
                      "draft_path", "engine", "engine_args", "tuned", "kv_cache_dtype_refuses",
@@ -1662,6 +1673,8 @@ def _spec(raw, roots, targets) -> ModelSpec:
                      vision=_fact_of(raw.get("vision"), f"{where}: vision", bool),
                      chat=_fact_of(raw["chat"], f"{where}: chat", bool, required=True), task=task,
                      node_engine=engine,
+                     node_draft=(_checkpoint_path(raw["node_draft"], f"{where}: node_draft")
+                                 if "node_draft" in raw else ""),
                      engine_memory=_engine_memory(raw["engine_memory"], where) if "engine_memory" in raw else None)
 
 
@@ -1848,6 +1861,15 @@ def _profile(raw, where: str, *, cluster: bool) -> LaunchProfile:
     engine_args = raw.get("engine_args", {})
     if not isinstance(engine_args, dict) or not all(isinstance(k, str) for k in engine_args):
         raise ValueError(f"{where}: engine_args must be an object keyed by setting name")
+    if engine == SGLANG:
+        required = SGLANG_REQUIRED_ARGS + (SGLANG_NEXTN_ARGS if engine_args.get("speculative_algorithm") == "NEXTN"
+                                           else ())
+        missing = [k for k in required if k not in engine_args]
+        if missing:
+            raise ValueError(f"{where}: an sglang profile's engine_args must state {', '.join(missing)}")
+        if "draft_tokens" in engine_args:
+            raise ValueError(f"{where}: engine_args must not state draft_tokens: the depth is speculative_config's "
+                             f"num_speculative_tokens, and the launch sends that one")
     if engine_args and engine == VLLM:
         raise ValueError(f"{where}: engine_args is for a non-vLLM engine; vLLM's settings are the "
                          f"profile's own fields")

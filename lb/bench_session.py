@@ -325,6 +325,19 @@ def _argv_of(pid: int, proc_root: str) -> list[str]:
     return [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
 
 
+#: How long an EMPTY command line is read again before it is the answer: a process mid-execve has none for a moment.
+EXEC_SETTLE_S = 2.0
+
+
+def _settled_argv(pid: int, proc_root: str) -> list[str]:
+    """The process's command line once it has one. Empty is a process between two execs (or a zombie, which stays
+    empty): read again up to EXEC_SETTLE_S, then returned as it is for the guard to refuse."""
+    deadline = time.monotonic() + EXEC_SETTLE_S
+    while not any(argv := _argv_of(pid, proc_root)) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return argv
+
+
 def _ppid_of(pid: int, proc_root: str) -> int | None:
     try:
         with open(os.path.join(proc_root, str(pid), "status"), "r", errors="replace") as fh:
@@ -380,12 +393,23 @@ def environ_of(pid: int, proc_root: str = "/proc") -> dict[str, str]:
     return out
 
 
+def _settled_environ(pid: int, proc_root: str) -> dict[str, str]:
+    """The process's environment once it has one. MID-EXEC the kernel shows the new image's environment before it is
+    filled (empty) while the command line may still be the old one — `timeout … claude` names claude — so an empty
+    environment is no verdict: read again up to EXEC_SETTLE_S, then returned as it is for the guard to judge. A
+    launched `claude` always has one (`env -i` hands it the assignments); one that stays empty is refused as before."""
+    deadline = time.monotonic() + EXEC_SETTLE_S
+    while not (env := environ_of(pid, proc_root)) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return env
+
+
 def guard_environ(pid: int, lb_url: str, proc_root: str = "/proc") -> tuple[bool, str]:
     """GUARD A. What the KERNEL says the process was given — the one check that does not take this
     script's word for it. No value is ever echoed: whatever the wrong key was, it stays unprinted."""
     try:
-        argv = _argv_of(pid, proc_root)
-        env = environ_of(pid, proc_root)
+        argv = _settled_argv(pid, proc_root)
+        env = _settled_environ(pid, proc_root)
     except OSError as exc:
         return False, f"pid {pid}'s own environment could not be read: {type(exc).__name__}: {exc}"
     if not is_claude(argv):

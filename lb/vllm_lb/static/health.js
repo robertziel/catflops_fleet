@@ -48,6 +48,7 @@ const FLASH_MS = 1600;
 const EVENT_GROUPS = [
   ['cluster', ['cluster.state']],
   ['kill', ['request.killed']],
+  ['kv', ['kv.cleared']],
   ['finding', ['finding.firing', 'finding.cleared']],
   ['alert', ['alert.sent', 'alert.failed']],
   ['power', ['power.action']],

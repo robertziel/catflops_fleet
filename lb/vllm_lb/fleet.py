@@ -16,7 +16,8 @@ auto-detection: a value the file does not state is never filled in.
              (`_ram_tier`) — a SHARED box's bound, stated; absent = no tier there, never a size assumed.
   clusters:  name → control (`CONTROLS`: `ssh` — the tp-rank pair the LB drives; `local` — a one-host node the LB
              requests and its own host applies; `none` — a node it only observes), url (the head rank's API), ranks
-             HEAD FIRST (box, and for ssh its interconnect address), run_at_boot (true/false; required when several
+             HEAD FIRST (box, and for ssh its interconnect address and, optionally, `kv_offload`: where its disk
+             tier is written — `_kv_offload`), run_at_boot (true/false; required when several
              are declared). The clusters are a CATALOG of what the fleet can run: two may share a box — as
              alternatives, or at once where their memory needs fit its pool (`share_problem`) — and the run
              (cluster_run.py) is which of them this LB runs now.
@@ -31,7 +32,8 @@ A one-host node (control local or none) is started by its own host's deployment,
 read its launch off a launch record of its own — the fleet names it, once:
   model:     `<catalog id>[@<variant>]`, validated against the model catalog (vllm_lb/library, assembled by catalog.document). Required for
              control local and none; refused for control ssh, whose model is the operator's Start on the panel.
-  launch:    image (pinned by digest), served_name, max_model_len, max_num_seqs, gpu_memory_utilization,
+  launch:    image (pinned by digest: one; one per engine its choices run; or, an engine with a build per model, one
+             per catalog row on it — `_images`), served_name, max_model_len, max_num_seqs, gpu_memory_utilization,
              reasoning_parser, tool_call_parser — every key when the block is present, no other but the OPTIONAL
              ones, each absent = vLLM's own, never a number of ours: max_num_batched_tokens (vLLM's prefill chunk,
              `_chunk`), kv_cache_memory (the KV pool pinned in bytes, `_pin`) and kv_offload_ram_gib (a KV tier in the
@@ -49,6 +51,7 @@ Every PEAK, CORE COUNT and MEMORY MODEL the gateway shows comes from the cards t
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -58,6 +61,9 @@ from typing import Any, Mapping
 import sys
 
 from vllm_lb import kv_dtype, panel_styles, yamlfile
+from vllm_lb.cluster import KvOffload
+from vllm_lb.kv_engines import kv_cache
+from vllm_lb.kv_scope import IDLE_MIN_MAX
 from vllm_lb.hardware import PLATFORMS, HardwareProfile, compatibility, profile, types
 from vllm_lb.health import HealthPolicy, parse_policy
 
@@ -103,6 +109,8 @@ rank box's MemTotal a start may take (tp-rank's start gate and memory guard) —
     #: knob nor the model's own says (vLLM --max-num-batched-tokens; tp-rank's CLUSTER_MAX_NUM_BATCHED_TOKENS):
     #: "required" or "forbidden". A node's chunk is its launch block's own (`CHUNK`, optional there).
     prefill_budget: str = "forbidden"
+    #: A rank may name `kv_offload`, where its disk tier is written (`kv_offload_gib`): "optional" or "forbidden".
+    kv_offload: str = "forbidden"
 
     def runs(self, card_type) -> bool:
         return not self.drives or self.name in card_type.controls
@@ -120,7 +128,7 @@ CONTROLS: Mapping[str, Control] = MappingProxyType({
     "ssh": Control("ssh", ranks=2, cards_per_rank=1, executor="lb/cluster/tp-rank, over SSH", ssh="required",
                    interconnect=True, model="forbidden", launch="forbidden", drives=True, selects=False,
                    reserves=True, frees=True, contained=False, ram_usable="required", iface="required",
-                   offers="optional", prefill_budget="required"),
+                   offers="optional", prefill_budget="required", kv_offload="optional"),
     "local": Control("local", ranks=1, cards_per_rank=1,
                      executor="its host's applier (an intent in the LB's state dir; deploy/standalone/up.sh node)",
                      ssh="forbidden", interconnect=False, model="required", launch="required", drives=True,
@@ -176,6 +184,8 @@ class Box:
 class Rank:
     box: str
     interconnect: str | None
+    #: Where this rank's disk tier is written (`_kv_offload`); None = not named, and a Start with a tier is refused.
+    kv_offload: KvOffload | None = None
 
 
 @dataclass(frozen=True)
@@ -242,6 +252,9 @@ class SelectedLaunch(NodeLaunch):
 
     model: str
     checkpoint: str
+    #: The drafter's folder and whether the model takes images — read by an engine that has either (TensorFold).
+    draft: str = field(default="", kw_only=True)
+    vision: bool = field(default=False, kw_only=True)
 
     def model_lines(self) -> list[str]:
         return [f"EDGE_NODE_MODEL={self.checkpoint}"]
@@ -274,8 +287,13 @@ class Cluster:
     #: choice's, one task (`_task`); a cluster whose Start names its model (the pair) runs the LB's own cluster
     #: profiles, which the catalog holds to `chat`.
     task: str = "chat"
-    #: engine → the image it runs (the launch block's `image`: one per engine its choices run); {} with no launch.
+    #: catalog row id → the image it runs, for every model its launch block launches (`_images`: the block's `image`,
+    #: one per engine or one per model on an engine); {} with no launch. A Start resolves its choice's here.
     images: Mapping[str, str] = MappingProxyType({})
+    #: choice ref → why THAT choice cannot launch (its fit refused at load: e.g. a row with no measured
+    #: engine_memory); a choice absent here fits. Its Start is refused naming this (`validate_launch` runs the same
+    #: fit), the node's other choices still launch — only the boot default's refusal makes the cluster `unlaunchable`.
+    refused: Mapping[str, str] = MappingProxyType({})
     #: Why this cluster cannot launch ("" = it can): the fleet's fit refused its launch (e.g. a card type stating no
     #: measured start memory). Kept, not raised, for a cluster NOT in the boot set — it blocks only itself: Activate
     #: refuses it naming this (cluster_run.py) and the + tab shows it; a boot cluster with one refuses the file.
@@ -300,11 +318,19 @@ class Cluster:
     #: the operator's knob, then the model's tuned budget or its engine's own, then THIS). None where the control
     #: takes none (a node's is its launch block's).
     max_num_batched_tokens: int | None = None
+    #: Its server's cached KV is dropped after this many idle hours (kv_retention.py); None = never by the clock.
+    kv_idle_clear_hours: float | None = None
 
     @property
     def tp(self) -> int:
         """Its tensor-parallel size: the cards serving under its ranks."""
         return len(self.serving_cards)
+
+    @property
+    def engines(self) -> tuple[str, ...]:
+        """The engines its launched models run (catalog `node_engine`), each once, in the order they are named."""
+        models = (*((self.model,) if self.model is not None else ()), *self.choices)
+        return tuple(dict.fromkeys(m.spec.node_engine for m in models))      # every one loaded has its image
 
 
 @dataclass(frozen=True)
@@ -336,6 +362,7 @@ class Fleet:
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _SSH = re.compile(r"[^@\s]+@[^@\s]+")
 _IFACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@-]{0,14}")     # a Linux interface name (IFNAMSIZ 16)
+_ABS_PATH = re.compile(r"/[A-Za-z0-9._/-]*")
 _URL = re.compile(r"https?://[^\s/]+(?:/\S*)?")
 _MODEL = re.compile(r"(?P<id>[A-Za-z0-9][A-Za-z0-9._-]*)(?:@(?P<variant>[a-z][a-z0-9_-]*))?")
 #: An image PINNED: a registry image by its digest, or a local build by its image id (`docker image inspect -f
@@ -605,7 +632,7 @@ MFU_PATCHED_QUANTS = ("modelopt_mixed",)
 #: for vLLM's default. deploy/standalone/.env.example documents each commented out (deploy/tests pins the two alike).
 OPTIONAL_NODE_ENV = ("EDGE_NODE_MAX_NUM_BATCHED_TOKENS", "EDGE_NODE_KV_CACHE_MEMORY", "EDGE_NODE_KV_OFFLOAD_RAM_GIB",
                      "EDGE_NODE_REASONING_PARSER", "EDGE_NODE_KV_CACHE_DTYPE", "EDGE_NODE_TOOL_CALL_PARSER",
-                     "EDGE_NODE_MAX_QUEUE", "EDGE_NODE_COMPUTE_TYPE")
+                     "EDGE_NODE_MAX_QUEUE", "EDGE_NODE_COMPUTE_TYPE", "EDGE_NODE_VISION")
 
 
 def _launch_keys(control: Control) -> tuple[str, ...]:
@@ -1186,9 +1213,60 @@ class SglangEngine(MeasuredEngine):
                 f"EDGE_NODE_TOOL_CALL_PARSER={launch.tool_call_parser or ''}"]
 
 
+class TensorfoldEngine(MeasuredEngine):
+    """TensorFold on one card (`tensorfold serve`; the MiaAI-Lab 27B recipe's image): PINS a KV pool
+    at start and holds it (TENSORFOLD_KV_POOL_GIB, the recipe's patch 0005), so a launch names the pool
+    (kv_cache_memory, whole GiB) — its `auto` is whatever happened to be free. Its fit is that pool plus the catalog's
+    `engine_memory`: here what the engine holds BESIDE the pool. Its prompt chunk, drafter depth and parsers are its
+    own; its KV is FP8 (the image's). An integer X-Priority is refused for it (catalog.ENGINE_DROPS_PRIORITY)."""
+
+    name = "tensorfold"
+    label = "TensorFold"
+    vocabulary = "tensorfold"
+    memory = "the pinned KV pool + the catalog's engine_memory"
+    whole_file = "engine"
+
+    def settings(self, task):
+        return tuple(SETTINGS[k] for k in ("model", "max_num_seqs", "max_model_len", PIN))
+
+    def env_lines(self, launch):
+        return [f"EDGE_NODE_SERVED_NAME={launch.served_name}", f"EDGE_NODE_MAX_MODEL_LEN={launch.max_model_len}",
+                f"EDGE_NODE_MAX_NUM_SEQS={launch.max_num_seqs}",
+                f"EDGE_NODE_KV_POOL_GIB={launch.kv_cache_memory // GIB}",
+                f"EDGE_NODE_DRAFT={launch.draft}", f"EDGE_NODE_VISION={'1' if launch.vision else ''}"]
+
+    def _fit(self, w, model, card, launch, *, box):
+        if launch.kv_cache_memory is None:
+            raise ValueError(f"{w}: {model.ref} runs on tensorfold, which pins its KV pool: name it (kv_cache_memory, "
+                             f"bytes) — never sized from what is free at the start")
+        if launch.kv_cache_memory % GIB:
+            raise ValueError(f"{w}.kv_cache_memory {launch.kv_cache_memory}: tensorfold pins a pool of whole GiB")
+        super()._fit(w, model, card, launch, box=box)
+        need = self.pool_gib(model, card, launch)
+        capacity = card.gpu_memory()
+        if capacity.known and need > capacity.value:
+            raise ValueError(f"{w}: {model.ref}: {need:g} GiB (pool + engine) > {capacity.value:g} GiB on {card.key}")
+        problem = card.memory.pool_problem(box, need)
+        if problem:
+            raise ValueError(f"{w}: {model.ref}: {problem}")
+
+    def pool_gib(self, model, card, launch):
+        return super().pool_gib(model, card, launch) + launch.kv_cache_memory / GIB
+
+    def fit_view(self, model, cluster, overrides):
+        view, pin = super().fit_view(model, cluster, overrides), overrides.get(PIN, cluster.launch.kv_cache_memory)
+        if view is None or not isinstance(pin, int) or isinstance(pin, bool) or pin <= 0:
+            return None
+        need, budget = view["engine_gib"] + pin / GIB, view["budget_gib"]
+        return {**view, "engine_gib": need,
+                "text": f"{need:.1f} GiB = {pin / GIB:g} pool + {view['engine_gib']:g} engine"
+                        + (f" {'≤' if need <= budget else '>'} {budget:g} GiB" if budget is not None else "")}
+
+
 #: engine name (catalog.NODE_ENGINES) → its class.
 ENGINES: Mapping[str, NodeEngine] = MappingProxyType({e.name: e for e in (VllmEngine(), FasterWhisperEngine(),
-                                                                         NemoEngine(), SglangEngine())})
+                                                                         NemoEngine(), SglangEngine(),
+                                                                         TensorfoldEngine())})
 
 
 def _run_by(launch: NodeLaunch, engine: NodeEngine, task: str) -> NodeLaunch:
@@ -1222,22 +1300,57 @@ def _task(where: str, models) -> str:
     return tasks[0]
 
 
-def _images(w: str, raw: Any, engines: tuple[str, ...]) -> dict[str, str]:
-    """engine → its pinned image, from a launch block's `image`: one image where every model runs one engine, else a
-    mapping naming exactly the engines its models run — or ValueError naming the gap."""
+def _images(w: str, raw: Any, models: tuple[ClusterModel, ...]) -> dict[str, str]:
+    """catalog row id → its pinned image, for every model a launch block launches (`models`: its model and choices),
+    from the block's `image` (one engine, different images per model — the 27B and Inkling on TensorFold):
+
+      image: <pinned>                          every model runs one engine, from this image
+      image: {<engine>: <pinned>, ...}         each engine its models run, every model on it from that image
+      image: {<engine>: {<row id>: <pinned>}}  an engine whose models run DIFFERENT images: one per model on it
+
+    Per model it is keyed by the catalog ROW (no @variant): a row's checkpoints load into the same build. Every model
+    must resolve to exactly one image — a choice whose model is not named is refused HERE, by name, never handed another
+    model's image; a key that names nothing this block launches is refused too (a typo would otherwise sit unread)."""
+    engines: dict[str, list[str]] = {}
+    for m in models:
+        rows = engines.setdefault(_engine(w, m).name, [])
+        if m.spec.id not in rows:
+            rows.append(m.spec.id)
     if isinstance(raw, str):
         if len(engines) != 1:
             raise ValueError(f"{w}.image names one image, but its models run {', '.join(engines)}: map each engine to "
                              f"its image ({{{', '.join(f'{e}: <image>' for e in engines)}}})")
-        return {engines[0]: _text(f"{w}.image", raw, _DIGEST, _PINNED)}
+        image = _text(f"{w}.image", raw, _DIGEST, _PINNED)
+        return {row: image for rows in engines.values() for row in rows}
     if not isinstance(raw, dict):
-        raise ValueError(f"{w}.image must be {_PINNED}, or a mapping of engine to such an image")
+        raise ValueError(f"{w}.image must be {_PINNED}, or a mapping of engine to such an image (or to a mapping of "
+                         f"catalog row id to one)")
     missing, extra = [e for e in engines if e not in raw], [str(k) for k in raw if k not in engines]
     if missing or extra:
         raise ValueError(f"{w}.image maps the engines its models run ({', '.join(engines)})"
                          + (f"; missing {', '.join(missing)}" if missing else "")
                          + (f"; {', '.join(extra)} runs none of them" if extra else ""))
-    return {e: _text(f"{w}.image.{e}", raw[e], _DIGEST, _PINNED) for e in engines}
+    out: dict[str, str] = {}
+    for engine, rows in engines.items():
+        we, per = f"{w}.image.{engine}", raw[engine]
+        if not isinstance(per, dict):
+            image = _text(we, per, _DIGEST, _PINNED)
+            out.update({row: image for row in rows})
+            continue
+        variant = [str(k) for k in per if "@" in str(k)]
+        if variant:
+            raise ValueError(f"{we}: {', '.join(variant)}: an image per model is keyed by the catalog row id, without "
+                             f"@<variant> — a row's checkpoints load into the same build")
+        stray = [str(k) for k in per if k not in rows]
+        if stray:
+            raise ValueError(f"{we}: {', '.join(stray)} is no choice of this launch on {engine} "
+                             f"(its models there: {', '.join(rows)})")
+        for row in rows:
+            if row not in per:
+                raise ValueError(f"{we} names no image for {row}: each model this launch runs on {engine} names its "
+                                 f"own ({', '.join(f'{r}: <image>' for r in rows)}) — never another model's")
+            out[row] = _text(f"{we}.{row}", per[row], _DIGEST, _PINNED)
+    return out
 
 
 def _launch(where: str, raw: Any, model: ClusterModel, control: Control, models: tuple[ClusterModel, ...] = ()
@@ -1248,8 +1361,7 @@ def _launch(where: str, raw: Any, model: ClusterModel, control: Control, models:
     _keys(w, raw, _launch_keys(control), OPTIONAL + OPTIONAL_FIXED)
     every = models or (model,)
     task = _task(f"{where}.launch.choices" if models else where, every)
-    engines = tuple(dict.fromkeys(_engine(where, m).name for m in every))
-    images = _images(w, raw["image"], engines)
+    images = _images(w, raw["image"], every)
     needs = TASK_KEYS[task]
     for key in ("tool_call_parser",):
         if key in needs and key not in raw:
@@ -1264,12 +1376,13 @@ def _launch(where: str, raw: Any, model: ClusterModel, control: Control, models:
     chunk, pin, ram, dtype = _chunk(w, raw, seqs), _pin(w, raw), _ram(w, raw), raw.get(KV_DTYPE)
     own = {"max_queue": _queue(w, raw), "compute_type": _compute(w, raw)}
     engine = _engine(where, model).name
-    image = images[engine]
+    image = images[model.spec.id]
     if control.selects:
         return SelectedLaunch(image=image, engine=engine, served_name=model.spec.served_name, max_model_len=length,
                               max_num_seqs=seqs, gpu_memory_utilization=util, max_num_batched_tokens=chunk,
                               kv_cache_memory=pin, kv_offload_ram_gib=ram, kv_cache_dtype=dtype, model=model.ref,
-                              checkpoint=model.checkpoint, **own, **tokens), images, task
+                              checkpoint=model.checkpoint, draft=model.spec.node_draft,
+                              vision=model.spec.vision is True, **own, **tokens), images, task
     return NodeLaunch(image=image, engine=engine, max_model_len=length, max_num_seqs=seqs, gpu_memory_utilization=util,
                       max_num_batched_tokens=chunk, kv_cache_memory=pin, kv_offload_ram_gib=ram, kv_cache_dtype=dtype,
                       **own, **tokens), images, task
@@ -1291,6 +1404,21 @@ def _choices(where: str, raw: Any, boot: ClusterModel, catalog) -> tuple[Cluster
     return models
 
 
+def _idle_clear(where: str, raw: Mapping, engines) -> float | None:
+    """`kv_idle_clear_hours` (kv_retention.py), or None — refused where every engine the cluster can run (`engines`, its
+    launch block's) has no clear. A pair names none here: its Start chooses, and one that cannot is refused then."""
+    if "kv_idle_clear_hours" not in raw:
+        return None
+    key, hours = f"{where}.kv_idle_clear_hours", raw["kv_idle_clear_hours"]
+    # "Unused for N hours" is asked of an engine in whole minutes, a day back at most (kv_scope.IDLE_MIN_MAX).
+    if (not isinstance(hours, (int, float)) or isinstance(hours, bool)
+            or not 1 <= round(hours * 60) <= IDLE_MIN_MAX or hours > IDLE_MIN_MAX / 60):
+        raise ValueError(f"{key} must be a number of hours from one minute to {IDLE_MIN_MAX // 60}, got {hours!r}")
+    if engines and all(kv_cache(e).refused for e in engines):
+        raise ValueError(f"{key}: " + "; ".join(f"{e}: {kv_cache(e).refused}" for e in engines))
+    return float(hours)
+
+
 def _cluster(src: str, name: str, raw: Any, boxes: Mapping[str, Box], catalog) -> Cluster:
     where = f"{src}: clusters.{name}"
     control = CONTROLS.get(raw.get("control")) if isinstance(raw, dict) and isinstance(raw.get("control"), str) else None
@@ -1304,7 +1432,7 @@ def _cluster(src: str, name: str, raw: Any, boxes: Mapping[str, Box], catalog) -
     # fact of the deployment (CLUSTER_LINK), never the DGX Spark pair's RoCE assumed. Required wherever a NIC is bound.
     link_key = ("link",) if iface_key else ()
     _keys(where, raw, ("control", "url", "ranks", *usable, *iface_key, *link_key, *budget_key),
-          ("model", "launch", "run_at_boot", "default", "reserve", *offers_key))
+          ("model", "launch", "run_at_boot", "default", "reserve", "kv_idle_clear_hours", *offers_key))
     budget = None
     if budget_key:
         # THE PREFILL BUDGET (operator, 2026-10-29): the compose default CLUSTER_MAX_NUM_BATCHED_TOKENS=8192 was an env
@@ -1398,7 +1526,8 @@ def _cluster(src: str, name: str, raw: Any, boxes: Mapping[str, Box], catalog) -
     ranks, cards = [], []
     for i, r in enumerate(ranks_raw):
         rw = f"{where}.ranks[{i}]"
-        _keys(rw, r, ("box", "interconnect") if control.interconnect else ("box",))
+        _keys(rw, r, ("box", "interconnect") if control.interconnect else ("box",),
+              ("kv_offload",) if control.kv_offload == "optional" else ())
         box = boxes.get(r["box"]) if isinstance(r["box"], str) else None
         if box is None:
             raise ValueError(f"{rw}.box {r['box']!r} is no box of this fleet")
@@ -1418,8 +1547,12 @@ def _cluster(src: str, name: str, raw: Any, boxes: Mapping[str, Box], catalog) -
             raise ValueError(f"{rw}: control {control.name} reaches box {box.name!r} over SSH, but the box names no "
                              f"ssh")
         ranks.append(Rank(box=box.name, interconnect=(_text(f"{rw}.interconnect", r["interconnect"])
-                                                      if control.interconnect else None)))
+                                                      if control.interconnect else None),
+                          kv_offload=_kv_offload(rw, r, boxes)))
         cards.extend(serving)
+    disks = [r.kv_offload.disk for r in ranks if r.kv_offload]
+    ranks = [replace(r, kv_offload=r.kv_offload and replace(r.kv_offload, disk_ranks=disks.count(r.kv_offload.disk)))
+             for r in ranks]
     if control.contained:
         for r in ranks:
             if boxes[r.box].node_limits is None:
@@ -1430,25 +1563,58 @@ def _cluster(src: str, name: str, raw: Any, boxes: Mapping[str, Box], catalog) -
         # A RAM tier the block names, on the cards and boxes it would run on: their family's and the boxes' bound.
         _ram_tier(f"{where}.launch", launch.kv_offload_ram_gib, cards, boxes)
         _kv_dtype(f"{where}.launch", launch.kv_cache_dtype, launch.image, cards)
-    unlaunchable = ""
+    unlaunchable, refused = "", {}
     if control.selects:
-        # Every model the panel may select fits the card it serves on at the boot launch's memory fraction (or pin).
-        # A refusal is KEPT (`unlaunchable`); `parse_fleet` raises it for a boot cluster, the run refuses the rest.
-        try:
-            for choice in choices:
-                engine = _engine(where, choice)
+        # Every model the panel may select is fit to the card it serves on at the boot launch's memory fraction (or
+        # pin). A refusal is KEPT PER CHOICE (`refused`: a row with no measured engine_memory is refused for
+        # itself, never for the node's other choices); the boot default's makes the cluster `unlaunchable` —
+        # `parse_fleet` raises it for a boot cluster, the run refuses the rest.
+        for choice in choices:
+            engine = _engine(where, choice)
+            try:
                 engine.fit(f"{where}.launch.choices", choice, cards[0].type, _run_by(launch, engine, task),
                            box=boxes[cards[0].box])
-        except ValueError as exc:
-            unlaunchable = str(exc)
+            except ValueError as exc:
+                refused[choice.ref] = str(exc)
+        unlaunchable = refused.get(model.ref, "")
     return Cluster(name=name, control=control.name, url=url, ranks=tuple(ranks), serving_cards=tuple(cards),
                    model=model, launch=launch, choices=choices, boxes=tuple(boxes[r.box] for r in ranks),
                    run_at_boot=boot, default=default, unlaunchable=unlaunchable, task=task,
                    reserves=control.reserves and raw.get("reserve") is not False,
-                   images=MappingProxyType(images),
+                   images=MappingProxyType(images), refused=MappingProxyType(refused),
                    ram_usable_fraction=float(fraction) if usable else None, iface=iface, offers=offers,
-                   kv_dtypes=kv_dtypes, max_num_batched_tokens=budget, link=_link(where, raw, link_key, ranks, cards,
-                                                                                  boxes))
+                   kv_dtypes=kv_dtypes, max_num_batched_tokens=budget,
+                   # the ENGINES its models run, not the image map's keys: those are catalog rows since an engine may
+                   # run a different image per model (`Cluster.engines` reads them the same way).
+                   kv_idle_clear_hours=_idle_clear(where, raw, tuple(dict.fromkeys(
+                       m.spec.node_engine for m in (model, *choices) if m is not None and m.spec.id in images))),
+                   link=_link(where, raw, link_key, ranks, cards, boxes))
+
+
+def _kv_offload(where: str, raw: Mapping, boxes: Mapping[str, Box]) -> KvOffload | None:
+    """Where a rank's disk tier is written — or None where it names none. `mount` is what must be MOUNTED under `dir`
+    (`/` for the box's own root): an NFS mount that dropped leaves an empty folder on the root disk, and a tier written
+    there would fill it. `disk` is the box whose disk it is, so ranks sharing one are judged by the sum."""
+    if "kv_offload" not in raw:
+        return None
+    where = f"{where}.kv_offload"
+    d = _keys(where, raw["kv_offload"], ("dir", "mount", "disk"), ("ram_gb",))
+    paths = {}
+    for key in ("dir", "mount"):
+        v = _text(f"{where}.{key}", d[key], _ABS_PATH, "an absolute path of [A-Za-z0-9._/-] on the rank's box")
+        if v != posixpath.normpath(v):
+            raise ValueError(f"{where}.{key} must be a plain absolute path ({posixpath.normpath(v)!r}), got {v!r}")
+        paths[key] = v
+    if not paths["dir"].startswith(paths["mount"].rstrip("/") + "/") or paths["dir"] == paths["mount"]:
+        raise ValueError(f"{where}.dir {paths['dir']!r} is not under its mount {paths['mount']!r}")
+    disk = _text(f"{where}.disk", d["disk"])
+    if disk not in boxes:
+        raise ValueError(f"{where}.disk {disk!r} is no box of this fleet")
+    ram = d.get("ram_gb")
+    if "ram_gb" in d and (isinstance(ram, bool) or not isinstance(ram, int) or not 1 <= ram <= 64):
+        raise ValueError(f"{where}.ram_gb must be a whole number of GB in 1..64 (the RAM buffer SGLang's disk tier "
+                         f"passes its pages through), got {ram!r}")
+    return KvOffload(disk=disk, disk_ranks=1, ram_gb=ram, **paths)
 
 
 def _link(where: str, raw: Mapping, link_key, ranks, cards, boxes: Mapping[str, Box]) -> str | None:
@@ -1731,13 +1897,14 @@ def validate_launch(cluster: Cluster, overrides: Mapping[str, Any]) -> NodeLaunc
              **{k: v for k, v in overrides.items() if k in (*_FIGURES, *OPTIONAL)}}
     length, seqs, util = _figures(w, asked, model)
     chunk, pin, ram = _chunk(w, asked, seqs), _pin(w, asked), _ram(w, asked)
-    image = cluster.images[engine.name]
+    image = cluster.images[model.spec.id]
     dtype = _kv_dtype(w, asked.get(KV_DTYPE), image, cluster.serving_cards)
     moved = SelectedLaunch(image=image, engine=engine.name, served_name=model.spec.served_name, max_model_len=length,
                            max_num_seqs=seqs, gpu_memory_utilization=util, max_num_batched_tokens=chunk,
                            kv_cache_memory=pin, kv_offload_ram_gib=ram, kv_cache_dtype=dtype,
                            reasoning_parser=launch.reasoning_parser, tool_call_parser=launch.tool_call_parser,
-                           model=model.ref, checkpoint=model.checkpoint, max_queue=_queue(w, asked),
+                           model=model.ref, checkpoint=model.checkpoint, draft=model.spec.node_draft,
+                           vision=model.spec.vision is True, max_queue=_queue(w, asked),
                            compute_type=_compute(w, asked))
     engine.fit(w, model, cluster.serving_cards[0].type, moved, box=cluster.boxes[0])
     _ram_tier(w, ram, cluster.serving_cards, {b.name: b for b in cluster.boxes})
@@ -1757,7 +1924,7 @@ def engine_block(cluster: Cluster, ref: str | None) -> dict:
     card = cluster.serving_cards[0].type
     runtime = card.gpu_runtime
     return {"task": cluster.task, "engine": engine,
-            "engines": {e: ENGINES[e].view(cluster.task) for e in cluster.images},
+            "engines": {e: ENGINES[e].view(cluster.task) for e in cluster.engines},
             "tiles": engine["tiles"] if engine else list(TASK_TILES[cluster.task]),
             "hardware": f"{card.name} · {runtime.value}" if runtime.known else card.name}
 

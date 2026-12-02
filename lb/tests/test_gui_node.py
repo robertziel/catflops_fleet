@@ -116,5 +116,5 @@ def test_the_committed_amd_node_example_is_a_valid_parallel_fleet():
     # stt is the fleet's one transcription cluster: its task's default (a loose `whisper-1` goes there).
     assert f.clusters["gui"].serving_cards[0].type.key == "radeon8060s" and f.clusters["gui"].unlaunchable == ""
     # the speech node beside it: transcription, run at boot, both its engines' choices fit the box
-    assert (f.clusters["stt"].task, f.clusters["stt"].unlaunchable, sorted(f.clusters["stt"].images)) == \
+    assert (f.clusters["stt"].task, f.clusters["stt"].unlaunchable, sorted(f.clusters["stt"].engines)) == \
         ("transcription", "", ["faster-whisper", "vllm"])

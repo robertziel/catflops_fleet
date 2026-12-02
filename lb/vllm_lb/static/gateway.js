@@ -1094,7 +1094,14 @@ function kvRamTile(s, b, hist) {
   const off = kvOffloadOf(b);
   const rl = off.reload || {}, st = off.store || {};
   const known = isNum(off.occupancy_pct);
-  const used = known && isNum(off.used_gib) ? `${off.used_gib.toFixed(1)} / ` : '';
+  // ITS SIZE IN THE ENGINE'S OWN UNIT: vLLM states GiB (and the fill is derived from bytes stored), SGLang's HiCache
+  // counts its host pool in TOKENS (`tier_tokens`, `used_tokens`) — never one converted into the other.
+  // In tokens the head carries the pool's size alone (a phone's third of a row holds no more); used / size, exact, is
+  // in its hover.
+  const inTokens = !isNum(off.tier_gib) && isNum(off.tier_tokens);
+  const used = known && !inTokens && isNum(off.used_gib) ? `${off.used_gib.toFixed(1)} / ` : '';
+  const size = inTokens ? `${fmtTokens(off.tier_tokens)} tok` : `${gibText(off.tier_gib)} GiB`;
+  const counted = inTokens && isNum(off.used_tokens) ? `${fmtInt(off.used_tokens)} / ${fmtInt(off.tier_tokens)} tok · ` : '';
   const fill = seriesOf(s, hist, 'kv_ram_pct');
   const reload = seriesOf(s, hist, 'kv_reload_bytes_s');
   const store = seriesOf(s, hist, 'kv_store_bytes_s');
@@ -1106,17 +1113,61 @@ function kvRamTile(s, b, hist) {
   const flowTop = Math.max(copyTop, peak);
   const pct = known ? off.occupancy_pct : null;
   const colour = known ? scaleColor(pct / 100) : null;
-  const title = known ? off.occupancy_derived || '' : off.occupancy_why || 'not measured';
+  const title = known ? off.occupancy_derived || `${counted}the engine's own count` : off.occupancy_why || 'not measured';
   const pair = `<div class="t-pair">${graph(fill, { cols: SPARKLINE_COLS, key: 'kv · ram|fill', max: 100 })}`
     + `${graph(reload, { cols: SPARKLINE_COLS, key: 'kv · ram|flow', under: store, max: flowTop > 0 ? flowTop : undefined,
                          markText: (v) => `${gbpsMark(v)} GB/s` })}</div>`;
   const note = `${rate(rl)} · ${rate(st)} GB/s · copy ${copy(rl)} · ${copy(st)}`;
   return `<div class="tile${known ? '' : ' dim'}">
     <div class="t-head" title="kv · ram"><span class="t-label">kv · ram</span>
-    <b class="t-val" title="${esc(title)}"${colour ? ` style="color:${colour}"` : ''}>${known ? Math.round(pct) : '—'}${known ? `<span class="t-unit">% · ${used}${gibText(off.tier_gib)} GiB</span>` : ''}</b></div>
+    <b class="t-val" title="${esc(title)}"${colour ? ` style="color:${colour}"` : ''}>${known ? Math.round(pct) : '—'}${known ? `<span class="t-unit">% · ${used}${size}</span>` : ''}</b></div>
     ${pair}
     <div class="t-note"${cutTitle(note)}><span class="t-sub">${note}</span></div>
   </div>`;
+}
+
+/** THE KV TIER ON DISK (`throughput.kv_disk`, throughput.py `kv_disk`; SGLang's HiCache L3): null where the engine
+ *  reports none. Operator, 2026-12-02: "Why ain't seeing disk KV here ?" */
+const kvDiskOf = (b) => (((b || {}).throughput || {}).kv_disk) || null;
+/** What the panel says where a tier is configured but the engine's scrape carries no disk family at all. */
+const DISK_UNREPORTED = 'the engine reports no disk-tier family (throughput.kv_disk null): sglang:backuped_tokens_total, '
+  + 'storage_prefetch_unfulfilled_tokens_total and prefill_effective_tokens_total{mode="storage_hit"} not in /metrics';
+
+/** KV · DISK, A ROW UNDER THE TILES: the tier's size a rank (the cluster's `kv_offload_gib`), its use, and the engine's
+ *  own counts — tokens written, hits out of RAM and out of disk with their rates, tokens read back, misses (by reason in
+ *  the hover), prefetches forfeited before their lookup, device tokens dropped. Figures, never sentences: a figure not
+ *  stated is "—", dimmed, its reason in its hover — never a 0. A tier configured whose engine reports no disk family
+ *  says so in its row; a tier neither configured nor reported draws nothing. A grid of fixed cells (gateway.css
+ *  `.tier-row`), so the row's height follows the card's width, never the data. */
+function kvDiskRow(b, c) {
+  const d = kvDiskOf(b);
+  const gib = ((c || {}).effective || {}).kv_offload_gib;
+  const sized = isNum(gib) && gib > 0;
+  if (!d && !sized) return '';
+  const cells = [['kv · disk', sized ? `${fmtInt(gib)} GiB / rank` : null,
+                  sized ? '' : 'the cluster states no kv_offload_gib']];
+  if (!d) {
+    cells.push(['figures', null, DISK_UNREPORTED]);
+  } else {
+    const tok = (n) => `${fmtTokens(n)} tok`;
+    // tokens since the engine started, and their rate over the block's window: the total stands when the rate does not
+    const flow = (k, f) => [k, isNum(f.tokens) ? `${fmtTokens(f.tokens)} · ${fmtNum(f.tok_s).text ?? '—'} tok/s` : null,
+                            isNum(f.tokens) && isNum(f.tok_s) ? '' : f.why || ''];
+    const count = (k, f, why) => [k, isNum(f.tokens) ? tok(f.tokens) : null, isNum(f.tokens) ? why || '' : f.why || ''];
+    const m = d.misses || {};
+    const reasons = Object.entries(m.by_reason || {}).filter(([, n]) => isNum(n) && n > 0)
+      .map(([r, n]) => `${fmtInt(n)} ${r.replace(/_/g, ' ')}`).join(' · ');
+    const hits = d.hits || {};
+    cells.push(['used', isNum(d.used_bytes) ? `${gibText(d.used_bytes / 2 ** 30)} GiB` : null, d.used_why || ''],
+      flow('written', d.written || {}), flow('RAM hits', hits.ram || {}), flow('disk hits', hits.disk || {}),
+      flow('read', d.read || {}), count('misses', m, reasons),
+      count('forfeited', d.forfeited || {}, 'prefetches given up before their lookup: an aux pool could not stage them'),
+      count('dropped', d.dropped || {}, 'device KV tokens destroyed with no host copy'));
+  }
+  // Every cell's hover carries its whole value (a narrow cell cuts it), then its reason.
+  return `<div class="tier-row">${cells.map(([k, v, why]) => `<span class="stat${v == null ? ' dim' : ''}"`
+    + ` title="${esc([`${k} ${v == null ? '—' : v}`, why].filter(Boolean).join(' · '))}"><span>${esc(k)}</span>`
+    + `<b>${v == null ? '—' : esc(v)}</b></span>`).join('')}</div>`;
 }
 
 /** The prefix hit rate over the last interval, from the probe history's `hit_pct` ring; null unread.
@@ -1919,7 +1970,10 @@ function renderModelChoice(c, s, editable) {
   // that model would resolve to — its default (`models[].uncensored.default`).
   const d = c.desired || {};
   const stored = typeof d.uncensored === 'boolean' ? d.uncensored : defaultOf(c, 'uncensored', d.model_choice) === 1;
-  const want = d.model_choice ? (twins ? rowKey(d.model_choice, stored) : d.model_choice) : null;
+  // NOTHING STORED (a fresh deployment): the saved default's row where one loads, else the first model AT ITS DEFAULT
+  // CHECKPOINT — the first row in the list is the original, and preselecting it under a model whose default is its
+  // twin listed "checkpoint uncensored → original" on a form nobody had touched.
+  const want = d.model_choice ? (twins ? rowKey(d.model_choice, stored) : d.model_choice) : freshRow(c, rows, twins);
   // …and a pick the deployment no longer offers (gone from `cluster.offers`) gives way to it too: left on the select it
   // read "no model" over a running pair (operator 2026-10-26).
   const offered = rows.some((r) => r.value === el.value);
@@ -1958,6 +2012,31 @@ function renderEstimated(rows, value) {
 const estimatedChosen = () => !!($('cluster-estimated-row') && !$('cluster-estimated-row').hidden
   && $('cluster-estimated') && $('cluster-estimated').checked);
 
+/** THE MODEL'S DEFAULT, under the picker as every knob's is under its field (`fieldNote`): the saved default's row
+ *  where one loads ("default Qwen3.8 27B · dense NVFP4 · uncensored · saved"), else the picked model's default
+ *  checkpoint where it has a twin; '' for a model with one checkpoint and nothing saved (the catalog names no default
+ *  model). */
+function modelDefaultNote(c, model) {
+  const v = savedDefaultOf(c);
+  if (v) {
+    const twin = v.settings.uncensored === true ? ' · uncensored' : '';
+    return `<span class="cs-saved-tag" title="${esc(savedWho(c))}">default `
+      + `${esc(fmtSetting(c, 'model_choice', v.settings.model_choice))}${twin} &middot; saved</span>`;
+  }
+  if (model && takesRows(c) && twinOf(c, model)) {
+    return `default checkpoint ${defaultOf(c, 'uncensored', model) === 1 ? 'uncensored' : 'original'}`;
+  }
+  return '';
+}
+/** The row a form with no stored model preselects: the saved default's, else the first offered row whose checkpoint
+ *  is its model's default — or null when none is offered. */
+function freshRow(c, rows, twins) {
+  const open = rows.filter((r) => !r.gone.length);
+  const saved = savedRow(c);
+  if (saved && open.some((r) => r.value === saved)) return saved;
+  const first = open.find((r) => !twins || r.uncensored === (defaultOf(c, 'uncensored', r.m.id) === 1));
+  return first ? first.value : null;
+}
 /** A picker row's value for a (model, checkpoint) pair — `catalog.availability_key`, the key the boxes'
  *  availability answers are published under, so a row and its answer are looked up by one string. */
 const rowKey = (model, uncensored) => (uncensored ? `${model}@uncensored` : model);
@@ -2230,6 +2309,7 @@ function initModelPicker() {
  *  up. An estimate and an actual side by side is how a wrong constant shows itself. */
 let estimateAsked = 0;
 let estimateShown = null;       // {model_choice, boxes} from /lb/cluster/estimate, or null
+let estimateRefused = null;     // {model_choice, why}: the LB refused to size the selection on screen, in its words
 
 function estimateLine(m) {
   const gib = (v) => (typeof v === 'number' ? `${v.toFixed(1)} GiB` : '—');
@@ -2259,6 +2339,14 @@ function renderClusterEstimate(c) {
   const chosen = picked ? picked.model : (c.desired || {}).model_choice;
   // The freshly sized selection wins, but only while it is still the selection on screen.
   const fresh = estimateShown && estimateShown.model_choice === chosen ? estimateShown.boxes : null;
+  // A REFUSED sizing of the selection on screen is said in the LB's words — never the stored selection's
+  // estimate in its place, which would price a selection that is not the one on screen.
+  if (!fresh && estimateRefused && estimateRefused.model_choice === chosen) {
+    el.hidden = false;
+    paint(el, `<div class="est-box est-shared"><span class="est-warn">no estimate for this selection: `
+      + `${esc(estimateRefused.why)}</span></div>`);
+    return;
+  }
   const boxes = fresh || Object.values(c.boxes || {}).map((o) => (o || {}).memory).filter(Boolean);
   el.hidden = !boxes.length;
   // A warning EVERY box carries word for word (the pin's cap is one fact about the pair, published per
@@ -2295,18 +2383,26 @@ async function askEstimate() {
   const c = (lastStatus && theCluster(lastStatus)) || {};
   // …and the KV type off the profile's own: the switch's own check runs on it (refused: no estimate is drawn).
   const dtype = takesKnob(c, 'kv_cache_dtype') ? shownOf('kv_cache_dtype') : null;
-  if (dtype && dtype !== defaultOf(c, 'kv_cache_dtype', picked.model)) q.set('kv_cache_dtype', dtype);
-  if ((ple === 0 || ple === 1) && hasPle(c, el.value)) q.set('ple_replicate', ple === 1 ? 'true' : 'false');
+  // (the PROFILE's own is what an absent one prices: a saved default's KV type is a choice like any other, and is sent)
+  if (dtype && dtype !== (profileOf(c, picked.model).kv_cache_dtype || 'auto')) q.set('kv_cache_dtype', dtype);
+  const taken = takesKnob(c, 'kv_offload_gib') && !refusedBy(c, picked.model, 'kv_offload_gib');
+  const tier = taken ? shownOf('kv_offload_gib') : 0;
+  if (tier > 0) q.set('kv_offload_gib', String(tier));
+  // The PICKED model's table (this read an undeclared `el`, so a split or whole PLE pick threw and was never sized).
+  if ((ple === 0 || ple === 1) && hasPle(c, picked.model)) q.set('ple_replicate', ple === 1 ? 'true' : 'false');
   let found = null;
+  let refused = '';
   try {
     const r = await fetch(`${clusterRoute()}/estimate?${q}`, { cache: 'no-store' });
     if (r.ok) found = await r.json();
-  } catch (_) {
-    found = null;                       // a sizing that could not be had is simply not shown
+    else refused = await refusal(r);    // the LB's own words: said on the card, never dropped
+  } catch (e) {
+    refused = `the estimate could not be asked: ${e.message}`;
   }
   if (seq !== estimateAsked) return;    // a newer selection is already out
   estimateShown = found ? { model_choice: found.model_choice, boxes: found.boxes || [], auto: found.auto || null }
     : null;
+  estimateRefused = refused ? { model_choice: picked.model, why: refused } : null;
   if (lastStatus) renderCluster(lastStatus);
 }
 
@@ -2481,7 +2577,7 @@ const facesOf = (id) => [$(id), id === 'cluster-model' ? $('cluster-model-button
 // native radios, so arrows, Tab and the radiogroup role come free — and a pick writes the select and fires its
 // 'change'. A MODE (the pair's pool "auto", a node's "% of card": a value that is no size) leads the row, apart.
 const SEG_IDS = ['cluster-seqs', 'cluster-context', 'cluster-batched', 'cluster-spec', 'cluster-util', 'cluster-kv',
-  'cluster-dtype', 'cluster-ple', 'cluster-offload'];
+  'cluster-dtype', 'cluster-ple', 'cluster-offload', 'kv-clear-scope'];
 const segOf = (el) => (el && el.id ? $(`${el.id}-seg`) : null);
 /** Is the operator on this control — its select, or a box of its group? A poll must not repaint under them. */
 const inUse = (el) => {
@@ -2489,8 +2585,8 @@ const inUse = (el) => {
   return document.activeElement === el || !!(seg && typeof seg.contains === 'function' && seg.contains(document.activeElement));
 };
 const SEG_MODES = new Set(['auto', '']);
-function syncSegments() {
-  SEG_IDS.forEach((id) => {
+function syncSegments(ids = SEG_IDS) {
+  ids.forEach((id) => {
     const el = $(id);
     if (!el || typeof el.insertAdjacentElement !== 'function') return;
     let seg = segOf(el);
@@ -2635,9 +2731,64 @@ const hasDrafter = (c, id) => profileOf(c, id).speculative !== false;
  *  refuses it rather than launch with it dropped (SGLang's pool, disk tier and PLE placement). */
 const refusedBy = (c, id, key) => String((profileOf(c, id).refuses || {})[key] || '');
 
-/** What the LB launches for `key` when nothing is stored. The drafter's depth is the MODEL's own:
- *  `cluster.defaults` resolves it for the stored model, and any other model's is its catalog profile's. */
+// ── THE DEPLOYMENT'S SAVED DEFAULT (saved_default.py) ──────────────────────────────────────────────────
+// The operator's own setup for this cluster, kept on the gateway's machine (`cluster.saved_default`, one file beside the
+// switch) — never in the browser. Where it loads, it IS "default" on this card: what every field note names, what "Use
+// saved default" fills in and what a Start sends explicitly (null on the wire is the CATALOG's default, which this is
+// not). A saved default the LB refuses at load (`error`) is named on the card and is nobody's default: the catalog's
+// stays, and nothing of the refused one is filled in — never trimmed to the parts that still load.
+/** The saved default's view when it loads, or null (none saved, or refused: `savedRefusal`). */
+const savedDefaultOf = (c) => {
+  const v = (c || {}).saved_default;
+  return v && v.settings && !v.error ? v : null;
+};
+/** Why the saved default does not load ('' when it does, or when none is saved). */
+const savedRefusal = (c) => String((((c || {}).saved_default) || {}).error || '');
+/** The saved settings when they are FOR `model` — a saved default is one model's setup — else null. */
+function savedFor(c, model) {
+  const v = savedDefaultOf(c);
+  return v && model && v.settings.model_choice === model ? v.settings : null;
+}
+/** The picker row the saved default names (`model` or `model@uncensored`), or null. */
+function savedRow(c) {
+  const v = savedDefaultOf(c);
+  return v ? rowKey(v.settings.model_choice, v.settings.uncensored === true) : null;
+}
+/** `key`'s saved value for `model` AS THE CONTROLS CARRY IT (1/0 for the bools, PLE_DEFAULT for "as the model says",
+ *  KV_AUTO), or undefined where the saved default does not set it — another model, or null: the catalog's own. */
+function savedControl(c, key, model) {
+  const s = savedFor(c, model);
+  if (!s || !Object.prototype.hasOwnProperty.call(s, key)) return undefined;
+  const v = s[key];
+  if (key === 'ple_replicate') return v === null ? PLE_DEFAULT : (v ? 1 : 0);
+  if (key === 'uncensored') return typeof v === 'boolean' ? (v ? 1 : 0) : undefined;
+  return v === null ? undefined : v;
+}
+/** A control's value as the switch takes it: the two bools as true/false, "as the model says" as null. */
+function wireOf(key, to) {
+  if (key === 'ple_replicate') return to === PLE_DEFAULT ? null : to === 1;
+  return BOOL_KNOBS.includes(key) ? to === 1 : to;
+}
+/** What travels for a field the operator moved to `to`: a reset to the CATALOG's default goes as null (the LB resolves
+ *  it); one to the SAVED default goes as its value — null would launch the catalog's instead. */
+const sendOf = (c, key, model, to, reset) => (reset && savedControl(c, key, model) === undefined ? null : wireOf(key, to));
+/** "saved as this machine's default by admin · 2026-12-02 12:30" — the saved default's provenance. */
+function savedWho(c) {
+  const v = savedDefaultOf(c) || {};
+  const at = isNum(v.saved_at) ? new Date(v.saved_at * 1000).toISOString().slice(0, 16).replace('T', ' ') : '';
+  return `saved as this machine's default${v.by ? ` by ${v.by}` : ''}${at ? ` · ${at} UTC` : ''}`;
+}
+
+/** What the LB launches for `key` when nothing is stored — and, where the deployment saved a default for `model`, that
+ *  (`savedControl`). The drafter's depth is the MODEL's own: `cluster.defaults` resolves it for the stored model, and
+ *  any other model's is its catalog profile's. */
 function defaultOf(c, key, model) {
+  const saved = savedControl(c, key, model);
+  if (saved !== undefined) return key === 'max_num_seqs' ? clampSeats(c, saved, model) : saved;
+  return catalogDefaultOf(c, key, model);
+}
+/** The CATALOG's default for `key` — what null on the wire launches — whatever the deployment saved. */
+function catalogDefaultOf(c, key, model) {
   const d = c.defaults || {};
   if (key === 'ple_replicate') return PLE_DEFAULT;      // "as the model says" IS the default
   // The KV type the profile launches with when the run names none (`launch.cluster.kv_cache_dtype`; null: vLLM's auto).
@@ -2669,6 +2820,8 @@ function defaultOf(c, key, model) {
   if (key === 'kv_cache_memory') {
     const own = profileOf(c, model).kv_cache_memory;
     if (Number.isInteger(own)) return own;
+    // Both below are the STORED model's: never another one's in the picker, nor one whose engine sizes its own pool.
+    if ((model && model !== (c.desired || {}).model_choice) || refusedBy(c, model, key)) return null;
     if (Number.isInteger(d[key])) return d[key];
     const rec = (c.recommended || {}).kv_cache_memory;
     return Number.isInteger(rec) ? rec : null;
@@ -2730,10 +2883,15 @@ function runningOf(c, key) {
   return Number.isInteger(v) ? v : null;
 }
 
+/** The pool selector's choice for a model whose ENGINE sizes the pool (no pin taken, none of its own): no number, null on
+ *  the wire. */
+const KV_ENGINE = 'engine';
+
 function shownOf(key) {
   const el = $(fieldOf(key).id);
   if (!el) return null;
   if (key === 'kv_cache_memory' && el.value === KV_AUTO) return KV_AUTO;
+  if (key === 'kv_cache_memory' && el.value === KV_ENGINE) return null;
   if (key === 'kv_cache_dtype') return el.value || null;
   // The picker's value names a ROW (model + checkpoint); as a model it is the id part (`rowOf`).
   return key === 'model_choice' ? (el.value ? rowOf(el.value).model : null) : wholeOf(el);
@@ -2792,15 +2950,15 @@ function clusterChanges(c) {
         continue;
       }
       const reset = to === defaultOf(c, f.key, model);
-      out.push({ ...f, from: stored, fromModel: was, to, reset, moved: true,
-        send: reset ? null : (BOOL_KNOBS.includes(f.key) ? to === 1 : to) });
+      out.push({ ...f, from: stored, fromModel: was, to, reset, moved: true, send: sendOf(c, f.key, model, to, reset) });
       continue;
     }
     if (f.key === 'model_choice' ? !to || to === from : to === from) continue;
     const reset = KNOBS.includes(f.key) && to === defaultOf(c, f.key, model);
-    // The wire takes the PLE placement and the checkpoint as true/false; a reset goes as null, which the LB
-    // reads as the model's own default (and, for the checkpoint, resolves and stores at the Start).
-    const send = reset ? null : (BOOL_KNOBS.includes(f.key) ? to === 1 : to);
+    // The wire takes the PLE placement and the checkpoint as true/false; a reset to the catalog's default goes as
+    // null, which the LB reads as the model's own default (and, for the checkpoint, resolves and stores at the Start);
+    // a reset to the SAVED default goes as the saved value (`sendOf`).
+    const send = sendOf(c, f.key, model, to, reset);
     out.push({ ...f, from, to, send, reset });
   }
   // WHICH CHECKPOINT travels with the picked ROW (`pickedRow`), not with a control: listed when the row's checkpoint
@@ -2897,12 +3055,20 @@ function memoryProblem(boxes) {
  *  not sent yet. `model` is the picker's, which the default follows; pending is the STORED switch's. */
 function fieldNote(c, key, model, on) {
   const bits = [];
-  if (key !== 'model_choice') {
+  if (key === 'model_choice') {
+    const own = modelDefaultNote(c, model);
+    if (own) bits.push(own);
+  } else {
     const shown = esc(fmtSetting(c, key, defaultOf(c, key, model), model));
     // A default that was MEASURED says so, and carries the run it was measured on as its tooltip: a number
     // the page fills in for the operator must be able to say where it came from (`catalog.TunedSetup.source`).
     const src = tunedOf(c, model, key) !== null ? tunedSource(c, model) : '';
-    bits.push(src ? `<span title="${esc(src)}">default ${shown} &middot; measured</span>` : `default ${shown}`);
+    // …and one the deployment SAVED says that, with who saved it and when, in its tooltip.
+    if (savedControl(c, key, model) !== undefined) {
+      bits.push(`<span class="cs-saved-tag" title="${esc(savedWho(c))}">default ${shown} &middot; saved</span>`);
+    } else {
+      bits.push(src ? `<span title="${esc(src)}">default ${shown} &middot; measured</span>` : `default ${shown}`);
+    }
   }
   if (!takesKnob(c, key)) return bits.concat('not taken by this LB').join(' &middot; ');
   const run = runningOf(c, key);
@@ -2934,7 +3100,9 @@ function fieldNote(c, key, model, on) {
 
 const changeKey = (changes) => changes.map((ch) => `${ch.key}=${ch.send}`).join('&');
 function changeList(c, changes) {
-  return changes.map((ch) => `${ch.name} ${fmtSetting(c, ch.key, ch.from, ch.fromModel)} → ${fmtSetting(c, ch.key, ch.to)}`
+  // "model none stored → …": a bare dash for a switch that holds no model read as a typo.
+  return changes.map((ch) => `${ch.name} ${ch.key === 'model_choice' && ch.from == null ? 'none stored' : fmtSetting(c, ch.key, ch.from, ch.fromModel)} → `
+    + `${fmtSetting(c, ch.key, ch.to)}`
     + (ch.reset ? (ch.moved ? ' (reset)' : ' (default)') : '')).join('; ');
 }
 
@@ -3127,7 +3295,9 @@ function renderObservedSettings(c, s) {
   $('cluster-settings').hidden = !e;
   if (!e) return;
   paint($('cluster-settings-summary'), 'Settings');
-  ['cluster-apply', 'cluster-defaults', 'cluster-estimate', 'cluster-hint'].forEach((id) => { $(id).hidden = true; });
+  ['cluster-apply', 'cluster-defaults', 'cluster-estimate', 'cluster-hint', ...SAVED_DEFAULT_IDS].forEach((id) => {
+    if ($(id)) $(id).hidden = true;
+  });
   paint($('cluster-changes'), '');
   closeConfirm();
   const field = lockField;
@@ -3472,7 +3642,10 @@ function renderLocalSettings(c, s) {
   $('cluster-settings').hidden = !c.desired;
   if (!c.desired) return;
   paint($('cluster-settings-summary'), on ? 'Settings' : 'Next start');
-  ['cluster-defaults', 'cluster-estimate', 'cluster-hint'].forEach((id) => { $(id).hidden = true; });
+  // A node the LB requests keeps its wish in its own store: no saved default of the pair's kind (saved_default.py).
+  ['cluster-defaults', 'cluster-estimate', 'cluster-hint', ...SAVED_DEFAULT_IDS].forEach((id) => {
+    if ($(id)) $(id).hidden = true;
+  });
   const e = c.effective || {};
   const source = d.id ? `intent #${d.id}` : 'fleet';
   // What the node says, which no intent moves.
@@ -3776,6 +3949,8 @@ function renderKnobs(c, editable, model) {
     const want = refused || (!sizable && kept === KV_AUTO) ? dflt : kept;
     const auto = sizable && typeof (c.desired || {}).kv_cache_auto === 'boolean'
       ? [{ value: KV_AUTO, label: kvAutoLabel() }] : [];
+    const own = refused && dflt === null;
+    if (own) auto.push({ value: KV_ENGINE, label: `sized by ${engineName(profileOf(c, model).engine) || 'the engine'}` });
     // THE MOST THIS PROFILE CAN PIN (`kvMaxOf`): the pins past it are listed greyed, each naming the maximum as a
     // figure, so the list says why 24 GB cannot be chosen on a row whose bound is 19.9 — and a stored pin past it is
     // still shown, for `selectionProblem` to refuse by name before the Start.
@@ -3785,7 +3960,7 @@ function renderKnobs(c, editable, model) {
                      pristine(kv) ? want : shownOf('kv_cache_memory'), dflt,
                      (v) => fmtSetting(c, 'kv_cache_memory', v, model) + (over(v) ? ` · max ${gbTenth(max)} GB` : ''),
                      auto, over);
-    if (pristine(kv)) kv.value = String(want);
+    if (pristine(kv)) kv.value = own ? KV_ENGINE : String(want);
   }
   if ($('cluster-dtype')) {
     const dflt = defaultOf(c, 'kv_cache_dtype', model);
@@ -3915,7 +4090,16 @@ function renderClusterActions(c) {
   apply.disabled = clusterBusy || !changes.length;
   const reset = $('cluster-defaults');
   reset.hidden = !editable;
-  reset.disabled = clusterBusy || !defaultsToFill(c, model).length;
+  // WHICH default it fills in, by name: the saved one where it loads, else the catalog's — and what it would move.
+  const fill = defaultsToFill(c, model);
+  const row = defaultRowOf(c, model);
+  const rowMoves = !!row && $('cluster-model').value !== row;
+  reset.textContent = savedDefaultOf(c) ? 'Use saved default' : 'Use catalog defaults';
+  reset.disabled = clusterBusy || (!fill.length && !rowMoves);
+  reset.title = reset.disabled ? 'every field is at its default already'
+    : `fills in ${[rowMoves ? 'the model' : '', ...fill.map((f) => f.name)].filter(Boolean).join(', ')} — nothing is sent `
+      + 'until Save or Start';
+  renderSavedDefault(c, editable);
   paint($('cluster-changes'), changes.length
     ? esc(`${changes.length === 1 ? '1 change' : `${changes.length} changes`}: ${changeList(c, changes)}`) : '');
   // A confirm that no longer describes what would be sent is withdrawn, never left to be clicked.
@@ -3931,11 +4115,28 @@ function defaultsToFill(c, model) {
     && defaultOf(c, f.key, model) != null && shownOf(f.key) !== defaultOf(c, f.key, model));
 }
 
-/** Fill every field with its default — for the model in the picker — as an EDIT: nothing is sent until
- *  Apply & restart or Save, and the list beside the button says what would change. */
+/** The picker row "Use … default" returns to: the SAVED default's (its model and checkpoint) where one loads, else
+ *  `model` at its default checkpoint — so the reset is a reset of the checkpoint too, not only of the numbers. */
+function defaultRowOf(c, model) {
+  const saved = savedRow(c);
+  if (saved) return saved;
+  if (!model) return null;
+  return takesRows(c) ? rowKey(model, defaultOf(c, 'uncensored', model) === 1) : model;
+}
+
+/** Fill every field with its default — the saved default's model and checkpoint and figures where one loads, else
+ *  the catalog's for the model in the picker — as an EDIT: nothing is sent until Apply & restart or Save, and the
+ *  list beside the button says what would change. */
 function useDefaults() {
   const c = (lastStatus && theCluster(lastStatus)) || {};
   if (clusterBusy) return;
+  const pick = $('cluster-model');
+  const row = defaultRowOf(c, shownOf('model_choice') || storedOf(c, 'model_choice'));
+  if (row && pick.value !== row && [...pick.options].some((o) => o.value === row)) {
+    pick.value = row;
+    pick.dataset.dirty = '1';
+    renderClusterSettings(c, lastStatus);      // the fields nobody touched take the new model's own first
+  }
   const model = shownOf('model_choice') || storedOf(c, 'model_choice');
   for (const f of defaultsToFill(c, model)) {
     const el = $(f.id);
@@ -3951,6 +4152,164 @@ function useDefaults() {
   showClusterError('');
   askEstimate();
   renderClusterSettings(c, lastStatus);
+}
+
+// ── "Save as default": the form's selection kept as THIS deployment's default (saved_default.py) ──────────────────
+/** Every setting a saved default holds (saved_default.SAVED_KEYS), in the order its words list them. */
+/** The saved default's elements: hidden on a card whose server has no switch of the pair's kind. */
+const SAVED_DEFAULT_IDS = ['cluster-save-default', 'cluster-clear-default', 'cluster-saved-default',
+  'cluster-default-confirm', 'cluster-saved-say'];
+const SAVED_KEYS = ['model_choice', 'uncensored', 'max_num_seqs', 'max_model_len', 'max_num_batched_tokens',
+  'num_speculative_tokens', 'ple_replicate', 'kv_cache_memory', 'kv_offload_gib', 'long_prefill_token_threshold',
+  'kv_cache_dtype'];
+
+/** THE FORM AS A SAVED DEFAULT: the picked row and every knob as the switch takes it — null where this model's engine
+ *  takes no such knob (the LB refuses one) or where the field shows the profile's own KV type. The long-prefill
+ *  threshold has no field: the stored one, the operator's for the pair. null while nothing is picked. */
+function savedSelection(c) {
+  const row = pickedRow();
+  if (!row) return null;
+  const model = row.model;
+  const taken = (key) => takesKnob(c, key) && !refusedBy(c, model, key);
+  const pool = shownOf('kv_cache_memory');
+  const dtype = taken('kv_cache_dtype') ? shownOf('kv_cache_dtype') : null;
+  const threshold = (c.desired || {}).long_prefill_token_threshold;
+  return {
+    model_choice: model,
+    uncensored: takesRows(c) ? row.uncensored : null,
+    max_num_seqs: shownOf('max_num_seqs'),
+    max_model_len: shownOf('max_model_len'),
+    max_num_batched_tokens: taken('max_num_batched_tokens') ? shownOf('max_num_batched_tokens') : null,
+    num_speculative_tokens: taken('num_speculative_tokens') ? shownOf('num_speculative_tokens') : null,
+    ple_replicate: taken('ple_replicate') && hasPle(c, model) ? wireOf('ple_replicate', shownOf('ple_replicate')) : null,
+    kv_cache_memory: taken('kv_cache_memory') && (pool === KV_AUTO || Number.isInteger(pool)) ? pool : null,
+    kv_offload_gib: taken('kv_offload_gib') ? shownOf('kv_offload_gib') : null,
+    long_prefill_token_threshold: Number.isInteger(threshold) ? threshold : null,
+    kv_cache_dtype: dtype && dtype !== (profileOf(c, model).kv_cache_dtype || 'auto') ? dtype : null,
+  };
+}
+const selectionKey = (sel) => (sel ? JSON.stringify(SAVED_KEYS.map((k) => sel[k] === undefined ? null : sel[k])) : '');
+
+/** A saved selection in words: "Qwen3.8 27B · dense NVFP4 (uncensored) · concurrency 4 · context 131,072 · …" — each
+ *  knob as its field writes it, "catalog default" where it is null. */
+function selectionText(c, sel) {
+  const model = sel.model_choice;
+  const control = (key, v) => {
+    if (key === 'ple_replicate') return v === null ? PLE_DEFAULT : (v ? 1 : 0);
+    return v;
+  };
+  const words = [`${fmtSetting(c, 'model_choice', model)}${sel.uncensored === true ? ' (uncensored)' : ''}`];
+  for (const f of CLUSTER_FIELDS) {
+    if (f.key === 'model_choice' || !Object.prototype.hasOwnProperty.call(sel, f.key)) continue;
+    const v = sel[f.key];
+    // null is the model's own: the KV type its profile's (as the field writes it), anything else the catalog default.
+    const own = f.key === 'kv_cache_dtype' ? `profile (${profileOf(c, model).kv_cache_dtype || 'auto'})` : 'catalog default';
+    words.push(`${f.name} ${v === null && f.key !== 'ple_replicate' ? own : fmtSetting(c, f.key, control(f.key, v), model)}`);
+  }
+  return words.join(' · ');
+}
+
+/** The saved-default line and its two buttons: what is saved (or that the LB refused it, and why — no fallbacks: a
+ *  refused default is named, never quietly replaced), Save as default while the form is not it, Clear while one is
+ *  stored. An open confirm that no longer describes the form is withdrawn. */
+function renderSavedDefault(c, editable) {
+  const line = $('cluster-saved-default');
+  const save = $('cluster-save-default');
+  const clear = $('cluster-clear-default');
+  if (!line || !save || !clear) return;
+  const v = savedDefaultOf(c);
+  const refused = savedRefusal(c);
+  const stored = !!(c.saved_default);
+  if (refused) {
+    paint(line, `<b>Saved default refused</b> &middot; ${esc(refused)} &middot; the catalog's defaults apply until it `
+      + 'is cleared or saved again');
+  } else if (v) {
+    paint(line, `<b>Local default</b> &middot; ${esc(selectionText(c, v.settings))}<br><span class="cs-saved-who">`
+      + `${esc(savedWho(c))} &middot; stored as the next start at every gateway boot while the pair is off; `
+      + 'nothing starts by itself</span>');
+  } else {
+    paint(line, 'No local default &middot; boot and Start use the catalog defaults');
+  }
+  line.classList.toggle('bad', !!refused);
+  line.hidden = !editable && !stored;
+  const sel = editable ? savedSelection(c) : null;
+  const same = !!(v && sel && selectionKey(sel) === selectionKey(v.settings));
+  const bad = sel ? selectionProblem(c, clusterChanges(c)) : null;
+  save.hidden = !editable;
+  save.disabled = clusterBusy || !sel || same || !!bad;
+  save.title = !sel ? 'pick a model first' : same ? 'the form is the saved default'
+    : bad ? `fix this first: ${bad.why}` : "keep this form as this machine's default for this server: every gateway boot uses it while the pair is off";
+  clear.hidden = !editable || !stored;
+  clear.disabled = clusterBusy;
+  const box = $('cluster-default-confirm');
+  if (box && !box.hidden && (!editable || (box.dataset.kind === 'save' && box.dataset.key !== selectionKey(sel)))) {
+    closeDefaultConfirm();
+  }
+}
+
+/** Save as default and Clear both ask first, inline, in words that say exactly what is kept or forgotten. */
+function openDefaultConfirm(kind) {
+  const c = (lastStatus && theCluster(lastStatus)) || {};
+  const box = $('cluster-default-confirm');
+  if (!box || clusterBusy) return;
+  const sel = savedSelection(c);
+  if (kind === 'save') {
+    if (!sel) return;
+    $('cluster-default-confirm-title').textContent = 'Save this as this machine\'s default?';
+    $('cluster-default-confirm-text').textContent = `${selectionText(c, sel)}. Kept on this gateway for this server: `
+      + 'every field\'s "default" means it, "Use saved default" returns to it, and at every gateway start while the '
+      + 'pair is off it becomes the next start. It starts nothing.';
+    $('cluster-default-confirm-go').textContent = 'Save as local default';
+  } else {
+    $('cluster-default-confirm-title').textContent = 'Clear this machine\'s default?';
+    const v = savedDefaultOf(c);
+    $('cluster-default-confirm-text').textContent = `${v ? `${selectionText(c, v.settings)}. ` : ''}`
+      + 'The catalog\'s defaults apply again; the next start already stored is not changed.';
+    $('cluster-default-confirm-go').textContent = 'Clear local default';
+  }
+  box.dataset.kind = kind;
+  box.dataset.key = selectionKey(sel);
+  box.hidden = false;
+  $('cluster-default-confirm-cancel').focus();
+}
+function closeDefaultConfirm() {
+  const box = $('cluster-default-confirm');
+  if (!box || box.hidden) return;
+  box.hidden = true;
+  delete box.dataset.kind;
+  delete box.dataset.key;
+}
+/** POST the confirmed save or clear, say what was kept (or the LB's refusal, in its words), re-read the card. */
+async function sendDefault() {
+  const box = $('cluster-default-confirm');
+  const kind = box && box.dataset.kind;
+  const c = (lastStatus && theCluster(lastStatus)) || {};
+  const sel = savedSelection(c);
+  closeDefaultConfirm();
+  if (clusterBusy || !kind || (kind === 'save' && !sel)) return;
+  const say = $('cluster-saved-say');
+  clusterBusy = true;
+  renderBusy();
+  try {
+    const r = await fetch(`${clusterRoute()}/default${kind === 'clear' ? '/clear' : ''}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(kind === 'clear' ? {} : { settings: sel }),
+    });
+    if (!r.ok) throw new Error(await refusal(r));
+    const got = await r.json();
+    say.textContent = kind === 'clear'
+      ? (got.cleared ? 'Local default cleared: boot and Start use the catalog defaults' : 'There was no local default to clear')
+      : `Saved as local default · ${savedWho({ saved_default: got.saved_default }).replace(/^saved as this machine's default /, '')}`;
+    say.classList.remove('bad');
+  } catch (e) {
+    say.textContent = `${kind === 'clear' ? 'Not cleared' : 'Not saved'}: ${e.message}`;
+    say.classList.add('bad');
+  } finally {
+    say.hidden = false;
+    clusterBusy = false;
+    renderBusy();
+    await poll({ fresh: true });
+  }
 }
 
 /** Apply & restart asks first, in words that name the cost; Save for next start costs nothing, and goes. */
@@ -4316,8 +4675,7 @@ function clusterPrefillMeter(s, b) {
 /** The two token rows as a group of their own; what their numbers are is each meter's title, as it is
  *  for the two groups either side (`sm_fill_means`, `rates_means`). Nothing is drawn when this LB's
  *  status has no cluster server to read. */
-function clusterTokenGroup(s) {
-  const b = clusterBackend(s);
+function clusterTokenGroup(s, b) {
   if (!b) return '';
   return `<section class="sat-group sat-tokens" aria-label="what the pair is producing, in tokens"
       title="per engine: the pair's own counters, read off the head rank; prefill is the rate the GPUs computed at, so prefix-cache hits never inflate it">
@@ -4325,14 +4683,30 @@ function clusterTokenGroup(s) {
     </section>`;
 }
 
+/** One server's saturation block, or null where its groups or its view carry none. */
+const satOf = (s, view) => (tileGroupsOf(view).includes('saturation') ? figureOf(s, view, 'saturation') : null);
+
+/** SATURATION, per running server: the selected one's alone while it is the only one, a column each otherwise. */
 function renderSaturation(s) {
   const el = $('cluster-saturation');
   if (!el) return;
-  const sat = tileGroupsOf(theCluster(s)).includes('saturation') ? figureOf(s, theCluster(s), 'saturation') : null;
-  el.hidden = !sat;
+  const heads = columnHeads(s);
+  const one = satOf(s, theCluster(s));
+  const cols = heads.length > 1
+    ? heads.map((b) => ({ b, view: clusterViewOf(s, b) })).map((x) => ({ ...x, sat: satOf(s, x.view) })).filter((x) => x.sat)
+    : (one ? [{ b: clusterBackend(s), view: theCluster(s), sat: one }] : []);
+  el.hidden = !cols.length;
   const section = $('sat-section');          // the headed section it lives in, below the three parts
-  if (section) section.hidden = !sat;
-  if (!sat) return;
+  if (section) section.hidden = !cols.length;
+  el.dataset.n = String(cols.length);
+  if (!cols.length) return;
+  paint(el, heads.length > 1
+    ? cols.map((x) => `<section class="sat-col" aria-label="${esc(x.view.name)}: saturation"><h3 class="sat-name">${esc(x.view.name)}</h3>${
+      saturationHtml(s, x.view, x.b, x.sat)}</section>`).join('')
+    : saturationHtml(s, cols[0].view, cols[0].b, cols[0].sat));
+}
+
+function saturationHtml(s, view, head, sat) {
   const tone = SAT_TONE[sat.verdict] || 'warn';
   const hist = sat.history || {};
   // Each rank's graph is ITS box's ring off the hardware broadcast — five minutes of gpu_pct, per box.
@@ -4348,8 +4722,8 @@ function renderSaturation(s) {
   // WHOSE estimate it is, from the profile on the pair — the engine behind :8010 has not always been
   // vLLM since 2026-10-03, and this caption credited vLLM over a serving SGLang pair. The LB's own
   // `rates_means` still wins where it sends one; this is the page's fallback when it does not.
-  const ratesEngine = engineName((clusterModelInfo(s) || {}).engine) || 'the engine';
-  paint(el, `<div class="sat-verdict ${tone}" title="${esc(sat.because || '')}">
+  const ratesEngine = engineName((clusterModelInfo(s, view) || {}).engine) || 'the engine';
+  return `<div class="sat-verdict ${tone}" title="${esc(sat.because || '')}">
       <i class="diode ${tone}${tone === 'bad' || tone === 'warn' ? ' pulse' : ''}"></i>
       <span><b>${esc(sat.verdict)}</b></span>
     </div>
@@ -4359,7 +4733,7 @@ function renderSaturation(s) {
         <div class="sat-meters">${(sat.boxes || []).map((b) => rankMeter(b, hist, hw)).join('')}</div>
         ${rankGap(sat)}
       </section>
-      ${clusterTokenGroup(s)}
+      ${clusterTokenGroup(s, head)}
       <section class="sat-group" aria-label="the engine's estimate, per box used"
         title="${esc(sat.rates_means || `per GPU: ${ratesEngine}'s analytical estimate, ${from}; the same for both ranks by construction, not measured per box`)}">
         <div class="sat-meters">
@@ -4371,7 +4745,7 @@ function renderSaturation(s) {
       </section>
     </div>
     <div class="sat-foot"${sat.window_widened ? ` title="${esc(sat.window_widened)}"` : ''}>${totals.length
-      ? `${esc(String(sat.gpu_count))} GPUs &middot; ${esc(totals.join(' · '))}` : 'per GPU'}${over}</div>`);
+      ? `${esc(String(sat.gpu_count))} GPUs &middot; ${esc(totals.join(' · '))}` : 'per GPU'}${over}</div>`;
 }
 
 /** Replace an element's markup only when it CHANGED. #cluster-state is a live region: writing
@@ -4484,6 +4858,107 @@ function startProblem(c) {
   return selectionProblem(c, clusterChanges(c).filter((ch) => KNOBS.includes(ch.key)));
 }
 
+// ── clear KV ────────────────────────────────────────────────────────────────────
+// What a server caches for prefixes no request holds, dropped by hand (kv_retention.py; POST /lb/clusters/<name>/kv/clear).
+// Operator, 2026-12-02: "clear all, 25%, 50%, or older than 15min, 30min". THE SCOPE is picked first, from the LB's
+// menu (`kv_retention.scopes`, kv_scope.py MENU): all, or by LAST USE — the least used share, or what went unused for
+// some minutes. A scope the server cannot drop (its engine, or a build without the last-use route) is a disabled box,
+// the reasons in the line under the boxes; the LB refuses it too, and never clears everything in its place.
+const KV_CLEAR_HOLD_MS = 3000;
+/** This page's last refusal, by cluster name, in the LB's words. */
+const kvClearSay = {};
+
+/** The scope boxes' options: the value, then what kind of scope it is (`syncSegments` draws "head · qualifier"). */
+function kvScopeOptions(k) {
+  const text = (s) => (s.scope === 'all' ? 'all'
+    : isNum(s.scope.share) ? `${Math.round(s.scope.share * 100)} % · least used` : `${s.scope.idle_min} min · unused`);
+  return ((k || {}).scopes || []).map((s) => ({ value: s.key, text: text(s), disabled: !!s.refused, title: s.refused || '' }));
+}
+
+/** The button, the line under it, the scope a hold drops and why the others cannot be: shown only where the LB says
+ *  the cache can be dropped and the server serves. `pick`: the box picked (a key). A pick the LB refuses, or one it
+ *  does not offer, is NEVER replaced by `all` (no fallbacks): the button is disabled, says why, and has no scope. */
+function kvClearOf(c, live, now, refused, pick) {
+  const k = (c || {}).kv_retention;
+  const shown = !!k && k.refused === '' && !!live;
+  const scopes = (k || {}).scopes || [];
+  const picked = scopes.find((s) => s.key === pick);
+  const chosen = picked && !picked.refused ? picked : null;
+  const noScope = chosen ? '' : picked ? picked.refused : `the LB offers no scope "${pick}" for this server`;
+  const opts = kvScopeOptions(k);
+  const byWhy = new Map();
+  opts.filter((o) => o.disabled).forEach((o) => byWhy.set(o.title, [...(byWhy.get(o.title) || []), o.text.split(' · ')[0]]));
+  const why = [...byWhy].map(([w, heads]) => `${heads.join(' · ')}: ${w}`).join('; ');
+  const last = (k || {}).last;
+  const tok = (n) => `${fmtTokens(n)} tok`;
+  const lastSay = !last ? '' : last.evicted
+    ? [last.scope, `GPU ${tok(last.evicted.device_tokens || 0)}`, `RAM ${tok(last.evicted.host_tokens || 0)}`,
+      `disk ${fmtInt(last.evicted.disk_files || 0)} files`, `${fmtAge(now - last.at)} ago`].join(' · ')
+    : `${last.dropped.join(' + ')}${isNum(last.cached_tokens) ? ` · ${(last.cached_tokens / 1e6).toFixed(2)}M tokens` : ''}`
+      + ` · ${fmtAge(now - last.at)} ago`;
+  const say = !shown ? '' : refused ? refused : noScope
+    || lastSay || (isNum(k.idle_clear_hours) ? `drops what went unused ${k.idle_clear_hours} h` : '');
+  const named = chosen || picked;
+  const label = k && k.clearing ? 'Clearing KV…' : !named || named.key === 'all' ? 'Clear KV' : `Clear KV · ${named.label}`;
+  return { shown, disabled: !!(k && k.clearing) || !chosen, label, say, scope: chosen ? chosen.scope : null,
+           why: shown ? why : '' };
+}
+
+async function clearKv(name, scope) {
+  delete kvClearSay[name];
+  try {
+    const r = await fetch(`/lb/clusters/${encodeURIComponent(name)}/kv/clear`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope }) });
+    if (r.status !== 200) kvClearSay[name] = await refusal(r);
+  } catch (e) {
+    kvClearSay[name] = e.message;
+  }
+  poll({ fresh: true });
+}
+
+/** The box picked: the scope select's value — "all" while nothing is picked yet (a fresh page's select is empty
+ *  before its first options). An initial selection, shown as picked; a refused pick is never replaced by it. */
+function kvPicked() {
+  const pick = $('kv-clear-scope');
+  return pick && pick.value ? pick.value : 'all';
+}
+
+/** The scope a hold of Clear KV drops for `c` now: the picked box, unless the LB refuses it. */
+function kvClearScope(c, s) {
+  return kvClearOf(c, (headOf(s, c) || {}).live, (s || {}).now, kvClearSay[c.name], kvPicked()).scope;
+}
+
+function renderKvClear(c, s) {
+  const btn = $('kv-clear');
+  const say = $('kv-clear-say');
+  const pick = $('kv-clear-scope');
+  const why = $('kv-clear-why');
+  if (!btn || !say) return;
+  const k = kvClearOf(c, (headOf(s, c) || {}).live, (s || {}).now, kvClearSay[c.name], kvPicked());
+  btn.hidden = !k.shown;
+  setHold(btn, k.label, k.disabled);
+  say.textContent = k.say;
+  say.hidden = !k.say;
+  say.classList.toggle('bad', !!kvClearSay[c.name]);
+  if (pick) {
+    const key = (scope) => (scope === 'all' ? 'all' : isNum(scope.share) ? `share:${scope.share}` : `idle:${scope.idle_min}`);
+    // REWRITING THE OPTIONS RESETS A <select> to its first enabled one ("all"): the pick is read before and put back
+    // after, so a refused pick survives every poll — read once, the next poll had it back on "all".
+    const was = pick.value;
+    pick.innerHTML = kvScopeOptions(c.kv_retention).map((o) => `<option value="${esc(o.value)}"`
+      + `${o.disabled ? ' disabled' : ''}${o.title ? ` title="${esc(o.title)}"` : ''}>${esc(o.text)}</option>`).join('');
+    pick.value = k.scope !== null ? key(k.scope) : was;    // a refused pick stays picked: the line says why
+    pick.disabled = !!(c.kv_retention && c.kv_retention.clearing);
+    const wrap = pick.closest ? pick.closest('.kv-scope') : null;
+    if (wrap) wrap.hidden = !k.shown;
+    syncSegments(['kv-clear-scope']);     // an observed node's card draws no settings, so no other sync reaches it
+  }
+  if (why) {
+    why.textContent = k.why;
+    why.hidden = !k.why;
+  }
+}
+
 /** THE ONE PRIMARY ACTION for the state — Stop exactly while the switch is on, Start otherwise — and the
  *  one line under it: why it cannot be held, or what holding it does. Never the detail again. */
 function renderPrimary(c) {
@@ -4582,6 +5057,7 @@ function renderCluster(s) {
   $('cluster-boxes-more').hidden = observed || local;
   if (!local) LOCAL_LINES.forEach((id) => { const el = $(id); if (el) el.hidden = true; });
   renderApplier(c);
+  renderKvClear(c, s);
   if (observed) {
     renderObservedSettings(c, s);
     renderPrimary(c);
@@ -4717,6 +5193,7 @@ async function postCluster(body) {
     CLUSTER_FIELDS.concat(LOCAL_FIELDS).forEach((f) => { const el = $(f.id); if (el) delete el.dataset.dirty; });
     document.querySelectorAll('[id^="cluster-set-"]').forEach((el) => { delete el.dataset.dirty; });
     estimateShown = null;               // the stored selection's own estimate takes over again
+    estimateRefused = null;
   } catch (e) {
     showClusterError(e.message);        // the edits stay in their fields, to be fixed and sent again
   } finally {
@@ -5215,7 +5692,7 @@ function requestRow(r, eng, kill) {
 function requestParts(r, eng, kill) {
   const key = r.state || r.outcome;
   const decode = decodeCell(r);
-  const last = `<span class="rq-num" title="since the last byte · keepalives">${dash(r.last_byte_s, fmtDuration)}`
+  const last = `<span class="rq-num rq-last" title="since the last byte · keepalives">${dash(r.last_byte_s, fmtDuration)}`
     + `${r.keepalives ? `<i>·</i>${fmtInt(r.keepalives)} ka` : ''}</span>`;
   return { title: `age ${fmtDuration(r.age_s) || '—'}`,
     state: (kill ? killBadge(kill) : stateBadge(key, r)) + `<span class="rq-phase">${dash(r.phase_s, fmtDuration)}</span>`,
@@ -5319,7 +5796,7 @@ const prioPending = new Set();
 async function togglePriority(id, active) {
   if (prioPending.has(id)) return;
   prioPending.add(id);
-  const row = [...(($('requests-live') || {}).children || [])].find((el) => el.dataset && el.dataset.id === id);
+  const row = liveRowOf(id);
   if (row && row.rowData) paintRequest(row);
   let said;
   try {
@@ -5339,7 +5816,7 @@ async function togglePriority(id, active) {
 
 function setKill(id, k) {
   kills.set(id, k);
-  const row = [...(($('requests-live') || {}).children || [])].find((el) => el.dataset && el.dataset.id === id);
+  const row = liveRowOf(id);
   if (row && row.rowData) paintRequest(row);
   const say = $('requests-kill-say');
   if (say) say.textContent = `request ${id}: ${k.phase === 'killing' ? 'killing…' : k.text}`;
@@ -5377,12 +5854,12 @@ function recentRow(r) {
 function finishedCells(r) {
   return { decode: `<span class="rq-num" title="output tokens (the engine's count) · decode tok/s">`
     + `${dash(r.output_tokens, fmtInt)}${isNum(r.decode_tok_s) ? `<i>·</i>${r.decode_tok_s.toFixed(1)} tok/s` : ''}</span>`,
-  last: r.why ? `<span class="rq-why" title="${esc(r.status != null ? `HTTP ${r.status}` : '')}">${esc(r.why)}</span>`
-    : `<span class="rq-stop" title="stop reason · HTTP ${esc(r.status)}">${esc(r.stop_reason || '—')}</span>` };
+  last: r.why ? `<span class="rq-why rq-last" title="${esc(r.status != null ? `HTTP ${r.status}` : '')}">${esc(r.why)}</span>`
+    : `<span class="rq-stop rq-last" title="stop reason · HTTP ${esc(r.status)}">${esc(r.stop_reason || '—')}</span>` };
 }
 
 /** The finished table's head: its decode column is the engine's output count, its last the stop reason. */
-const RECENT_HEAD = '<div class="rq-row rq-head" aria-hidden="true"><span class="rq-state">state</span><span>client</span><span class="rq-model">model</span><span class="rq-msgs" title="messages / tools">msg/tool</span><span title="prompt tokens · cached share">prompt</span><span title="time to first byte: queue + prefill">ttft</span><span title="output tokens (the engine count) · decode tok/s">output</span><span class="rq-split" title="thinking share · tool_use blocks">split</span><span title="stop reason, or why it failed">stop</span><span class="rq-box">box</span><span>text</span></div>';
+const RECENT_HEAD = '<div class="rq-row rq-head" aria-hidden="true"><span class="rq-state">state</span><span>client</span><span class="rq-model">model</span><span class="rq-msgs" title="messages / tools">msg/tool</span><span title="prompt tokens · cached share">prompt</span><span title="time to first byte: queue + prefill">ttft</span><span title="output tokens (the engine count) · decode tok/s">output</span><span class="rq-split" title="thinking share · tool_use blocks">split</span><span class="rq-last" title="stop reason, or why it failed">stop</span><span class="rq-box">box</span><span>text</span></div>';
 
 /** The GATEWAY's count: its relays in flight to the server(s) this card shows — every row state, listed or past the
  *  cap; held turns (sent to no server) are not among them. One definition, for the head and the note. */
@@ -5498,10 +5975,58 @@ function lingerParts(r) {
     cells: '<span class="rq-num rq-wait"></span>' + requestCells(r, f.decode, f.last) };
 }
 
+/** THE SERVERS SIDE BY SIDE: the heads of every running or starting server, in the run's order. */
+function columnHeads(s) {
+  const names = Object.keys((s || {}).clusters || {});
+  if (!names.length) return [];
+  const heads = visibleBackends(s).filter((b) => b.kind === 'cluster');
+  return names.map((n) => heads.find((b) => b.cluster === n)).filter(Boolean);
+}
+
+/** The ids of one server's request card: the static card's own (the selected server's), or that server's copy. */
+const rqId = (part, name) => (name ? `requests-${part}-${name}` : `requests-${part}`);
+/** The other servers' cards: the static card's parts under their own ids. Rebuilt only when the servers change. */
+function requestsCopy(name) {
+  const n = esc(name);
+  // The static table's own header row: one definition of the columns.
+  const first = $('requests-live').querySelector('.rq-head');
+  const headRow = first ? first.outerHTML : '';
+  return `<section id="lb-requests-${n}" class="card requests" aria-label="${n}: requests">
+    <div class="card-head rq-top"><h2 class="rq-title">Requests &middot; ${n}</h2><div id="${rqId('counts', n)}" class="rq-counts"></div></div>
+    <p id="${rqId('gap', n)}" class="rq-gap"></p>
+    <div class="rq-scroll"><div id="${rqId('live', n)}" class="rq-table" aria-label="${n}: requests the engine is working on">${headRow}</div></div>
+    <details id="${rqId('recent', n)}" class="rq-recent" hidden><summary id="${rqId('recent-sum', n)}"></summary>
+      <div class="rq-scroll"><div id="${rqId('recent-list', n)}" class="rq-table rq-finished" aria-label="${n}: finished requests"></div></div></details>
+  </section>`;
+}
+/** The servers whose request card is a copy, as last drawn. */
+let rqCopies = [];
+/** A live row by its request, in whichever server's table it is. */
+const liveRowOf = (id) => [null, ...rqCopies].flatMap((n) => [...(($(rqId('live', n)) || {}).children || [])])
+  .find((el) => el.dataset && el.dataset.id === id);
+
+/** REQUESTS, per server: the selected server's in the static card, every other running one's in its own beside it. */
 function renderRequests(s) {
+  const selected = headOf(s, theCluster(s));
+  const heads = columnHeads(s);
+  const others = heads.length > 1 ? heads.filter((b) => b !== selected) : [];
+  const names = others.map((b) => b.cluster);
+  const more = $('lb-requests-more');
+  if (more && names.join('\u0001') !== rqCopies.join('\u0001')) more.innerHTML = names.map(requestsCopy).join('');
+  rqCopies = names;
+  const cols = $('lb-requests-cols');
+  if (cols) cols.dataset.n = String(1 + others.length);
+  const title = $('requests-title');
+  if (title) title.textContent = others.length && selected ? `Requests · ${selected.cluster}` : 'Requests';
+  renderRequestsOf(s, selected, null);
+  others.forEach((b) => renderRequestsOf(s, b, b.cluster));
   const card = $('lb-requests');
+  if (cols && card) cols.hidden = card.hidden && !others.length;
+}
+
+function renderRequestsOf(s, head, name) {
+  const card = $(name ? `lb-requests-${name}` : 'lb-requests');
   if (!card) return;
-  const head = headOf(s, theCluster(s));
   let q = scopeQueue((s || {}).queue, head ? head.url : null);
   card.hidden = !q;
   if (!q) return;
@@ -5511,10 +6036,10 @@ function renderRequests(s) {
   q = Object.assign({}, q, { engine: eng && Object.assign({}, eng, {
     waiting_capacity: (q.engine || {}).waiting_capacity, waiting_deferred: (q.engine || {}).waiting_deferred }) });
   decodeHow = (q.decode || {}).derived || null;
-  paint($('requests-counts'), requestCounts(q));
-  const gap = $('requests-gap');
+  paint($(rqId('counts', name)), requestCounts(q));
+  const gap = $(rqId('gap', name));
   if (gap) paint(gap, engineGap(q));
-  const host = $('requests-live');
+  const host = $(rqId('live', name));
   const kids = [...host.children];
   const fixed = kids.filter((el) => !el.dataset.id).length;          // the table's head row, first
   const have = new Map(kids.filter((el) => el.dataset.id).map((el) => [el.dataset.id, el]));
@@ -5565,10 +6090,10 @@ function renderRequests(s) {
     .forEach((el) => host.insertBefore(el, host.children[was.get(el)] || null));
   const shownLive = new Set(ended.map((r) => r.id));
   const recent = (q.recent || []).filter((r) => !shownLive.has(r.id));
-  const fold = $('requests-recent');
+  const fold = $(rqId('recent', name));
   if (fold) fold.hidden = !recent.length;
-  paint($('requests-recent-sum'), recentSummary(recent));
-  paint($('requests-recent-list'), recent.length ? RECENT_HEAD + recent.map(recentRow).join('') : '');
+  paint($(rqId('recent-sum', name)), recentSummary(recent));
+  paint($(rqId('recent-list', name)), recent.length ? RECENT_HEAD + recent.map(recentRow).join('') : '');
 }
 
 /** The cluster card's ONE state. Held (both parks ours, both ranks of this generation up, the
@@ -5911,6 +6436,7 @@ function serverCard(s, b) {
       ${kvTile(s, b, hist)}
       ${kvOffloadOf(b) ? kvRamTile(s, b, hist) : ''}
     </div>` : ''}
+    ${figures && !speech ? kvDiskRow(b, c) : ''}
     ${b.live && speech ? speechStats(b, c, c.up_since, s.now) : ''}
     ${b.live && !speech ? engineStats(b, !!sat, hist, (info || {}).draftMethod, c.up_since, s.now) : ''}
     ${sat ? ceilingTiles(sat, rankLink(c)) : ''}
@@ -5925,7 +6451,34 @@ function serverCard(s, b) {
  *  quiet poll moves nothing. */
 function renderServers(s) {
   const head = headOf(s, theCluster(s));
-  paint($('lb-servers'), visibleBackends(s).filter((b) => head && b === head).map((b) => serverCard(s, b)).join(''));
+  const heads = columnHeads(s);
+  const shown = heads.length > 1 ? [head, ...heads.filter((b) => b !== head)].filter((b) => heads.includes(b))
+    : visibleBackends(s).filter((b) => head && b === head);
+  const host = $('lb-servers');
+  if (host) host.dataset.n = String(shown.length);
+  paint(host, shown.map((b) => serverCard(s, b)).join(''));
+}
+
+/** One DECLARED server's state: running, loading with its own count, or why it is not in this run. */
+function serverStateRow(s, d) {
+  const c = ((s || {}).clusters || {})[d.name];
+  const state = c ? String(c.state || 'unknown') : 'not in this run';
+  const tone = c ? ({ off: 'off', running: 'ok', failed: 'bad' }[state] || 'warn') : 'off';
+  const pass = c && state === 'starting' ? loadPassesOf(c).slice(-1)[0] : null;
+  const phase = c && state === 'starting' ? (c.loading || {}).phase : '';
+  const bar = pass ? `<progress value="${pass.completed}" max="${pass.total}" aria-label="${esc(d.name)} loading"></progress>` : '';
+  const said = pass ? `${esc(pass.name || 'shards')} ${pass.completed} / ${pass.total}` : esc(phase || '');
+  return `<li data-server="${esc(d.name)}" title="${esc((c || {}).detail || '')}"><i class="diode ${tone}" aria-hidden="true"></i>`
+    + `<b>${esc(d.name)}</b><span class="ss-state">${esc(state)}</span>${bar}<span class="ss-said">${said}</span></li>`;
+}
+
+/** THE SIDEBAR'S SERVERS: every one the fleet declares, with several declared. */
+function renderServerStates(s) {
+  const host = $('server-states');
+  if (!host) return;
+  const list = Array.isArray((s || {}).declared) ? s.declared : [];
+  host.hidden = list.length < 2;
+  paint(host, host.hidden ? '' : list.map((d) => serverStateRow(s, d)).join(''));
 }
 
 /* ── THE SWARM ────────────────────────────────────────────────────────────────────────────────
@@ -6364,7 +6917,7 @@ async function poll({ fresh = false } = {}) {
  *  Cluster section's tiles (its marks), the fleet's figures. */
 function renderStatus(s) {
   setTimeAxis(s);
-  renderAlert(s); renderCluster(s); renderSwarm(s); renderQueued(s); renderServers(s);
+  renderAlert(s); renderCluster(s); renderServerStates(s); renderSwarm(s); renderQueued(s); renderServers(s);
   // The server tabs (clusters.js, loaded before this file); the guard is for the node harnesses that load
   // gateway.js alone (tests/*.node.js).
   if (typeof renderClusters === 'function') renderClusters(s);
@@ -7090,9 +7643,21 @@ function keysRender(onKeyRoute) {
 
 if ($('cluster-panel')) {
   holdButton($('cluster-toggle'), 5000, toggleCluster);
+  holdButton($('kv-clear'), KV_CLEAR_HOLD_MS, () => {
+    const c = theCluster(lastStatus);
+    const scope = c.name ? kvClearScope(c, lastStatus) : null;
+    if (scope !== null) clearKv(c.name, scope);            // no scope the LB takes: nothing is sent
+  });
+  const kvPick = $('kv-clear-scope');
+  if (kvPick) kvPick.addEventListener('change', () => renderKvClear(theCluster(lastStatus), lastStatus));
   initModelPicker();                     // the combobox over #cluster-model, which the listeners below watch
   $('cluster-apply').addEventListener('click', applyClicked);
   $('cluster-defaults').addEventListener('click', useDefaults);
+  $('cluster-save-default').addEventListener('click', () => openDefaultConfirm('save'));
+  $('cluster-clear-default').addEventListener('click', () => openDefaultConfirm('clear'));
+  $('cluster-default-confirm-go').addEventListener('click', sendDefault);
+  $('cluster-default-confirm-cancel').addEventListener('click', closeDefaultConfirm);
+  $('cluster-default-confirm').addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDefaultConfirm(); });
   $('cluster-confirm-go').addEventListener('click', () => sendSettings(true));
   $('cluster-confirm-cancel').addEventListener('click', closeConfirm);
   $('cluster-confirm').addEventListener('keydown', (e) => { if (e.key === 'Escape') closeConfirm(); });

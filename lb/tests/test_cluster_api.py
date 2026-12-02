@@ -243,6 +243,12 @@ def test_the_catalog_is_offered_even_where_no_cluster_is_configured(served):
 
 # ── the estimate, before anything is started (M8) ─────────────────────────────
 
+def test_an_estimate_with_sglangs_tier_and_no_buffer_named_is_refused_naming_the_rank(served):
+    _, proxy = served(hub_setup=free_memory())
+    status, body = call(proxy, "GET", "/lb/cluster/estimate?model_choice=qwen3.8-27b-sglang-dflash2&kv_offload_gib=64")
+    assert status == 400 and "box-a" in str(body) and "kv_offload" in str(body), (status, body)
+
+
 def test_the_estimate_sizes_a_selection_per_box_before_anything_is_started(served):
     """The operator's question: what will this model, at this concurrency and context, take per box?"""
     _, proxy = served(hub_setup=free_memory())

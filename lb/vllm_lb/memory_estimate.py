@@ -78,7 +78,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from vllm_lb.catalog import CLUSTER_MODE, RANK_ROLES, ModelSpec
+from vllm_lb.catalog import CLUSTER_MODE, RANK_ROLES, SGLANG, ModelSpec
+from vllm_lb.engine_library import engine
 
 GIB = 1024 ** 3
 CLASSIC_MEMORY = "set by broker_parrot"
@@ -403,13 +404,25 @@ class MemoryEstimate:
                 "warnings": [{"code": c, "message": self.message(c), "scope": self.scope(c)} for c in self.codes]}
 
 
+def sglang_tier_gib(ram_gb: int) -> float:
+    """What SGLang's disk tier with a `ram_gb` buffer (--hicache-size) takes of the box's RAM, in GiB: the buffer as
+    its host pools grow it (`tier_ram_factor`: the drafter's and the Mamba state's pools beside the target's) PLUS the
+    reserve it insists stays free beside them (`tier_host_reserve_gib`). The reserve is no allocation, but a pool is
+    refused unless it is there: a start that leaves less than pools + reserve free after the device pool is a rank
+    that loads for two minutes and exits (generation 398, 2026-12-02: the gate counted 102.1 GiB of 112.2, SGLang
+    found 0.00 GB for its draft pool). Charged as memory, it shrinks an auto pool and refuses a pin that leaves no room."""
+    sglang = engine(SGLANG)
+    return ram_gb * sglang.tier_fact("tier_ram_factor") * 1e9 / GIB + sglang.tier_fact("tier_host_reserve_gib")
+
+
 def estimate_memory(spec: ModelSpec | None, *, box: str, role: str, max_num_seqs: int, max_model_len: int, tp: int,
                     available_gib: float | None, floor_gib: float, margin_gib: float,
                     actual_used_gib: float | None = None, speculative: bool | None = None,
                     max_num_batched_tokens: int | None = None,
                     ple_replicate: bool | None = None, kv_cache_memory: int | None = None,
                     start_headroom_gib: float = 0.0, launched_gib: float | None = None,
-                    engine_blocks: int | None = None, kv_cache_dtype: str | None = None) -> MemoryEstimate:
+                    engine_blocks: int | None = None, kv_cache_dtype: str | None = None,
+                    tier_ram_gb: int = 0) -> MemoryEstimate:
     """One box's MemoryEstimate for a cluster selection. Refuses what it cannot estimate — a spec with no cluster
     LaunchProfile or MemoryFootprint (classic vLLM: set by broker_parrot), or a role no rank has.
 
@@ -425,7 +438,9 @@ def estimate_memory(spec: ModelSpec | None, *, box: str, role: str, max_num_seqs
     uncharged, so every caller resolves it rather than passing what the operator happened to type.
     `start_headroom_gib`: the gateway's policy for what a start must LEAVE free; 0 charges nothing extra.
     `launched_gib`: what the box had free when its rank LAUNCHED, once it has; `leaves_gib` is then measured
-    from it, because `available_gib` already has the rank in it."""
+    from it, because `available_gib` already has the rank in it.
+    `tier_ram_gb`: the RAM buffer of this launch's disk tier on this box (`cluster_defaults.tier_ram_gb`); charged for
+    SGLang, whose tier has one."""
     profile = spec.profile(CLUSTER_MODE) if spec is not None else None
     if spec is None or profile is None or spec.memory is None:
         raise ValueError(f"{CLASSIC_MEMORY}: {spec.id if spec is not None else 'no model'} has no cluster "
@@ -457,7 +472,9 @@ def estimate_memory(spec: ModelSpec | None, *, box: str, role: str, max_num_seqs
                  and (speculative if speculative is not None else profile.num_speculative_tokens > 0) else 0.0),
         kv_needed_gib=max_num_seqs * (max_model_len * m.kv_bytes_per_token / GIB + m.seq_state_gib),
         kv_pinned_gib=pin / GIB if pin else None,
-        overhead_gib=float(profile.overhead_gib[role]), kv_bytes_per_token=m.kv_bytes_per_token,
+        overhead_gib=float(profile.overhead_gib[role])
+        + (sglang_tier_gib(tier_ram_gb) if tier_ram_gb and profile.engine == SGLANG else 0.0),
+        kv_bytes_per_token=m.kv_bytes_per_token,
         needed_tokens=max_num_seqs * max_model_len, available_gib=available_gib, floor_gib=floor_gib,
         margin_gib=margin_gib, actual_used_gib=actual_used_gib,
         max_num_batched_tokens=None if max_num_batched_tokens is None else int(max_num_batched_tokens),

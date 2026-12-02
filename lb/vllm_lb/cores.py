@@ -69,18 +69,24 @@ _DENSE_27B = {
     "attn_flops_per_ctx_token": 196_608.0,
 }
 
+#: FLASH-NEXT'S SHARED FLOP SHAPE (48 layers, hidden 2560, 512 experts top-10, expert intermediate 640): the same checkpoint
+#: family on every engine that runs it, stated once — a row below adds only what its export changes.
+_FLASH_NEXT = {
+    "experts": 512, "top_k": 10,
+    "flops_per_token": 3.995e9,         # qkv + out projections + routed experts, 48 layers
+    "flops_per_logit": 0.636e9,         # lm_head, per token that needs logits
+    "draft_bytes": 0.0, "draft_flops": 0.0, "draft_block": 1, "attn_flops_per_ctx_token": 0.0,
+}
+
 SHAPES = {
     # Checkpoint + config.json (memory note vllm-mfu-estimator-overcounts-attention): 48 layers, hidden
     # 2560, 512 experts top-10, expert intermediate 640 (320 a rank), 12 + 1 q/kv heads a rank × 256,
     # vocab 248,320 (half a rank). Sparse attention (2,048 keys) and the drafter are left out: under 10 %.
     "qwen3.8-flash-next-hibrid48": {
+        **_FLASH_NEXT,
         "precision": "nvfp4",               # the routed experts' GEMMs (FLASHINFER_CUTLASS nvfp4) dominate the FLOPs
-        "experts": 512, "top_k": 10,
         "expert_bytes": 34.0e9,             # routed expert weights a rank
         "fixed_bytes": 1.1e9,               # attention projections + lm_head a rank, read every step
-        "flops_per_token": 3.995e9,         # qkv + out projections + routed experts, 48 layers
-        "flops_per_logit": 0.636e9,         # lm_head, per token that needs logits
-        "draft_bytes": 0.0, "draft_flops": 0.0, "draft_block": 1, "attn_flops_per_ctx_token": 0.0,
         "step_fit": STEP_FIT,
     },
     # THE SAME FLASH-NEXT CHECKPOINT, SERVED BY SGLANG (catalog `qwen3.8-flash-next-sglang`, 2026-10-05).
@@ -96,13 +102,10 @@ SHAPES = {
     # same checkpoint; charging it here and not there would make the two profiles' tiles differ for a
     # reason that is not real.
     "qwen3.8-flash-next-sglang": {
+        **_FLASH_NEXT,
         "precision": "nvfp4",               # the same checkpoint: its experts' GEMMs are nvfp4
-        "experts": 512, "top_k": 10,
         "expert_bytes": 34.0e9,             # routed expert weights a rank
         "fixed_bytes": 1.1e9,               # attention projections + lm_head a rank, read every step
-        "flops_per_token": 3.995e9,         # qkv + out projections + routed experts, 48 layers
-        "flops_per_logit": 0.636e9,         # lm_head, per token that needs logits
-        "draft_bytes": 0.0, "draft_flops": 0.0, "draft_block": 1, "attn_flops_per_ctx_token": 0.0,
         # NOT MEASURED, for the same reason the dense SGLang row below says so: a step time is a
         # measurement on an ENGINE, and this pair has never run these weights on SGLang. Carries the
         # table's shared prior until the first 15-minute generation's (steps_s, tokens_step) probes can be
@@ -120,26 +123,20 @@ SHAPES = {
     # both, and with it the tiles price a pass from there; these two serve only a window with no traffic.
     # step_fit: the table's shared prior, never measured on this engine.
     "qwen3.8-flash-next-tensorfold-nvfp4": {
+        **_FLASH_NEXT,
         "precision": "nvfp4",               # NVFP4 x NVFP4 in the experts ("checkpoint" precision, the native default)
-        "experts": 512, "top_k": 10,
         "expert_bytes": 34.0e9,             # routed expert weights a rank, at NVFP4's width
         "fixed_bytes": 5.10e9,              # bf16 projections, hyper-connections, router, shared expert, lm_head a rank
-        "flops_per_token": 3.995e9,         # qkv + out projections + routed experts, 48 layers
-        "flops_per_logit": 0.636e9,         # lm_head, per token that needs logits
-        "draft_bytes": 0.0, "draft_flops": 0.0, "draft_block": 1, "attn_flops_per_ctx_token": 0.0,
         "step_fit": STEP_FIT,
     },
     # TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP (rev 2b170fa6): MLX affine 4-bit, one fp16 scale and one fp16 bias per
     # 32 weights = 5 bits = 0.625 B a weight against NVFP4's 0.5625, so the expert bytes scale by 10/9 (34.0e9 ->
     # 37.8e9). Its GEMMs dequantise to bf16 ("prompts: bf16 activations", the spike's rank 0), so the ceiling is bf16's.
     "qwen3.8-flash-next-tensorfold-mlx-mtp": {
+        **_FLASH_NEXT,
         "precision": "bf16",
-        "experts": 512, "top_k": 10,
         "expert_bytes": 37.8e9,             # 34.0e9 x 0.625 / 0.5625
         "fixed_bytes": 1.1e9,               # NOT re-derived for the MLX layout: the NVFP4 rows' figure
-        "flops_per_token": 3.995e9,
-        "flops_per_logit": 0.636e9,
-        "draft_bytes": 0.0, "draft_flops": 0.0, "draft_block": 1, "attn_flops_per_ctx_token": 0.0,
         "step_fit": STEP_FIT,
     },
     # nvidia/Qwen3.8-27B-NVFP4 served with its own in-checkpoint MTP head, on vLLM. Per rank, off the three

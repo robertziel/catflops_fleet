@@ -295,10 +295,19 @@ def test_the_pair_publishes_each_models_dtype_choices_for_its_cards():
     assert "sm_121" in dense["nvfp4"]["refused"]
 
 
-def test_the_catalogs_sglang_default_is_tp_ranks_own():
+def test_an_sglang_profile_states_its_kv_dtype_and_tp_rank_fills_none_in():
+    """The engine's settings have one place, the row: a profile that leaves one out does not load, and tp-rank refuses."""
+    import json
     from tests.test_tp_rank import TP_RANK
-    from vllm_lb.catalog import SGLANG_KV_CACHE_DTYPE
-    assert f"$(engine_arg kv_cache_dtype {SGLANG_KV_CACHE_DTYPE})" in TP_RANK.read_text()
+    from vllm_lb.catalog import SGLANG_REQUIRED_ARGS, ModelCatalog, document
+    script = TP_RANK.read_text()
+    for key in SGLANG_REQUIRED_ARGS:
+        assert f"engine_req {key}" in script, key
+        doc = json.loads(json.dumps(document()))
+        row = next(m for m in doc["models"] if m["id"] == "qwen3.8-27b-sglang-dflash2")
+        row["launch"]["cluster"]["engine_args"].pop(key)
+        with pytest.raises(ValueError, match=f"must state.*{key}"):
+            ModelCatalog.from_dict(doc)
 
 
 def test_the_estimate_prices_the_selection_at_its_dtype_and_refuses_one_it_cannot_run(served):  # noqa: F811
@@ -478,3 +487,49 @@ def test_a_model_with_its_own_backend_is_sent_no_library_backend():
     """vLLM selects QWEN4_EXP_QSA_TRITON for the model itself: sending --attention-backend would override it."""
     env = launch_env(shipped().get("qwen3.8-flash-next-hibrid48"), kv_cache_dtype="nvfp4")
     assert env["CLUSTER_KV_CACHE_DTYPE"] == "nvfp4" and "CLUSTER_ATTENTION_BACKEND" not in env
+
+
+def _without_drafter():
+    """The dflash2 row as a profile that has no speculative decoding at all."""
+    import dataclasses
+    spec = shipped().get(SGLANG)
+    name, profile = next((k, p) for k, p in spec.launch.items() if p is spec.profile("cluster"))
+    plain = dataclasses.replace(profile, speculative_config=None, draft_path=None)
+    return dataclasses.replace(spec, launch={**spec.launch, name: plain})
+
+
+def test_an_sglang_profile_without_speculation_launches_with_no_drafter_flag(box_a, ssh):      # noqa: F811
+    """No depth was sent for it, and tp-rank (which fills nothing in) refused the launch."""
+    import json
+    from vllm_lb.cluster_exec import launch_env
+    spec = _without_drafter()
+    assert json.loads(launch_env(spec)["CLUSTER_ENGINE_ARGS"])["draft_tokens"] == 0
+    models = box_a.place_checkpoint(box_a.home / "models", name=spec.name)
+    ex, host = ssh.executor(env={**LIVE_BOX_ENV, "CLUSTER_MODELS_DIRS": str(models)})
+    ok, msg = ex.up(host, rank=0, gen=136, max_num_seqs=8, max_model_len=262144, spec=spec)
+    assert ok, msg
+    assert not any(a.startswith("--speculative") for a in last_run(box_a))
+
+
+@pytest.mark.parametrize("key", ["speculative_num_steps", "speculative_eagle_topk"])
+def test_a_nextn_profile_that_leaves_out_one_of_its_two_knobs_does_not_load(key):
+    import json
+    from vllm_lb.catalog import ModelCatalog, document
+    doc = json.loads(json.dumps(document()))
+    row = next(m for m in doc["models"] if m["id"] == "qwen3.8-flash-next-sglang")
+    args = row["launch"]["cluster"]["engine_args"]
+    assert args["speculative_algorithm"] == "NEXTN"
+    args.pop(key)
+    with pytest.raises(ValueError, match=f"must state.*{key}"):
+        ModelCatalog.from_dict(doc)
+
+
+def test_an_sglang_profile_that_states_a_depth_in_its_engine_args_does_not_load():
+    """The depth has one place, speculative_config: the launch would override this one without a word."""
+    import json
+    from vllm_lb.catalog import ModelCatalog, document
+    doc = json.loads(json.dumps(document()))
+    row = next(m for m in doc["models"] if m["id"] == SGLANG)
+    row["launch"]["cluster"]["engine_args"]["draft_tokens"] = 7
+    with pytest.raises(ValueError, match="draft_tokens.*speculative_config"):
+        ModelCatalog.from_dict(doc)

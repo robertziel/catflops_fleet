@@ -14,9 +14,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from test_engine_images import stages
+
 REPO = Path(__file__).resolve().parents[2]
 IMAGE = REPO / "deploy" / "images" / "tensorfold"
 PIN = IMAGE / "native.nvidia-sm121.env"
+INKLING_PIN = IMAGE / "inkling2.nvidia-sm121.env"
 ENTRY = REPO / "deploy" / "tensorfold" / "image" / "build.sh"
 
 
@@ -71,6 +74,122 @@ class TensorFoldImage(unittest.TestCase):
         r = subprocess.run(["bash", "deploy/image-tag.sh", "tensorfold", "native", "nvidia-sm121", "linux/arm64"],
                            cwd=REPO, capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "tensorfold-qwen38fn:zig-db28187-f3e1300f4f62-fleet.2"))
+
+    def test_the_inkling2_build_pins_the_recipes_c4_tree_and_nvcr_base(self):
+        """Inkling 2 Mini (MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold): TensorFold's C4 head — PR #4441,
+        jschmied/TensorFold at dc2ca8a, reachable as refs/pull/4441/head — plus the recipe's 50 patches at its v3.5,
+        on the recipe's nvcr PyTorch base pinned by digest (its arm64 manifest 7531d90b under this index)."""
+        build = INKLING_PIN.read_text()
+        for pin in ("TF_REPO=https://github.com/jschmied/TensorFold.git",
+                    "TF_REF=dc2ca8a1785df6ee5c8489ee7cd18e29cf7b4568",
+                    "RECIPE_REPO=https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold.git",
+                    "RECIPE_REF=3c1c460cc9e0d1aeee97060f99c76ea45c8de92d",
+                    "BASE=nvcr.io/nvidia/pytorch@sha256:"
+                    "2140e699b3beaf7f96a0081fd9c9406bc3832b435cdb60dfa2d261f7d2f34a1c",
+                    "XGRAMMAR_TAG=v0.2.8",
+                    "XGRAMMAR_REF=97787376faee5ed8466cfad57c99855e4ce2f6aa",
+                    "NATIVE_FP_DECODE=1",
+                    "PATCHES_HASH=1cc8894236e5",          # the recipe's own image_hash at RECIPE_REF
+                    "TARGET=inkling2",
+                    # the decoder tarballs, held to a checksum like the Zig: these .so
+                    # files decode every JPEG/WebP an HTTP client sends the vision models
+                    "JPEG_SHA256=ecae8008e2cc9ade2f2c1bb9d5e6d4fb73e7c433866a056bd82980741571a022",
+                    "WEBP_SHA256=e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564"):
+            self.assertIn(pin, build)
+
+    def test_the_decoder_tarballs_are_hash_checked_before_they_are_compiled(self):
+        """The two decoders are curl'd from a mutable release URL (a GitHub release asset, a GCS object) and their
+        .so files ship into the served image as the JPEG/WebP path of the vision engines — an upstream asset swap
+        is a silent backdoor on exactly that attack surface. Both are `sha256sum -c`'d before cmake, the Zig pattern
+       ."""
+        S = stages(IMAGE / "Dockerfile")
+        codecs = " ".join(S["inkling_codecs"])
+        for arg in ("JPEG_SHA256", "WEBP_SHA256"):
+            self.assertIn(f"ARG {arg}", codecs)
+            self.assertIn(f'echo "${{{arg}}} /tmp', codecs)          # the Zig's hold: echo "$SHA file" | sha256sum -c -
+        self.assertEqual(codecs.count("sha256sum -c -"), 2)
+
+    def test_the_inkling2_stages_build_the_recipes_tree_not_the_fleet_patches(self):
+        """The C4 tree is another TensorFold lineage: the fleet's 0013/0014 were made against the flash-next tree and
+        do not apply to it (git apply --check on the recipe-patched tree). It needs no 0013 (next test); its /metrics
+        publishes no pass counters yet — the COMPUTE-tile counters are a porting follow-up, not this image."""
+        S = stages(IMAGE / "Dockerfile")
+        self.assertIn("inkling_codecs", S)
+        self.assertIn("inkling_build", S)
+        self.assertIn("inkling2", S)
+        build = " ".join(S["inkling_build"])
+        self.assertIn("/recipe/patches", build)                      # the recipe's 50 patches, checked then applied
+        self.assertIn("-Dnative-fp-decode", build)                   # the FP4/FP8 kernels' native cvt decode (sm_121a)
+        self.assertIn("fatbins native", build)                       # the kernels embed in the binary; no `install`
+        self.assertIn("libtfgrammar.so", build)                      # xgrammar: structured output, required tool calls
+        self.assertNotIn("fleet-patches", build, "0013/0014 do not apply to this tree")
+        # the pin is held to the checkout: the build asks the recipe's OWN image_hash() what it is
+        self.assertIn("image_hash", build)
+        self.assertIn('= "${PATCHES_HASH', build)
+        codecs = " ".join(S["inkling_codecs"])
+        self.assertIn("libjpeg-turbo-3.1.4.1", codecs)               # the image inputs' pinned decoders
+        self.assertIn("libwebp-1.6.0", codecs)
+
+    def test_the_inkling2_stage_says_which_system_messages_the_c4_translator_takes(self):
+        """Run 2026-12-01 in the tree's own server harness: a system message after a user turn (a tool result included)
+        that ends the conversation or precedes an assistant turn is answered 200; `user system user`, `assistant
+        system` and a leading `system` are 400. The wording before said Claude Code's turn was a 400; it is not."""
+        text = " ".join((IMAGE / "Dockerfile").read_text().replace("\n#", " ").split())
+        self.assertIn("It needs no 0013", text)
+        self.assertIn("must follow a user turn and precede an assistant or end", text)   # the tree's own refusal text
+        self.assertNotIn("until 0013's merge is ported", text + INKLING_PIN.read_text())
+        self.assertIn("0013 is not needed", INKLING_PIN.read_text())
+
+    def test_the_inkling2_build_runs_the_late_system_shapes_before_it_builds(self):
+        """What the stage says of system messages is a build gate: the shapes' own test, applied to a COPY of the tree
+        (the shipped one stays the recipe's) and run by its Zig before the binary is built."""
+        build = " ".join(stages(IMAGE / "Dockerfile")["inkling_build"])
+        self.assertIn("inkling2-late-system-test.diff", build)
+        gate = build.index("zig build test-fleet-late-system")
+        self.assertLess(gate, build.index("fatbins native"))
+        self.assertIn("cp -a /tensorfold /late-system", build)
+        diff = (IMAGE / "inkling2-late-system-test.diff").read_text()
+        self.assertEqual((diff.count("+        .{ .status = 200,"), diff.count("+        .{ .status = 400,")), (5, 3))
+        self.assertEqual([x for x in diff.splitlines() if x.startswith("-") and not x.startswith("---")], [])
+
+    def test_the_inkling2_build_runs_the_trees_own_tool_reference_tests(self):
+        """Claude Code's ToolSearch answers with `tool_reference` blocks; an engine that refuses them 400s every later
+        turn of that session (generation 394, 2026-12-01). The tree's own tests of them are part of the same gate."""
+        diff = (IMAGE / "inkling2-late-system-test.diff").read_text()
+        self.assertIn('.filters = &.{ "fleet late system:", "deferred tools:" }', diff)
+
+    def test_the_builds_refuse_gits_ext_transport(self):
+        """A repo or submodule URL like `ext::sh -c …` makes git exec an arbitrary helper at build time. Both
+        stages that dial git refuse the ext transport — every URL here is https, so nothing legitimate needs it."""
+        dockerfile = (IMAGE / "Dockerfile").read_text()
+        self.assertEqual(dockerfile.count("GIT_CONFIG_VALUE_0=never"), 2)   # the native and inkling fetch stages
+        self.assertIn("GIT_CONFIG_KEY_0=protocol.ext.allow", dockerfile)
+
+    def test_the_inkling2_image_carries_its_own_serve_dialect_for_the_node(self):
+        """The node's compose override word-splits EDGE_NODE_TF_FLAGS (deploy/standalone/node-engine.tensorfold.yml):
+        this tree takes `--kv-cache fp8` as a SERVE FLAG, not the native image's TENSORFOLD_KV_DTYPE env, and the
+        recipe's measured default is thinking on. The node entrypoint names `tensorfold`, so both names are on PATH."""
+        S = " ".join(stages(IMAGE / "Dockerfile")["inkling2"])
+        self.assertIn('EDGE_NODE_TF_FLAGS=--thinking --kv-cache fp8', S.replace('"', ""))
+        self.assertIn("/usr/local/bin/tensorfold", S)
+        self.assertIn("TF_INKLING2_ATTN_FP8=1", S)                   # the recipe's measured kernel defaults
+        self.assertIn("TF_INKLING2_PREFILL_TC=1", S)
+        self.assertIn("TENSORFOLD_MEMORY_RESERVE_GIB=9", S)
+        self.assertIn("tf.patches=", S)                              # PATCHES_HASH as the recipe's own label
+        self.assertIn("tf.fleet.patches=", S)                        # and the fleet's: none here
+
+    def test_the_native_build_is_still_the_default_stage(self):
+        """The native pin names no TARGET, so the Dockerfile's LAST stage must stay the native image."""
+        S = stages(IMAGE / "Dockerfile")
+        last = list(S)[-1]
+        self.assertIn("COPY --from=build /opt/tf-fleet/native", " ".join(S[last]))
+        self.assertNotIn("inkling", last.lower())
+
+    def test_the_inkling2_tag_is_the_image_matrixs_inkling2_build(self):
+        r = subprocess.run(["bash", "deploy/image-tag.sh", "tensorfold", "inkling2", "nvidia-sm121", "linux/arm64"],
+                           cwd=REPO, capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout.strip()),
+                         (0, "tensorfold-inkling2:c4-dc2ca8a-1cc8894236e5-fleet.1"))
 
     def test_it_takes_no_default_box_list(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -62,8 +62,15 @@ def handler(served: str):
 
         def do_POST(self):  # noqa: N802
             n = int(self.headers.get("Content-Length") or 0)
-            if n:
-                self.rfile.read(n)
+            body = self.rfile.read(n) if n else b""
+            if self.path == "/cache/evict":
+                # SGLang's last-use evict (deploy/images/sglang kv-evict-lru): a share of the cached tokens,
+                # or a stand-in tenth of them for "not used for" — so the panel's line under Clear KV has figures.
+                scope = json.loads(body or b"{}")
+                tokens = int(KV["cached"] * scope.get("share", 0.1))
+                return self._send(200, json.dumps({"evicted": {"device_tokens": tokens, "host_tokens": 0,
+                                                               "disk_files": 0, "disk_bytes": 0}}).encode(),
+                                  "application/json")
             reply = {"id": "demo", "object": "chat.completion", "model": served,
                      "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}],
                      "usage": {"prompt_tokens": 4, "completion_tokens": 1, "total_tokens": 5}}

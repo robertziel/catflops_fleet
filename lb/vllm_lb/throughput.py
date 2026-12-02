@@ -17,7 +17,7 @@ from typing import NamedTuple
 from vllm_lb.rates import (CREDITED_AT_FIRST_TOKEN, FIRST_SAMPLE, MFU_NOT_KNOWN_YET, MFU_NOT_MEASURED,
                            NO_REQUEST_YET, NOT_EXPOSED, PASS_IN_FLIGHT, SCRAPE_FAILED,
                            SERVER_DOWN, STEP_IN_FLIGHT, TOO_SHORT_TO_TIME, WINDOW_NOT_REACHED, RateMeter, Reading)
-from vllm_lb.engine_metrics import KV_CACHED_WHY
+from vllm_lb.engine_metrics import DISK_MISS_REASONS, DISK_TIER_KEYS, KV_CACHED_WHY, KV_DISK_USED_WHY
 from vllm_lb.state import Backend
 from vllm_lb.usage_tap import UNCOUNTED, Usage
 
@@ -29,6 +29,11 @@ PROMPT_WINDOW_S = 60.0
 PREFILL_WINDOW_S = 300.0
 #: MTP acceptance, over the same minute as PROMPT.
 SPEC_DECODE_WINDOW_S = 60.0
+
+#: A KV TIER'S TOKEN FLOWS (`Throughput.kv_disk`) are counted in lumps — SGLang adds a backup's tokens when its ack is
+#: drained and a prefill's hit modes once a log interval (`sglang:prefill_effective_tokens_total`'s HELP: "updated on
+#: each log interval") — so they take PROMPT's window, which exists for the same reason, not the last two probes.
+TIER_WINDOW_S = PROMPT_WINDOW_S
 
 #: SPEECH figures (`Throughput.speech`) come from FINISHED requests' own counters — a transcription is seconds of work
 #: and arrives in bursts — so their window holds several, as prefill speed's does.
@@ -64,6 +69,12 @@ SERIES = {
     # probes as `generated` is — the KV tile's own cadence.
     "kv_reload": ("kv_offload_load_bytes_total", None),
     "kv_store": ("kv_offload_store_bytes_total", None),
+    # THE DISK TIER (`kv_disk`, SGLang's HiCache): tokens written host RAM → disk and read back, and the prompt tokens
+    # the prefix cache served out of host RAM and out of disk — over `TIER_WINDOW_S`.
+    "kv_disk_written": ("kv_disk_written_tokens_total", TIER_WINDOW_S),
+    "kv_disk_read": ("kv_disk_read_tokens_total", TIER_WINDOW_S),
+    "kv_hit_ram": ("prompt_host_hit_total", TIER_WINDOW_S),
+    "kv_hit_disk": ("prompt_disk_hit_total", TIER_WINDOW_S),
     # SPEECH (`speech`): the audio transcribed, the seconds the engine spent on whole requests and how many, and the
     # answers by outcome — one window, so every ratio is taken over the same span.
     "audio": ("audio_seconds_total", SPEECH_WINDOW_S),
@@ -230,6 +241,13 @@ class Throughput:
         #: The KV tier in the host's RAM, in GiB, as the last scrape that READ said it (`kv_offload`); None where the
         #: engine runs none. A probe that read nothing keeps it: the tier did not go away because /metrics did.
         self._tier_gib: float | None = None
+        #: …or, where the engine COUNTS its host pool itself (SGLang's HiCache), that pool's capacity in tokens — the
+        #: same tier, stated in the unit the engine states it in. Kept across a probe that read nothing, as the GiB is.
+        self._host_tokens: int | None = None
+        #: Does the engine run a DISK tier (`kv_disk`)? Any of its disk families exposed at the last read says so —
+        #: SGLang pre-creates the six prefetch-miss reasons with its storage backend, so a tier that has done nothing
+        #: yet still says it is there.
+        self._disk_on = False
         #: {since, kv_from} while a prompt is being read: work running, nothing generated, KV rising.
         self.prefilling: dict | None = None
         #: Does the engine have requests running at the last read? A flat MFU counter with work in
@@ -270,6 +288,8 @@ class Throughput:
         before, now = self._last_scrape, (scrape if read else None)
         if now is not None:
             self._tier_gib = _ram_tier(now)
+            self._host_tokens = now.get("kv_host_total_tokens")
+            self._disk_on = any(now.get(key) is not None for key in DISK_TIER_KEYS)
         self._running_now = now is not None and (now.get("running") or 0) > 0
         if now is not None and not self._running_now:
             self._idle_floor = mono_at
@@ -391,6 +411,7 @@ class Throughput:
                 "kv_pool": pool if any(v is not None for v in pool.values()) else None,
                 "kv_cache": kv_cache,
                 "kv_offload": self.kv_offload(),
+                "kv_disk": self.kv_disk(),
                 "engine_config": engine_config,
                 "speech": self.speech(),
                 **common}
@@ -410,8 +431,13 @@ class Throughput:
         make room for another (prepare_store, manager.py:311-334 — the evicted chunk reused at once), on a failed
         store (complete_store :384-388) or a cache reset (:429-441); so it holds min(its size, the bytes stored since
         the engine started). An UPPER bound: the two frees the counter does not see make it hold less. No store
-        counter (vLLM creates it at the first store): not known, never 0."""
-        if self._tier_gib is None:
+        counter (vLLM creates it at the first store): not known, never 0.
+
+        SGLANG'S HOST POOL (HiCache's L2) is the same tier and fills the same block, in the unit the engine states it
+        in: no GiB (`tier_gib`, `used_gib` null — `--hicache-size` is not in /metrics), its capacity and use in TOKENS
+        (`tier_tokens`, `used_tokens`, the engine's own count), so its fill is MEASURED and `occupancy_derived` is
+        null. Its transfers are on the same keys (engine_metrics `SGLANG_FAMILIES` §6)."""
+        if self._tier_gib is None and self._host_tokens is None:
             return None
         scrape = self._last_scrape
         used_gib, occupancy_pct, occupancy_why = self._tier_fill()
@@ -431,23 +457,76 @@ class Throughput:
                     "copy_gbps": copy, "copy_why": copy_why}
 
         return {"tier_gib": self._tier_gib,
+                "tier_tokens": self._host_tokens,
+                "used_tokens": scrape.get("kv_host_used_tokens") if scrape is not None else None,
                 "reload": direction("kv_reload", "kv_offload_load_bytes_total", "kv_offload_load_seconds_total"),
                 "store": direction("kv_store", "kv_offload_store_bytes_total", "kv_offload_store_seconds_total"),
                 "occupancy_pct": occupancy_pct, "used_gib": used_gib, "occupancy_why": occupancy_why,
-                "occupancy_derived": OCCUPANCY_DERIVED}
+                "occupancy_derived": OCCUPANCY_DERIVED if self._tier_gib is not None else None}
 
     def _tier_fill(self) -> tuple[float | None, float | None, str | None]:
         """(used GiB, percent, why) of the RAM tier as the last scrape that READ states it (`kv_offload`'s rule):
-        min(its size, the bytes it stored); None without a tier, NOT_EXPOSED without the store counter."""
-        if self._tier_gib is None:
+        min(its size, the bytes it stored); None without a tier, NOT_EXPOSED without the store counter. A tier the engine
+        counts in tokens (SGLang's host pool) is used / capacity as the engine counts them, with no GiB."""
+        if self._tier_gib is None and self._host_tokens is None:
             return None, None, None
         stored = (self._last_scrape or {}).get("kv_offload_store_bytes_total")
         if self._last_scrape is None:
             return None, None, self.readings.get("kv_store", NOT_YET).why
+        if self._tier_gib is None:
+            used_tokens = self._last_scrape.get("kv_host_used_tokens")
+            if used_tokens is None:
+                return None, None, NOT_EXPOSED
+            return None, 100.0 * used_tokens / self._host_tokens if self._host_tokens > 0 else None, None
         if stored is None:
             return None, None, NOT_EXPOSED
         used = min(self._tier_gib, stored / GIB)
         return used, 100.0 * used / self._tier_gib if self._tier_gib > 0 else None, None
+
+    def kv_disk(self) -> dict | None:
+        """THE KV TIER ON DISK (SGLang's HiCache L3, `--hicache-storage-backend`) — or None where the engine runs none:
+        no block, never zeros. Every figure is the engine's own count (engine_metrics `TIER_KEYS`, each family cited at
+        its mapping), and a figure it does not state is null with the reason:
+
+          written   tokens host RAM → disk since the engine started, and their rate over `TIER_WINDOW_S`
+          read      tokens disk → host RAM (prefetches that landed), likewise
+          hits      prompt tokens the prefix cache served out of host RAM (`ram`) and out of disk (`disk`), likewise
+          found     tokens a disk lookup found, before staging — what the misses are out of
+          misses    found tokens that never became a usable prefetch, in all and by reason (`DISK_MISS_REASONS`)
+          forfeited prefetches given up before their lookup, an aux pool unable to stage them — never found, so
+                    not a miss reason
+          dropped   device KV tokens destroyed with no host copy: the tiers fell behind the device's evictions
+          used_bytes  what the disk tier holds — null, always: no engine publishes it (`KV_DISK_USED_WHY`)
+
+        A counter SGLang creates at its first increment reads null until then (`SGLANG_AT_FIRST_INCREMENT`). A probe that
+        read nothing keeps the block — the tier did not go away because /metrics did — and says why each figure is not
+        a number."""
+        if not self._disk_on:
+            return None
+        scrape = self._last_scrape
+        gap = self.readings.get("kv_disk_written", NOT_YET).why if scrape is None else NOT_EXPOSED
+
+        def flow(series: str, key: str) -> dict:
+            reading = self.readings.get(series, NOT_YET)
+            return {"tokens": scrape.get(key) if scrape is not None else None, "tok_s": reading.tok_s,
+                    "window_s": reading.window_s, "why": reading.why}
+
+        def count(key: str) -> dict:
+            tokens = scrape.get(key) if scrape is not None else None
+            return {"tokens": tokens, "why": None if tokens is not None else gap}
+
+        by_reason = {reason: scrape.get(f"kv_disk_miss_{reason}_total") if scrape is not None else None
+                     for reason in DISK_MISS_REASONS}
+        missed = None if any(v is None for v in by_reason.values()) else sum(by_reason.values())
+        return {"written": flow("kv_disk_written", "kv_disk_written_tokens_total"),
+                "read": flow("kv_disk_read", "kv_disk_read_tokens_total"),
+                "hits": {"ram": flow("kv_hit_ram", "prompt_host_hit_total"),
+                         "disk": flow("kv_hit_disk", "prompt_disk_hit_total")},
+                "found": count("kv_disk_found_tokens_total"),
+                "misses": {"tokens": missed, "by_reason": by_reason, "why": None if missed is not None else gap},
+                "forfeited": count("kv_disk_forfeited_tokens_total"),
+                "dropped": count("kv_dropped_tokens_total"),
+                "used_bytes": None, "used_why": KV_DISK_USED_WHY}
 
     def engine_perf(self) -> dict:
         """TFLOP/s and GB/s PER GPU, as the engine itself estimated them — or null with the reason.

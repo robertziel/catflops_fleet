@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from tests.publishable_words import CANARY, offenders
+from tests.publishable_words import CANARY, flow_marks, offenders
 
 LB = Path(__file__).resolve().parents[1]                 # lb/
 #: What the whole-tree scan skips: vendored code (its own project's words), git's own files, bytecode.
@@ -83,6 +83,26 @@ def test_the_guard_bites_a_planted_word(tmp_path):
     assert offenders(f"the {CANARY.upper()}-gpu lane") == [CANARY], "any case, inside a hyphenated name"
     assert offenders("an NVIDIA DGX Spark, per eugr/spark-vllm-docker") == []
     assert offenders("TP=2 on box-a, box-b at 192.0.2.10 and 198.51.100.1") == []
+
+
+def test_nothing_under_lb_names_a_board_card_a_private_pr_or_a_review_label():
+    """A comment says what the code does and why — never which ticket, pull request or round of review asked for it."""
+    found = {str(p.relative_to(LB)): hits for p in _tree_files()
+             if (text := _text(p)) is not None and (hits := flow_marks(text))}
+    assert found == {}, f"marks of the work flow in the tree: {found}"
+
+
+def test_the_flow_guard_bites_planted_marks_and_spares_colours_hardware_and_upstream_prs():
+    card, pr = "card", "PR"                      # spelled apart: this file is scanned too
+    for planted in (f"({card} #123)", f"{card.title()} 123: one engine", f"see {card} #89", "cri" + f"tic, {pr} #38",
+                    f"{pr} 29", "#456 " + "QA", "QA " + "FAIL on 0a1b2c3d", "the proof " + "image D2",
+                    "Review " + "round 16", "(cri" + "tic round 1)", "(the #" + "456 UX audit)", "review #" + "456: a cut",
+                    "// #" + "456: ONE line", "since #" + "456", "not #" + "455/#456"):
+        assert flow_marks(planted), planted
+    for public in (f"on {card} #ffffff / band #f6f6f8", f"on {card} #1c1c1e", f"{card}s 18 px, bands 12",
+                   f"The one-{card} 5090 node", f"TensorFold's {pr} #4441", f"each {card} 3 rows", "SGLang's L2 and L3 tiers",
+                   "color: #333; border: 1px solid #000", "'--a': '0 #000'", "intent #14", "#13 the KV tile"):
+        assert flow_marks(public) == [], public
 
 
 def test_the_searxng_secret_has_no_default_and_no_settings_literal():

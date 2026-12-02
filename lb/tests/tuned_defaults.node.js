@@ -161,3 +161,16 @@ const C = {
   }
 }
 console.log('ok');
+{
+  // A SWITCH HOLDING NO MODEL: the LB publishes no seats and no context for it — no model's figure
+  // applies — so the control shows the PICKED model's own measured-best, the "default 6 · measured" beside it,
+  // never a number the switch made up (it used to publish 16 and the form preselected it).
+  const { api } = load();
+  const FRESH = Object.assign({}, C, {
+    desired: Object.assign({}, C.desired, { generation: 0, model_choice: null, max_num_seqs: null, max_model_len: null,
+      max_num_batched_tokens: null }),
+    defaults: Object.assign({}, C.defaults, { max_num_seqs: null, max_model_len: null }) });
+  assert.strictEqual(api.storedOf(FRESH, 'max_num_seqs', FLASH), 6, 'the picked model\'s measured seats');
+  assert.strictEqual(api.storedOf(FRESH, 'max_model_len', FLASH), 262144);
+  assert.strictEqual(api.storedOf(FRESH, 'max_num_seqs', SGLANG), 32);
+}

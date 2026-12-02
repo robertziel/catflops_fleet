@@ -42,6 +42,11 @@ PINS = {
         "BASE": "lmsysorg/sglang@sha256:00205b89f74691f76a0ffbd6846376d9323971930a5d59bf63a65dadc7d67927",
         "PATCHES": "anthropic-tool-order qwen3-coder-truncated-call anthropic-thinking-display qwen4-exp-mtp-quantized "
                    "anthropic-effort-xhigh qsa-fp8-kv"},
+    ("sglang", "fleet.5", "nvidia-sm121"): {
+        "PLATFORM": "linux/arm64",
+        "BASE": "lmsysorg/sglang@sha256:00205b89f74691f76a0ffbd6846376d9323971930a5d59bf63a65dadc7d67927",
+        "PATCHES": "anthropic-tool-order qwen3-coder-truncated-call anthropic-thinking-display qwen4-exp-mtp-quantized "
+                   "anthropic-effort-xhigh qsa-fp8-kv kv-evict-lru"},
     ("vllm", "glm53", "nvidia-sm121"): {
         "PLATFORM": "linux/arm64", "TARGET": "glm53",
         "BASE": "ghcr.io/tonyd2wild/vllm-glm53-flash@sha256:"
@@ -61,6 +66,25 @@ PINS = {
         "ZIG_PLATFORM": "aarch64-linux",
         "ZIG_SHA256": "9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8",
         "FLEET_PATCHES": "0013-anthropic-merge-late-system.patch 0014-work-counters.patch"},
+    ("tensorfold", "inkling2", "nvidia-sm121"): {
+        "PLATFORM": "linux/arm64", "TARGET": "inkling2",
+        # The recipe's nvcr PyTorch base (its arm64 manifest 7531d90b under this index digest).
+        "BASE": "nvcr.io/nvidia/pytorch@sha256:2140e699b3beaf7f96a0081fd9c9406bc3832b435cdb60dfa2d261f7d2f34a1c",
+        "TF_REPO": "https://github.com/jschmied/TensorFold.git",
+        "TF_REF": "dc2ca8a1785df6ee5c8489ee7cd18e29cf7b4568",   # C4: TensorFold PR #4441's Inkling 2 Mini head
+        "RECIPE_REPO": "https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold.git",
+        "RECIPE_REF": "3c1c460cc9e0d1aeee97060f99c76ea45c8de92d",   # v3.5, image_hash 1cc8894236e5
+        "ZIG_VERSION": "0.17.0",
+        "ZIG_PLATFORM": "aarch64-linux",
+        "ZIG_SHA256": "9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8",
+        "XGRAMMAR_REPO": "https://github.com/mlc-ai/xgrammar",
+        "XGRAMMAR_TAG": "v0.2.8",
+        "XGRAMMAR_REF": "97787376faee5ed8466cfad57c99855e4ce2f6aa",
+        "NATIVE_FP_DECODE": "1",
+        "PATCHES_HASH": "1cc8894236e5",
+        "JPEG_SHA256": "ecae8008e2cc9ade2f2c1bb9d5e6d4fb73e7c433866a056bd82980741571a022",   # GitHub's own release digest
+        "WEBP_SHA256": "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564",
+        "FLEET_PATCHES": "none"},   # 0013/0014 are the flash-next tree's; the C4 tree takes none
 }
 
 
@@ -209,10 +233,29 @@ class PinFiles(unittest.TestCase):
             self.assertIn(read_pin(p)["TARGET"], names, p.name)
 
     def test_each_named_patch_is_in_the_engine_dir(self):
-        for p in PINS[("sglang", "fleet.4", "nvidia-sm121")]["PATCHES"].split():
+        named = {p for (engine, _, _), pin in PINS.items() if engine == "sglang" for p in pin["PATCHES"].split()}
+        self.assertEqual(named, {p.stem for p in (IMAGES / "sglang").glob("*.patch")}, "every patch is in a pin")
+        for p in named:
             self.assertTrue((IMAGES / "sglang" / f"{p}.patch").is_file(), p)
         tf = PINS[("tensorfold", "native", "nvidia-sm121")]["FLEET_PATCHES"].split()
         self.assertEqual(tf, sorted(p.name for p in (IMAGES / "tensorfold").glob("*.patch")))
+
+
+class OneToolchain(unittest.TestCase):
+    """A value stated in several pin files is equal in all of them: a bump of one is a bump of all."""
+
+    def test_the_zig_toolchain_is_one_version_and_checksum_per_platform(self):
+        seen = {}
+        for pin in sorted(IMAGES.glob("*/*.env")):
+            text = pin.read_text()
+            keys = dict(line.split("=", 1) for line in text.splitlines() if line.startswith(("ZIG_", "PLATFORM=")))
+            if "ZIG_VERSION" in keys:
+                seen.setdefault(keys["PLATFORM"], {})[pin.name] = (keys["ZIG_VERSION"], keys["ZIG_SHA256"],
+                                                                    keys["ZIG_PLATFORM"])
+        self.assertTrue(any(len(pins) > 1 for pins in seen.values()), "the check needs two pins of one platform")
+        for platform, pins in seen.items():
+            self.assertEqual(len(set(pins.values())), 1, (platform, pins))
+        self.assertEqual(len({p[0] for pins in seen.values() for p in pins.values()}), 1, seen)
 
 
 class SharedBuild(unittest.TestCase):

@@ -15,7 +15,7 @@ the disk tier and the long-prefill threshold are vLLM flags, and the PLE placeme
     max_num_seqs                   --max-running-requests (and the mamba pool sized by it)
     max_model_len                  --context-length
     kv_cache_memory / auto         refused: SGLang sizes its pools by engine_args.mem_fraction_static
-    kv_offload_gib                 refused: vLLM's LMCache connector
+    kv_offload_gib                 HiCache, file backend (tests/test_kv_offload_disk.py)
     long_prefill_token_threshold   refused: no per-request cap in SGLang
     ple_replicate                  refused: a vLLM-image patch (and the 27B has no PLE table)
 
@@ -49,7 +49,7 @@ FLASH = "qwen3.8-flash-next-hibrid48"
 FLASH_SGLANG = "qwen3.8-flash-next-sglang"
 #: A model with NO tuned start input, for the "the box's budget, as before" half of the precedence.
 DENSE = "qwen3.8-27b-nvidia-nvfp4"
-REFUSED = {"kv_offload_gib", "long_prefill_token_threshold", "ple_replicate"}
+REFUSED = {"long_prefill_token_threshold", "ple_replicate"}
 
 
 def shipped() -> ModelCatalog:
@@ -138,7 +138,7 @@ def test_what_the_lb_says_was_launched_is_what_sglang_was_given():
                           long_prefill_token_threshold=1024)
     profile = spec.profile(CLUSTER_MODE)
     assert (got["kv_cache_memory"], got["kv_offload_gib"], got["long_prefill_token_threshold"],
-            got["ple_replicate"]) == (40_000_000_000, 0, 0, None)
+            got["ple_replicate"]) == (40_000_000_000, 64, 0, None)
 
 
 def test_the_engines_own_words_for_its_prefill_budget_are_read():
@@ -160,7 +160,7 @@ def test_the_catalog_says_which_knobs_each_engine_refuses_and_why():
     assert shipped().get(FLASH).profile(CLUSTER_MODE).view()["refuses"] == {}
 
 
-@pytest.mark.parametrize("knob,value", [("kv_offload_gib", 64), ("long_prefill_token_threshold", 1024)])
+@pytest.mark.parametrize("knob,value", [("long_prefill_token_threshold", 1024)])
 def test_a_knob_sglang_does_not_take_is_refused_where_it_is_given(tmp_path, knob, value):
     s = store(tmp_path)
     with pytest.raises(ValueError, match=f"SGLang.*{knob}|{knob}.*SGLang"):
@@ -173,8 +173,9 @@ def test_a_knob_sglang_does_not_take_is_refused_where_it_is_given(tmp_path, knob
 
 
 def test_a_value_kept_from_a_vllm_model_refuses_the_sglang_start_until_it_is_cleared(tmp_path):
-    """The disk tier and the long-prefill threshold are the pair's, not a model's: a model change keeps them. Onto
-    SGLang they would be dropped — so the Start is refused, saying which, until they are sent back to off."""
+    """The disk tier and the long-prefill threshold are the pair's, not a model's: a model change keeps them. SGLang
+    takes the tier; the threshold would be dropped — so the Start is refused, saying which, until they are sent
+    back to off."""
     write_file(tmp_path, mode="classic", generation=7, max_num_seqs=8, max_model_len=262144, model_choice=FLASH,
                kv_offload_gib=64, long_prefill_token_threshold=4096)
     with pytest.raises(ValueError, match="SGLang"):
@@ -258,7 +259,7 @@ def test_a_launch_record_says_which_sglang_pin_it_was_started_with(world):
     world.loop._launched = {**world.loop._launched, "kv_cache_memory": 40_000_000_000, "kv_offload_gib": 64}
     eff = world.tick()["effective"]
     assert eff["kv_cache_memory"] == 40_000_000_000
-    assert eff["kv_offload_gib"] == 0 and eff["max_num_seqs"] == 32
+    assert eff["kv_offload_gib"] == 64 and eff["max_num_seqs"] == 32
 
 
 def test_a_pin_the_launch_cannot_build_is_one_refusal_for_the_executor_and_the_loops_own_check(box_a, ssh):  # noqa: F811

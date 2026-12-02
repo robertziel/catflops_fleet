@@ -24,7 +24,7 @@ import pytest
 import yaml
 
 from tests.fleet_files import one_box
-from tests.fakes import FakeBackend, FakeClusterExecutor, FakeProber, free_port
+from tests.fakes import FakeBackend, FakeClusterExecutor, FakeProber
 from vllm_lb import router
 from vllm_lb.catalog import Availability
 from vllm_lb.cluster import (BoxObs, Desired, Down, Observed, ReleaseReservation, RankObs, Reserve, Up,
@@ -334,16 +334,30 @@ def test_nothing_live_is_refused_at_once_and_names_no_lease(served):
 
 _PROBE = r"""
 import json, os, signal, sys, threading, time, urllib.request
-port = int(os.environ["PORT"])
+# THE PORT IS THE GATEWAY'S OWN: LB_LISTEN asks for port 0, the kernel binds a free one and the probe reads it off
+# the proxy that bound it. A port picked here and released before the gateway binds it is one another xdist worker
+# can take first ("Address already in use", seen 2026-12-02).
+import vllm_lb.proxy as _proxy
+_bound = []
+_start = _proxy.Proxy.start
+def _record(self):
+    _start(self)
+    _bound.append(self.port)
+_proxy.Proxy.start = _record
+port = None
 
 def get(path):
     with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=3) as r:
         return json.loads(r.read())
 
 def watch():
+    global port
     out = {}
     try:
         deadline = time.time() + 15
+        while not _bound and time.time() < deadline:
+            time.sleep(0.05)
+        port = _bound[0]
         while time.time() < deadline:
             try:
                 st = get("/lb/status")
@@ -379,13 +393,11 @@ sys.exit(main())
 def test_the_entrypoint_boots_serves_and_never_imports_the_engine():
     v = FakeBackend()
     v.reply_json = {"served": "without a lease"}
-    port = free_port()
     env = {
         "PATH": os.environ.get("PATH", ""),
         # The engine on the path WHEN IT IS THERE: OFF must not import it even though it could.
         "PYTHONPATH": f"{LB}:/opt/broker_parrot",
-        "PORT": str(port),
-        "LB_LISTEN": f"127.0.0.1:{port}",
+        "LB_LISTEN": "127.0.0.1:0",
         "LB_ALLOWED_HOSTS": "loopback",
         "LB_FLEET": one_box(v.url),
         "LB_PROBE_INTERVAL_S": "0.2",

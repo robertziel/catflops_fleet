@@ -8,7 +8,10 @@
 #
 # Wiring (env, all optional): DEMO_PORT (loopback port the panel is published on; default 28710), DEMO_ID (the
 # instance; default p<DEMO_PORT>), DEMO_IMAGE (default fleet-lb:demo), DEMO_ENGINE_DOWN_AFTER_S (box-c's classic server
-# stops after this; default 45). See demo-env.sh.
+# stops after this; default 45), DEMO_FLEET (the fleet file beside this script; default fleet.demo.yml —
+# fleet.load.demo.yml has an ssh-controlled pair, for the cluster card's load controls). See demo-env.sh.
+# NO HOST IS REACHED: the gateway's `ssh` is ssh-stand-in (mounted over the image's), which answers `status` as an idle
+# box and refuses every other verb — an ssh-controlled cluster in a demo fleet is observed "off", and a Start fails.
 # SIDE BY SIDE: every container (demo-<role>-<id>), the state volume and the labels carry the instance's id, so two
 # instances on two ports run at once; down.sh (same DEMO_PORT / DEMO_ID) removes only its own, nothing is left behind.
 #
@@ -22,6 +25,9 @@ here="$(cd "$(dirname "$0")" && pwd)"
 lb="$(cd "$here/../.." && pwd)"
 image="${DEMO_IMAGE:-fleet-lb:demo}"
 . "$here/demo-env.sh"
+fleet="${DEMO_FLEET:-fleet.demo.yml}"
+case "$fleet" in (*/*|'') echo "DEMO_FLEET=$fleet: a file name beside up.sh" >&2; exit 2;; esac
+[ -f "$here/$fleet" ] || { echo "DEMO_FLEET=$fleet: no such file in $here" >&2; exit 2; }
 
 "$here/down.sh" >/dev/null
 docker build -q -t "$image" "$lb" >/dev/null
@@ -32,8 +38,9 @@ side="--network container:$lbname"
 code="-v $here:/demo:ro"
 
 docker run --rm --label "$label" --label "$ilabel" -v "$vol":/data $code "$image" python -I /demo/seed.py /data
-run --name "$lbname" -p "127.0.0.1:$port:8010" -v "$vol":/data -v "$here/fleet.demo.yml":/etc/vllm-lb/fleet.yml:ro \
+run --name "$lbname" -p "127.0.0.1:$port:8010" -v "$vol":/data -v "$here/$fleet":/etc/vllm-lb/fleet.yml:ro \
   -e LB_FLEET=/etc/vllm-lb/fleet.yml -e MODELS_SEARCH_DIRS=/mnt/models -e LB_ALLOWED_HOSTS="127.0.0.1:$port,localhost:$port" -e LB_METRICS=1 -e LB_SEARCH_URL= \
+  -v "$here/ssh-stand-in":/usr/local/bin/ssh:ro \
   -e LB_ALERT_WEBHOOK_URL=http://127.0.0.1:8080/hook -e LB_HW_TIERS_FILE=/data/hw-tiers.json \
   "$image"
 run --name "demo-alerts-$id" $side $code "$image" python -I /demo/alert_sink.py

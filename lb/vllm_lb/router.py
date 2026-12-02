@@ -56,9 +56,10 @@ def serving(snap: Snapshot, cfg: Config, model: str | None, *, exact: bool = Fal
     elsewhere or not now, and rewriting it onto whatever is up would be a silent substitution.
 
     NO MODEL, or a LOOSE name nobody serves (Claude Code's `qwen3.8:latest`, the chat's unnamed turn): THE DEFAULT
-    CLUSTER alone among the clusters (`Config.default_cluster`, the fleet's `default: true`; the one cluster of a fleet
-    of one) — under its served name (`rewrite_model`), as today's single cluster takes it — beside the classic servers,
-    as ever. Never another cluster: the audit's 2B GUI agent answered Claude Code's turns (AUDIT-FINAL P1-3). With one
+    CLUSTER — and any other serving the SAME model (`replicas_of`) — alone among the clusters
+    (`Config.default_cluster`, the fleet's `default: true`; the one cluster of a fleet of one) — under its served
+    name (`rewrite_model`), as today's single cluster takes it — beside the classic servers, as ever. Never another
+    cluster: the audit's 2B GUI agent answered Claude Code's turns (AUDIT-FINAL P1-3). With one
     cluster nothing changes. No fallback is ever offered (the tier is retired)."""
     backends = [b for b in snap.backends if task_of(b, cfg) == task]
     if model is not None:
@@ -66,7 +67,28 @@ def serving(snap: Snapshot, cfg: Config, model: str | None, *, exact: bool = Fal
         if servers or exact:
             return servers
     default = cfg.default_cluster_for(task)
-    return [b for b in backends if b.kind != CLUSTER or b.cluster == default]
+    same = replicas_of(backends, cfg, default)
+    return [b for b in backends if b.kind != CLUSTER or b.cluster == default or b.cluster in same]
+
+
+def replicas_of(backends: list[Backend], cfg: Config, name: str | None) -> frozenset[str]:
+    """The clusters the fleet DECLARES as running the SAME MODEL as cluster `name` — the same catalog row launched
+    from the same checkpoint (`ref`: `<id>[@variant]`), so two one-box nodes of one model are one server to a request,
+    and nothing else ever joins. The declaration decides, NEVER a name the engine self-reports: an ANY-overlap on
+    /v1/models strings lets the row's OTHER VARIANT (the uncensored twin answers under the original's served name) or
+    any cluster merely mentioning that name join the default's LOOSE traffic — the gate AUDIT-FINAL P1-3 closed,
+    reopened by a data string. The DEFAULT being down or not yet
+    probed changes nothing: the fleet knows what it launched; a replica joins only while it is live. A cluster the
+    fleet declares no model for is nobody's replica."""
+    if cfg.fleet is None or name is None:
+        return frozenset()
+    mine = cfg.fleet.clusters.get(name)
+    if mine is None or mine.model is None:
+        return frozenset()
+    live = {b.cluster for b in backends if b.kind == CLUSTER and b.live and b.cluster}
+    return frozenset(other for other, cl in cfg.fleet.clusters.items()
+                     if other != name and other in live
+                     and cl.model is not None and cl.model.ref == mine.model.ref)
 
 
 def elsewhere(snap: Snapshot, cfg: Config, model: str | None, *, exact: bool = False, task: str = CHAT) -> list[str]:
@@ -207,7 +229,7 @@ def choose(snap: Snapshot, cfg: Config, exclude: frozenset[str] = frozenset(),
         # own `inflight` counted it twice and one of our turns demoted an idle two-slot box —
         # capping effective concurrency at 1 per box. `inflight` still carries the request in
         # the stale window before the next probe sees it, which is why it is not simply dropped.
-        return b.waiting + max(b.running, b.inflight)
+        return b.waiting + max(b.running, b.inflight + b.routed)
 
     def busy(b: Backend) -> bool:
         # DEPTH, not waiting: a vLLM at its --max-num-seqs reports waiting=0 until someone is
@@ -241,7 +263,7 @@ def choose(snap: Snapshot, cfg: Config, exclude: frozenset[str] = frozenset(),
         for tier in tiers:
             if tier:
                 # Shallowest queue first; inflight and url keep it deterministic.
-                return min(tier, key=lambda b: (depth(b), b.inflight, b.url))
+                return min(tier, key=lambda b: (depth(b), b.inflight + b.routed, b.url))
         return None
 
     cands = [b for b in pool

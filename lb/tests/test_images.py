@@ -14,7 +14,7 @@ import pytest
 from vllm_lb.catalog import CLASSIC, CLUSTER_MODE, ModelCatalog, document
 from vllm_lb.fleet import catalog_deployment_of, catalog_targets_of
 from vllm_lb.hardware import accelerator
-from vllm_lb.images import ENTRY_KEYS, IMAGES_DIR, ImageMissing, image_for, images, load_images
+from vllm_lb.images import ENTRY_KEYS, IMAGES_DIR, ImageMissing, evicts_by_last_use, image_for, images, load_images
 from vllm_lb.resolve import Target, resolve
 
 LB = Path(__file__).resolve().parent.parent
@@ -159,6 +159,8 @@ GOOD = (IMAGES_DIR / "sglang.yml").read_text()
     (GOOD.replace("build: fleet.2,", "build: fleet.9,", 1), "fleet.9"),
     (GOOD.replace("build: fleet.4,", "build: fleet.2,", 1), "twice"),
     (GOOD + "extra: 1\n", "extra"),
+    (GOOD.replace(", kv_evict: false}", "}", 1), "kv_evict"),
+    (GOOD.replace("kv_evict: false", 'kv_evict: "no"', 1), "kv_evict"),
 ])
 def test_a_broken_matrix_is_refused_naming_file_and_value(tmp_path, broken, says):
     assert broken != GOOD
@@ -193,3 +195,14 @@ def test_a_resolution_names_its_image_and_the_entry_source():
     assert (r.image, r.refused) == ("myllmbox/glm53-flash-cluster-vllm:v2", "")
     v = r.view()
     assert v["target"]["accelerator"] == "nvidia-sm121" and v["image_source"]
+
+
+# ── what a build can do beyond serving ──────────────────────────────────────────────────────────────
+
+def test_every_build_says_whether_it_drops_cached_kv_by_last_use():
+    """kv_engines.py asks the BUILD (its patches), never the engine: fleet.5 carries deploy/images/sglang's
+    kv-evict-lru patch (POST /cache/evict), the builds before it do not."""
+    assert evicts_by_last_use("sglang", "fleet.5") and not evicts_by_last_use("sglang", "fleet.4")
+    assert all(isinstance(b.kv_evict, bool) for m in images().values() for b in m.builds.values())
+    with pytest.raises(ImageMissing, match="no build 'latest'"):
+        evicts_by_last_use("sglang", "latest")

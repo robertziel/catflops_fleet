@@ -661,3 +661,68 @@ def test_a_stored_pin_past_the_ceiling_refuses_the_start_that_would_launch_it(tm
     assert s.load().generation == 4
     # Naming a pin the profile takes — or none, the model's own — starts.
     assert s.set(enabled=True, kv_cache_memory=None).generation == 5
+
+
+def without_cluster_default() -> ModelCatalog:
+    """The shipped catalog with no cluster row marked the default — what a deployment whose fleet `choices` leave the
+    catalog's default out sees (the load demo): nothing says which model a fresh switch holds."""
+    doc = document()
+    default = next(m for m in doc["models"] if ((m.get("launch") or {}).get("cluster") or {}).get("default"))
+    doc["models"].remove(default)
+    doc["absent"] = {default["id"]: "not staged in this deployment"}
+    return ModelCatalog.from_dict(doc)
+
+
+def test_a_switch_holding_no_model_holds_no_seats_and_no_context(tmp_path):
+    """With no default model the fresh switch published `max_num_seqs: 16` and `max_model_len: 262144`
+    — `Desired`'s own field values, numbers nobody measured for any model — and the page preselected 16 beside the
+    picked model's "default 6 · measured". A switch with no model states neither: None, so the page shows the
+    PICKED model's own, and nothing invented reaches a Start."""
+    s = store(tmp_path, catalog=without_cluster_default())
+    fresh = s.load()
+    assert (fresh.model_choice, fresh.max_num_seqs, fresh.max_model_len) == (None, None, None), fresh
+    assert (s.defaults.max_num_seqs, s.defaults.max_model_len) == (None, None), s.defaults
+    assert (s.defaults_for("no-such-model").max_num_seqs, s.defaults_for("no-such-model").max_model_len) == (None, None)
+    assert Desired().max_num_seqs is None and Desired().max_model_len is None, "the dataclass invents no seat count"
+
+
+def test_a_fresh_start_of_a_picked_model_takes_that_models_own_seats(tmp_path):
+    """…and a Start (or a save) naming a model from that fresh switch stores THE MODEL'S measured-best — the 6 the
+    page shows as "default 6 · measured" for the dense 27B — never 16."""
+    catalog = without_cluster_default()
+    tuned = catalog.get(DENSE).profile(CLUSTER_MODE).tuned
+    saved = store(tmp_path / "save", catalog=catalog).set(enabled=False, model_choice=DENSE)
+    started = store(tmp_path / "start", catalog=catalog).set(enabled=True, model_choice=DENSE)
+    for got in (saved, started):
+        assert (got.max_num_seqs, got.max_model_len) == (tuned.max_num_seqs, tuned.max_model_len), got
+    assert store(tmp_path / "start", catalog=catalog).load().max_num_seqs == tuned.max_num_seqs
+
+
+def test_a_switch_file_holding_null_seats_reads_as_none_not_an_error(tmp_path):
+    """A save with no model writes null seats and context; reading it back is that, not a read error."""
+    s = store(tmp_path, catalog=without_cluster_default())
+    s.set(enabled=False, kv_offload_gib=0)
+    again = store(tmp_path, catalog=without_cluster_default())
+    assert (again.load().max_num_seqs, again.load().max_model_len) == (None, None)
+    assert again.last_error == ""
+
+
+def test_a_start_with_no_model_is_refused_naming_why(tmp_path):
+    """No model, no seats: a Start of nothing fails loudly — never a launch at an invented number."""
+    with pytest.raises(ValueError):
+        store(tmp_path, catalog=without_cluster_default()).set(enabled=True)
+
+
+@pytest.mark.parametrize("stated", [{}, {"max_model_len": 131072}])
+def test_a_row_stating_no_tuned_seats_or_context_is_refused_by_name_never_given_the_base_rows(tmp_path, monkeypatch, stated):
+    """`defaults_for` of a row the catalog knows but that states no measured concurrency or context: refused, naming
+    the model — never the cold-start default row's figures (no fallbacks). `catalog._spec` refuses such a row on load,
+    so the row is put in after the store is built: this pins the guard itself, not the loader's."""
+    from types import SimpleNamespace
+    cat = ModelCatalog.from_dict(document())
+    s = store(tmp_path, catalog=cat)
+    real = cat.get
+    bare = SimpleNamespace(id=DENSE, profile=lambda mode: SimpleNamespace(tuned=SimpleNamespace(stated=dict(stated))))
+    monkeypatch.setattr(cat, "get", lambda ref: bare if ref == DENSE else real(ref))
+    with pytest.raises(ValueError, match=f"{DENSE} states no tuned max_num_seqs and max_model_len"):
+        s.defaults_for(DENSE)

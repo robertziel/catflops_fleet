@@ -9,11 +9,11 @@
 # ONE ENTRY PER LINE, in exactly this key order: deploy/images/build.sh reads a tag from these lines with grep
 # (the host has no YAML parser), and tests/test_images.py holds every entry to that shape.
 builds:
-  fleet: {source: "vLLM 0.29.0 (98dff2a81) with this project's Flash-Next support (PLE placement, MTP drafter view, modelopt_mixed), image d9b79b5efa9f — kv_cache_dtypes.json's build record. Its build recipe is not in this repo (docs/design/engines.md, Open items)"}
-  glm53: {source: "deploy/glm53-flash-cluster-vllm/image: FROM the published two-GB10 GLM-5.3-Flash vLLM (487ecf187) pinned by digest, + the sm_121 sparse-attention indexer"}
-  deepseek-v4-b12x: {source: "deploy/deepseek-v4-flash-cluster-vllm/image: FROM the B12X vLLM base pinned by digest (vLLM 0.1.dev21830, the B12X kernels), + the DeepSeek-V4 quant config"}
-  priority: {source: "deploy/images/vllm/Dockerfile stage priority: upstream vLLM 2eb491e (0.31.1rc1.dev273, vllm/vllm-openai@sha256:514cd427…) + priority/priority.patch (the caller's X-Priority reaches the scheduler) — a one-card node's image (deploy/standalone node-engine.vllm.yml)"}
-  upstream-0.23: {source: "the upstream vLLM release a classic server runs (broker_parrot's per-box vLLM): vllm/vllm-openai v0.23.0, a multi-platform manifest"}
+  fleet: {source: "vLLM 0.29.0 (98dff2a81) with this project's Flash-Next support (PLE placement, MTP drafter view, modelopt_mixed), image d9b79b5efa9f — kv_cache_dtypes.json's build record. Its build recipe is not in this repo (docs/design/engines.md, Open items)", kv_evict: false}
+  glm53: {source: "deploy/glm53-flash-cluster-vllm/image: FROM the published two-GB10 GLM-5.3-Flash vLLM (487ecf187) pinned by digest, + the sm_121 sparse-attention indexer", kv_evict: false}
+  deepseek-v4-b12x: {source: "deploy/deepseek-v4-flash-cluster-vllm/image: FROM the B12X vLLM base pinned by digest (vLLM 0.1.dev21830, the B12X kernels), + the DeepSeek-V4 quant config", kv_evict: false}
+  priority: {source: "deploy/images/vllm/Dockerfile stage priority: upstream vLLM 2eb491e (0.31.1rc1.dev273, vllm/vllm-openai@sha256:514cd427…) + priority/priority.patch (the caller's X-Priority reaches the scheduler) — a one-card node's image (deploy/standalone node-engine.vllm.yml)", kv_evict: false}
+  upstream-0.23: {source: "the upstream vLLM release a classic server runs (broker_parrot's per-box vLLM): vllm/vllm-openai v0.23.0, a multi-platform manifest", kv_evict: false}
 images:
   - {build: fleet, accelerator: nvidia-sm121, platform: linux/arm64, image: "myllmbox/qwen38-flash-next-cluster-vllm:v5", source: "the catalog's pin for the pair's Flash-Next, 27B and DFlash2 vLLM rows until 2026-10-30 (built for sm_121a, arm64); KV dtypes read in it 2026-10-22 on box-a (kv_cache_dtypes.json)"}
   - {build: glm53, accelerator: nvidia-sm121, platform: linux/arm64, image: "myllmbox/glm53-flash-cluster-vllm:v2", source: "the catalog's pin for glm-5.3-flash-nvfp4 until 2026-10-30; deploy/images/build.sh vllm glm53 nvidia-sm121 (TORCH_CUDA_ARCH_LIST=12.1a, --platform linux/arm64)"}

@@ -73,10 +73,11 @@ def test_the_cluster_default_is_exactly_the_rank_tp_rank_launched_before_model_c
     p = spec.profile(CLUSTER_MODE)
     script = TP_RANK.read_text()
     for var, value in (("CLUSTER_IMAGE", p.image), ("CLUSTER_MODEL_NAME", spec.name),
-                       ("CLUSTER_SERVED_MODEL_NAME", spec.served_name),
-                       ("CLUSTER_GPU_MEMORY_UTILIZATION", f"{p.gpu_memory_utilization:.2f}"),
-                       ("CLUSTER_KV_CACHE_MEMORY", str(p.kv_cache_memory))):
+                       ("CLUSTER_SERVED_MODEL_NAME", spec.served_name)):
         assert f': "${{{var}:={value}}}"' in script, f"{var} is not tp-rank's default {value!r}"
+    # The memory figures have no default: the profile's are sent with every launch and tp-rank refuses without them.
+    for var in ("CLUSTER_GPU_MEMORY_UTILIZATION", "CLUSTER_KV_CACHE_MEMORY"):
+        assert f': "${{{var}:=}}"' in script, var
     assert (p.tool_call_parser, p.reasoning_parser) == ("qwen3_xml", "qwen3")
     assert p.speculative_config == {"method": "mtp", "num_speculative_tokens": 4}
     assert spec.cluster_dirs == ("~/models/qwen38-flash-next-cluster",
@@ -649,7 +650,9 @@ def test_the_status_view_carries_what_both_pickers_need():
             r = p.pop("resolution")
             assert r["refused"] == "" and r["image"] == p["image"] and r["image_source"], (v["id"], r)
             assert r["target"]["accelerator"] == "nvidia-sm121" and r["build"] == p["build"]
-    assert list(view) == [FLASH, FLASH_SGLANG, TF_NATIVE, TF_MLX, DENSE, SEEDED, DFLASH, SGLANG, GLM, DSV4, "mai-ui-2b", "whisper-large-v3-turbo",
+    assert list(view) == [FLASH, FLASH_SGLANG, TF_NATIVE, TF_MLX,
+                          "qwen3.8-27b-tensorfold-nvfp4", "qwen3.8-27b-tensorfold-mlx", "inkling-2-mini-tensorfold-nvfp4",
+                          DENSE, SEEDED, DFLASH, SGLANG, GLM, DSV4, "mai-ui-2b", "whisper-large-v3-turbo",
                           "faster-whisper-large-v3-turbo", "faster-whisper-large-v3",
                           "parakeet-tdt-0.6b-v3"]
     assert view[DENSE] == {
@@ -873,3 +876,35 @@ def test_a_row_only_a_fleet_launches_has_no_serving_mode_and_states_its_facts():
     assert (mai.served_name, mai.quant_method, mai.vision, mai.size_gib) == ("Tongyi-MAI/MAI-UI-2B", None, True, 3.963)
     assert mai.memory.single_card_overhead.gib == 3.087 and "DERIVED" in mai.memory.single_card_overhead.source
     assert cat.get("qwen3.8-27b-nvidia-nvfp4").quant_method == "modelopt_mixed"
+
+
+@pytest.mark.parametrize("row", [s.id for s in shipped().for_mode(CLUSTER_MODE) if s.profile(CLUSTER_MODE).engine == "sglang"])
+def test_an_sglang_rows_kv_pin_is_the_pin_its_launch_sends(row):
+    """No golden covers the pin: the SGLang profiles' figures reach the engine as the bytes the recipe states."""
+    from vllm_lb.cluster_exec import launch_env
+    spec = shipped().get(row)
+    pin = spec.profile(CLUSTER_MODE).kv_cache_memory
+    assert launch_env(spec)["CLUSTER_KV_CACHE_MEMORY"] == str(pin)
+
+
+@pytest.mark.parametrize("row", [s.id for s in shipped().for_mode(CLUSTER_MODE)
+                                 if s.profile(CLUSTER_MODE).engine == "tensorfold"])
+def test_a_tensorfold_row_names_no_parser_the_engine_does_not_take(row):
+    profile = shipped().get(row).profile(CLUSTER_MODE)
+    assert (profile.tool_call_parser, profile.reasoning_parser) == ("", ""), row
+
+
+def test_the_idle_clocks_period_and_the_refusal_word_limit_are_pinned():
+    from vllm_lb import kv_retention
+    assert kv_retention.IDLE_PERIOD_S == 60.0 and kv_retention.WORDS == 200
+
+
+def test_the_flash_next_rows_share_the_flop_shape_stated_once():
+    """The same architecture on every engine: a FLOP does not depend on the checkpoint's format (cores._FLASH_NEXT)."""
+    from vllm_lb.cores import SHAPES
+    rows = {k: v for k, v in SHAPES.items() if k.startswith("qwen3.8-flash-next")}
+    assert len(rows) >= 4
+    for key in ("flops_per_token", "flops_per_logit", "experts", "top_k", "draft_bytes", "draft_flops"):
+        assert len({repr(r[key]) for r in rows.values()}) == 1, key
+    for r in rows.values():
+        assert (r["flops_per_token"], r["flops_per_logit"], r["experts"], r["top_k"]) == (3.995e9, 0.636e9, 512, 10)
