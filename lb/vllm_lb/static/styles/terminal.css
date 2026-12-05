@@ -168,14 +168,14 @@
   & .conn.bad .dot { background: var(--bad); box-shadow: 0 0 6px rgba(var(--bad-rgb), .7); }
 
   /* THE BUTTONS: bracketed words; hover inverts. */
-  & :is(.ly-open, .st-open, .ly-act, .st-act, .cn-open, .rec-expand, .rec-more, .cn-route-btn, .cn-tab, .cn-copy, .cl-default,
+  & :is(.ly-open, .st-open, .ly-act, .st-act, .cn-open, .rec-expand, .rec-more, .cn-route-btn, .cn-tab, .cn-copy,
         .cs-force, .cluster-apply, .cs-defaults, .cc-go, .cc-cancel, .cl-act) {
     font-family: var(--mono); text-transform: uppercase; letter-spacing: .06em; font-size: var(--small);
     border-radius: 0; border: 1px solid var(--line-strong); background: transparent; color: var(--ink-dim);
   }
   & :is(.ly-open, .st-open, .ly-act, .st-act, .cl-act, .cluster-apply, .cs-defaults, .cc-go, .cc-cancel)::before { content: "[\00a0"; }
   & :is(.ly-open, .st-open, .ly-act, .st-act, .cl-act, .cluster-apply, .cs-defaults, .cc-go, .cc-cancel)::after { content: "\00a0]"; }
-  & :is(.ly-open, .st-open, .ly-act, .st-act, .cn-open, .rec-expand, .rec-more, .cn-route-btn, .cn-tab, .cn-copy, .cl-default,
+  & :is(.ly-open, .st-open, .ly-act, .st-act, .cn-open, .rec-expand, .rec-more, .cn-route-btn, .cn-tab, .cn-copy,
         .cs-force, .cluster-apply, .cs-defaults, .cc-go, .cc-cancel, .cl-act):is(:hover, [aria-expanded="true"]):not(:disabled) {
     background: var(--ink); color: var(--on-fill); border-color: var(--ink); text-shadow: none;
   }

@@ -55,7 +55,8 @@ def test_box_health_rides_the_strip_not_the_card():
     js = (STATIC / "gateway.js").read_text()
     body = js.split("function machineBody", 1)[1].split("\nfunction ", 1)[0]
     assert "hwExtraHtml" not in body and "hwExtraFigs" in body
-    render = js.split("function renderMachines", 1)[1].split("\nfunction ", 1)[0]
+    # one box's card and strip are painted by `paintMachine` (renderMachines lays out the slots, 2026-12-05)
+    render = js.split("function paintMachine", 1)[1].split("\nfunction ", 1)[0]
     assert "hwExtraStrip(" in render and "hwExtraHtml(" in render
     rec = (STATIC / "recorder.js").read_text()
     assert "recOpen(box)" in rec.split("*/", 1)[0], "recOpen is documented in recorder.js's header"

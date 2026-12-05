@@ -77,7 +77,7 @@ RUN cd /app/vllm_lb/static/styles \
     && sed -i "s#'/styles/index.json'#'/styles/index.json?v=$v'#" ../styles.js \
     && grep -q "'/styles/index.json?v=$v'" ../styles.js
 RUN cd /app/vllm_lb/static \
-    && for f in access.js clusters.js fleet_board.js fleet_board.css recipe_runner.js recipe_runner.css gateway.js gateway.css layout.js layout.css benchmarks.js benchmarks.css sessions.js sessions.css server-scope.js recorder.js recorder.css observe.js observe.css palette.js styles.js status_delta.js hwextra.js hwextra.css health.js health.css fidelity.js fidelity.css; do \
+    && for f in access.js clusters.js fleet_board.js fleet_board.css recipe_runner.js recipe_runner.css box_grid.js box_grid.css gateway.js gateway.css layout.js layout.css benchmarks.js benchmarks.css sessions.js sessions.css server-scope.js recorder.js recorder.css observe.js observe.css palette.js styles.js status_delta.js hwextra.js hwextra.css health.js health.css fidelity.js fidelity.css; do \
          v=$(sha256sum "$f" | cut -c1-12) \
          && sed -i "s#\"/$f\"#\"/$f?v=$v\"#g" index.html benchmarks.html sessions.html; \
        done \
@@ -85,6 +85,7 @@ RUN cd /app/vllm_lb/static \
     && grep -q 'clusters.js?v=' index.html \
     && grep -q 'fleet_board.js?v=' index.html && grep -q 'fleet_board.css?v=' index.html \
     && grep -q 'recipe_runner.js?v=' index.html && grep -q 'recipe_runner.css?v=' index.html \
+    && grep -q 'box_grid.js?v=' index.html && grep -q 'box_grid.css?v=' index.html \
     && grep -q 'access.js?v=' index.html \
     && grep -q 'recorder.js?v=' index.html && grep -q 'recorder.css?v=' index.html \
     && grep -q 'observe.js?v=' index.html && grep -q 'observe.css?v=' index.html \

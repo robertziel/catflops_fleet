@@ -345,6 +345,27 @@ def test_a_relaunch_of_a_serving_node_waits_until_it_has_finished_unless_forced(
     assert node.released()["launch"] == {"max_num_seqs": 3} and node.released()["force"] is True
 
 
+
+def test_an_unload_waits_for_the_turns_in_flight_and_a_force_unload_while_it_waits_cuts_them(tmp_path, served):
+    """The grid's Unload then Force unload (operator 2026-12-05: "force unload (not waiting for requests to finish)"):
+    a Stop of a serving node finishes its turns first; a second Stop with force, sent while it finishes, is released
+    down at once — the turns still running are not waited for."""
+    busy = dict(LIVE, running=2, scrape=scrape(running=2))
+    node = Local(tmp_path, LIVE)
+    node.tick()
+    proxy = served(node)
+    assert post(proxy, {"enabled": True, "max_num_seqs": 2})[0] == 200
+    node.tick()
+    node.tick()
+    node.prober.table[NODE] = busy
+    assert post(proxy, {"enabled": False})[0] == 200
+    view = node.tick()
+    assert view["state"] == "finishing" and node.released()["state"] != "down", "Unload: the 2 turns finish first"
+    assert post(proxy, {"enabled": False, "force": True})[0] == 200
+    node.tick()
+    node.tick()
+    assert (node.released()["state"], node.released()["force"]) == ("down", True), "Force unload: released down now"
+
 # ── what the applier did, and what the node runs ───────────────────────────────────────────────
 
 

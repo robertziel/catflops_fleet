@@ -318,7 +318,6 @@
   }
   & #tablist [role="tab"]:hover:not([aria-selected="true"]) { color: var(--ink); background: var(--mat-fill-2); }
   & .tab-n { font-family: var(--sans); font-variant-numeric: tabular-nums; }
-  & .cl-default { border: 0; background: var(--button-blue); color: #ffffff; font-weight: 600; }
   & .cl-links .cn-open { border: 0; border-radius: var(--radius-ctl); background: var(--mat-fill); color: var(--accent); padding: .1rem .6rem; }
   & .cl-links .cn-open:disabled { color: var(--ink-dim); }
 

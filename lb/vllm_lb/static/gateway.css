@@ -1471,14 +1471,12 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; b
    the page never scrolls sideways. Under 1100 px of card the model and the box leave the row, under 860 px the
    messages / tools and the split too — the client's title carries all four. */
 .requests { gap: .35rem; }
-/* Several servers running: a column of stats, requests and saturation each, side by side while each column has room for
-   its tiles (440 px; a request table 520 px), one under the other below that and on a phone. */
+/* Several servers running: a column of stats and saturation each, side by side while each column has room for its
+   tiles (440 px), one under the other below that and on a phone. Each server's requests are under its engine card in
+   the box grid (`.rq-cell` below); the requests section is the slim card of what none of them shows. */
 .rq-cols { display: grid; gap: var(--gap); min-width: 0; align-items: start; }
-.rq-more { display: contents; }
 .servers[data-n]:not([data-n="1"]):not([data-n="0"]) {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); }
-/* A request table needs ~520 px for its narrowest set of columns: below that the cards stack, one server under the other. */
-.rq-cols[data-n]:not([data-n="1"]) { grid-template-columns: repeat(auto-fit, minmax(min(100%, 520px), 1fr)); }
 .sat[data-n]:not([data-n="0"]):not([data-n="1"]) { display: grid; gap: var(--gap); align-items: start;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); }
 .sat-col { display: grid; gap: .5rem; min-width: 0; align-content: start; }
@@ -1519,6 +1517,8 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; b
 }
 .rq-state { position: sticky; left: 0; z-index: 1; background: var(--panel); display: flex; align-items: baseline; gap: .35rem; }
 .rq-head > .rq-state { z-index: 3; }
+/* the prompt's column head shrinks with its column (to nothing in a narrow card), never past the card's edge */
+.rq-head > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .rq-state .badge { padding: .08rem .35rem; }
 .rq-phase { color: var(--ink-faint); }
 .rq-num { color: var(--ink); }
@@ -1582,12 +1582,71 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; b
   .rq-st { display: flex; flex-direction: column; align-items: flex-start; gap: 0; line-height: 1.15; }
   .rq-st .badge { letter-spacing: .03em; padding: .08rem .25rem; }
 }
-/* A card beside another (a column per server): the last byte / stop reason goes, the table fits the card. */
+/* One box's column of the grid (a card ~480-620 px): the last byte / stop reason, the TTFT and the decode's event count
+   go — state (its × and ▲), wait, who, prompt, ≈ tok/s and the prompt's line stay; the gaps narrow. The client's title
+   still carries every figure. A cell never scrolls sideways. */
 @container (max-width: 620px) {
-  .rq-table { grid-template-columns: repeat(6, auto) minmax(0, 1fr); }
-  .rq-table.rq-finished { grid-template-columns: repeat(5, auto) minmax(0, 1fr); }
-  .rq-last { display: none; }
+  .rq-table { grid-template-columns: repeat(5, auto) minmax(0, 1fr); column-gap: .55rem; }
+  .rq-table.rq-finished { grid-template-columns: repeat(4, auto) minmax(0, 1fr); }
+  .rq-last, .rq-ttft, .rq-ev, .rq-sess { display: none; }
+  /* past that the client's name gives way, cut with an ellipsis (its title has it whole) — never a sideways scroll */
+  .rq-row > .rq-who, .rq-cells > .rq-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 }
+/* A phone's column (a card under 480 px): the WAIT (its verdict rides on the state cell's hover), the prompt's size and
+   the session go too — state, who, ≈ tok/s and the prompt's line. */
+@container (max-width: 480px) {
+  .rq-table { grid-template-columns: repeat(3, auto) minmax(0, 1fr); }
+  .rq-table.rq-finished { grid-template-columns: repeat(3, auto) minmax(0, 1fr); }
+  .rq-wait, .rq-prompt { display: none; }
+}
+
+/* ── THE QUEUE IN THE GRID (gateway.js `paintEngines` / `rqCellHtml`, operator 2026-12-05: "merge queue part of that
+   grid too, make it height fix expandable on click"): under each engine card, attached to it (4 px), its server's
+   requests. COLLAPSED it is ONE height whatever comes and goes — a header line, the gap line, the table's head and
+   RQ_ROWS (3) rows, a footer — so the grid row never jumps on a poll: rows past the third fade out under the
+   "Show all N" bar; no rows is "No requests" in the same box. The counts are one line, cut with a fade (the whole
+   line wraps once opened). OPENED (the header's chevron or "Show all", both real buttons) every row shows, the box
+   scrolling inside 70 vh of the window past that. Which cards are open is the page's state (`rqOpen`). */
+.bg-engine { display: grid; gap: 4px; min-width: 0; align-content: start; }
+.bg-card { display: grid; min-width: 0; }
+.bg-card:empty { display: none; }
+.rq-cell { --rq-head: 1.45rem; --rq-row: 2.6rem; gap: .2rem; padding: .45rem .65rem .35rem; }
+.rq-cell .rq-top { display: flex; align-items: center; gap: .5rem; flex-wrap: nowrap; min-width: 0; }
+.rq-toggle { flex: none; display: inline-flex; align-items: center; gap: .3rem; min-height: 24px; margin-left: -.25rem;
+  padding: .1rem .4rem .1rem .25rem; border: 0; border-radius: var(--radius-ctl-sm); background: transparent;
+  color: var(--ink-dim); font: inherit; cursor: pointer; }
+.rq-toggle:hover, .rq-toggle:hover .rq-title { color: var(--ink); }
+.rq-toggle:focus-visible, .rq-more-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.rq-chev { width: 12px; height: 12px; flex: none; transition: transform .15s; }
+.rq-cell.rq-open .rq-chev { transform: rotate(90deg); }
+.rq-cell .rq-counts { flex: 1; flex-wrap: nowrap; white-space: nowrap; overflow: hidden;
+  -webkit-mask-image: linear-gradient(to right, var(--ink) calc(100% - 2rem), transparent);
+  mask-image: linear-gradient(to right, var(--ink) calc(100% - 2rem), transparent); }
+.rq-cell.rq-open .rq-counts { flex-wrap: wrap; white-space: normal; -webkit-mask-image: none; mask-image: none; }
+.rq-cell .rq-scroll { height: calc(var(--rq-head) + 3.45 * var(--rq-row)); max-height: none; overflow-x: auto; overflow-y: hidden; }
+.rq-cell.rq-open .rq-scroll { height: auto; max-height: min(70vh, 48rem); overflow-y: auto;
+  min-height: calc(var(--rq-head) + 3.45 * var(--rq-row)); }
+.rq-cell.rq-clipped:not(.rq-open) .rq-scroll {
+  -webkit-mask-image: linear-gradient(to bottom, var(--ink) calc(100% - 1.7rem), transparent);
+  mask-image: linear-gradient(to bottom, var(--ink) calc(100% - 1.7rem), transparent); }
+.rq-none { display: none; }
+.rq-cell.rq-empty .rq-table { display: none; }
+.rq-cell.rq-empty .rq-none { display: grid; place-items: center; height: 100%; margin: 0; color: var(--ink-faint); font-size: var(--fs-76); }
+/* AN IDLE SERVER'S QUEUE IS ONE LINE (operator's grid, 2026-12-05 audit): no rows, no fixed box of blank space — the
+   header and "No requests"; it grows to the fixed height with its first row */
+.rq-cell.rq-empty .rq-scroll { height: auto; }
+.rq-cell.rq-empty .rq-none { display: block; height: auto; padding: .15rem 0 .1rem; }
+.rq-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 .6rem; min-height: 1.6rem; }
+.rq-more-btn { min-height: 24px; padding: .1rem .3rem; margin-left: -.3rem; border: 0; border-radius: var(--radius-ctl-sm);
+  background: transparent; color: var(--accent); font: inherit; font-size: var(--fs-76); font-weight: 600; cursor: pointer; }
+.rq-more-btn:hover { text-decoration: underline; }
+/* nothing past the third row: the bar keeps its slot (no jump when a fourth arrives), unseen and out of the tab order */
+.rq-cell:not(.rq-clipped):not(.rq-open) .rq-more-btn { visibility: hidden; }
+.rq-foot > .rq-recent { margin-left: auto; min-width: 0; }
+.rq-foot > .rq-recent > summary { min-height: 1.6rem; justify-content: flex-end; }
+.rq-foot > .rq-recent[open] { flex-basis: 100%; }
+.rq-foot > .rq-recent[open] > summary { justify-content: flex-start; }
+@media (prefers-reduced-motion: reduce) { .rq-chev { transition: none; } }
 
 /* ── the sections below the app's three parts ───────────────────────────── */
 /* Headed like the app's list sections — a small quiet title — and each folds away. */
@@ -1715,8 +1774,6 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; b
 /* The Fleet section: the selected server's boxes are marked. */
 .machine.selected { border-color: var(--accent); }
 /* A section inside a layout tile keeps no gutter of its own (layout.css `.ly-slot > .section`). */
-.cl-default { font-size: var(--small); font-weight: 600; color: var(--accent); border: 1px solid var(--accent);
-  border-radius: var(--radius-pill); padding: 0 .45rem; }
 .tab-n { margin-left: .3rem; font-family: var(--mono); font-size: var(--small); color: var(--ink-faint); }
 .tab-n:empty { display: none; }
 /* The server's own pages, in its card's head: performance · sessions (`?server=`) · connect (its served model). */

@@ -185,7 +185,8 @@
   }
 
   function decorate() {
-    const cards = document.querySelectorAll('#lb-backends article.card');
+    // box cards only: the engine cards drawn under them (gateway.js renderMachines) are `article.card.server`
+    const cards = document.querySelectorAll('#lb-backends article.card.machine');
     for (const card of cards) {
       const box = boxOfCard(card);
       if (!box || !state || !state.boxes || !(box in state.boxes)) continue;

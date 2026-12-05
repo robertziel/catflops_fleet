@@ -1479,7 +1479,7 @@ questions:
     ask: "The loopback host:port the node's API is ALSO published on, for checks on its box (e.g. 127.0.0.1:8000); with the node on another box's docker, that box's private-link address."
     why: "nothing without sign-in may leave the box"
     kind: bind
-    validate: "127.x / localhost / [::1] : a free port; a private address only with node_docker_host"
+    validate: "127.x / localhost / [::1] : a free port, outside exposure.lb_endpoint_ports when the node runs on the gateway's box (the gateway publishes that whole range there: a node port inside it fails `port is already allocated`); a private address only with node_docker_host"
     probe: "ss -ltnH"
     writes: ["deploy/standalone/<cluster.server_file> EDGE_NODE_PUBLISH"]
   - id: cluster.node_network
@@ -1909,7 +1909,7 @@ questions:
     why: "a client dialling a load balancer's port is routed through that load balancer alone; the fleet file's load_balancers.<name>.port must lie in this range"
     kind: text
     pattern: "[0-9]{1,5}-[0-9]{1,5}"
-    validate: "first-last, first ≤ last, both 1-65535, not holding exposure.lb_listen's port"
+    validate: "first-last, first ≤ last, both 1-65535, not holding exposure.lb_listen's port nor any cluster.node_publish port of a node on the gateway's box"
     writes: [lb/.env LB_ENDPOINT_PORTS]
   - id: exposure.lb_endpoint_bind
     section: exposure

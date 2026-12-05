@@ -42,7 +42,7 @@ const window = { addEventListener() {}, innerWidth: 1280, innerHeight: 800, matc
 
 const api = new Function('document', 'window', 'fetch', 'location', 'setInterval', 'setTimeout',
   'getComputedStyle', 'ResizeObserver', 'localStorage', 'navigator',
-  `var selectedCluster = "node-a"; ${src}\n;return { setTimeAxis, columnHeads, renderRequests, renderSaturation, liveRowOf };`)(
+  `var selectedCluster = "node-a"; ${src}\n;return { setTimeAxis, columnHeads, renderRequests, renderSaturation, liveRowOf, rqCellHtml, setGrid: (h) => { gridHeads = h; } };`)(
   document, window, () => new Promise(() => {}), { search: '', href: '' }, () => 0, () => 0,
   () => ({}), undefined, window.localStorage, { userAgent: 'node' });
 // these fixtures' probes are 5 s apart: 90 s of them is 18 columns (gateway.js setTimeAxis)
@@ -73,22 +73,23 @@ ok(api.columnHeads(status(A, B)).map((b) => b.server).join() === 'node-a,node-b'
 ok(api.columnHeads(status(A, LOADING)).map((b) => b.server).join() === 'node-a,node-b', 'a starting one has its column');
 ok(api.columnHeads(status(A, view('node-b', 'off'))).map((b) => b.server).join() === 'node-a', 'an off one has none');
 
-// ── 2. ITS OWN QUEUE: each server's rows in its own table, never another's ──
+// ── 2. ITS OWN QUEUE: each server's rows in its own table, never another's — since 2026-12-05 under its engine card in
+//    the box grid (`gridHeads`, as renderMachines placed them; tests/queue_in_grid.node.js pins the grid card) ──
 {
   byId('requests-live').querySelector = (q) => (q === '.rq-head' ? { outerHTML: '<div class="rq-row rq-head">HEAD-ROW</div>' } : null);
+  api.setGrid([head('node-a'), head('node-b')]);
   api.renderRequests(status(A, B));
   const ids = (el) => el.children.map((c) => c.dataset.id).join();
-  ok(ids(byId('requests-live')) === 'r1', `the selected server's: ${ids(byId('requests-live'))}`);
+  ok(ids(byId('requests-live-node-a')) === 'r1', `the selected server's: ${ids(byId('requests-live-node-a'))}`);
   ok(ids(byId('requests-live-node-b')) === 'r2', `the other's: ${ids(byId('requests-live-node-b'))}`);
-  ok(/requests-live-node-b/.test(byId('lb-requests-more').innerHTML), 'its card is drawn');
-  ok(byId('lb-requests-cols').dataset.n === '2', 'two columns');
-  ok((byId('lb-requests-more').innerHTML.match(/HEAD-ROW/g) || []).length === 1, 'its table has the static table\'s own header row');
+  ok(/HEAD-ROW/.test(api.rqCellHtml('node-b')), 'its table has the static table\'s own header row');
   ok(api.liveRowOf('r2') === byId('requests-live-node-b').children[0], 'a kill or a priority finds a row in any column');
   const kept = byId('requests-live-node-b').children[0];
   api.renderRequests(status(A, B));
   ok(byId('requests-live-node-b').children[0] === kept, 'a poll keeps the row: a hold on it survives');
+  api.setGrid([]);
   api.renderRequests(status(A, view('node-b', 'off')));
-  ok(byId('lb-requests-cols').dataset.n === '1' && byId('lb-requests-more').innerHTML === '', 'one server: the page as it was');
+  ok(ids(byId('requests-live')) === 'r1,r2' && !byId('lb-requests').hidden, 'no server in the grid: the whole queue in the one card');
 }
 
 // ── 3. (THE SIDEBAR's flat list of every declared server is the Recipe runner's load balancer tabs now: each server's
@@ -122,7 +123,8 @@ console.log(`ok · ${checks} checks`);
 // ── 5. THE COLUMNS ARE THE STYLESHEET'S: the rules the data-n counts switch on exist, and give one column on a phone ──
 {
   const css = fs.readFileSync(path.join(__dirname, '..', 'vllm_lb', 'static', 'gateway.css'), 'utf8').replace(/\s+/g, ' ');
-  for (const [sel, min] of [['.servers[data-n]', 440], ['.rq-cols[data-n]', 520], ['.sat[data-n]', 440]]) {
+  // (the request cards' own columns left with the queue's move into the box grid, 2026-12-05)
+  for (const [sel, min] of [['.servers[data-n]', 440], ['.sat[data-n]', 440]]) {
     const at = css.indexOf(sel);
     assert.ok(at >= 0 && css.slice(at, css.indexOf('}', at)).includes(`grid-template-columns: repeat(auto-fit, minmax(min(100%, ${min}px), 1fr))`), sel);
   }
