@@ -333,9 +333,25 @@ def route(snap: Snapshot, cfg: Config, *, model: str | None = None, task: str = 
     Config's table and this snapshot: the one definition every routing question asks (the first choice, the claim
     wait, the hold, the 503's words, /v1/models). `exact`: served as named or not at all (a member's turn). `path`:
     the path asked, for a refusal's words. `lb`: the request arrived on that load balancer's own port — routed
-    through it alone (load_balancers.resolve)."""
+    through it alone (load_balancers.resolve). The tagged default models are the snapshot's (`extra["default_tags"]`,
+    Hub.set_default_tags): one set of tags for every question asked of one snapshot."""
     return resolve(table_of(cfg, catalog, snap.backends), candidates(snap, cfg, catalog), task=task, model=model,
-                   protocol=protocol, exact=exact, path=path, lb=lb)
+                   protocol=protocol, exact=exact, path=path, lb=lb, tags=snap.extra.get("default_tags"),
+                   tag_error=bool(snap.extra.get("default_tags_error")))
+
+
+def default_of(snap: Snapshot, cfg: Config, *, task: str = CHAT, protocol: str | None = None, catalog=None,
+               lb: str | None = None) -> tuple[str | None, Route]:
+    """WHAT THE DEFAULT IS NOW for a request of `task` over `protocol` (on load balancer `lb`'s own port, or the main
+    port's default load balancer): (the served model a request naming no model reaches now — None when nothing ready
+    takes it —, its Route: `default` tagged | substitute | rule, `tagged` the tag). The one answer the `default`
+    alias's listing, a member's alias turn and /lb/status ask: `choose` with no model, as a request asks it."""
+    found = route(snap, cfg, task=task, protocol=protocol, catalog=catalog, lb=lb)
+    if found.error or found.waiting or not found.default:
+        return None, found
+    b = choose(snap, cfg, task=task, protocol=protocol, catalog=catalog, lb=lb)
+    served = served_by(b, cfg) if b is not None else ()
+    return (served[0] if served else None), found
 
 
 def offered(snap: Snapshot, cfg: Config, found: Route) -> list[Backend]:
@@ -391,10 +407,10 @@ def cluster_models(cfg: Config, catalog, name: str | None) -> frozenset[str]:
     return refs | frozenset(n for s in catalog.for_mode(CLUSTER_MODE) for n in (s.id, s.served_name, *variant_refs(s)))
 
 
-def choose(snap: Snapshot, cfg: Config, exclude: frozenset[str] = frozenset(),
+def choose_routed(snap: Snapshot, cfg: Config, exclude: frozenset[str] = frozenset(),
            *, require_lease: bool = True, model: str | None = None, exact: bool = False,
            task: str = CHAT, protocol: str | None = None, path: str | None = None, catalog=None,
-           lb: str | None = None, prefer: str | None = None) -> Backend | None:
+           lb: str | None = None, prefer: str | None = None) -> tuple[Backend | None, Route]:
     """`exclude` = backends already tried for THIS request (failover walks the tiers).
 
     `prefer`: the url that last served this request's conversation (affinity.py) — taken first WITHIN the tier it is
@@ -404,10 +420,13 @@ def choose(snap: Snapshot, cfg: Config, exclude: frozenset[str] = frozenset(),
     `require_lease=False` answers the SCALER's counterfactual — "would this be chosen if we
     held it?" — and is never passed by the proxy.
 
-    `model`, `task`, `protocol`, `exact`, `catalog`, `lb`: what `route` is asked with — it says who may answer."""
+    `model`, `task`, `protocol`, `exact`, `catalog`, `lb`: what `route` is asked with — it says who may answer.
+
+    Returns (the backend, THE ROUTE IT WAS CHOSEN FROM): what a turn keeps, so what it says of its choice (the
+    X-Fleet-Default header: tagged | substitute | rule) is the choice made, never one recomputed later."""
     found = route(snap, cfg, model=model, task=task, protocol=protocol, exact=exact, path=path, catalog=catalog, lb=lb)
     if found.kind == NAMED and found.waiting:
-        return None                 # its model is being launched on a server still answering as another: waited for
+        return None, found          # its model is being launched on a server still answering as another: waited for
     pool = offered(snap, cfg, found)
     # EACH CLUSTER BACKEND ANSWERS TO ITS OWN CLUSTER'S VIEW (`Snapshot.cluster_view_of`, keyed by `Backend.cluster`):
     # HELD is that cluster loop's word — its ranks up on boxes it holds and the head answering
@@ -505,7 +524,7 @@ def choose(snap: Snapshot, cfg: Config, exclude: frozenset[str] = frozenset(),
              if _usable(b, snap.now) and b.url not in exclude and held(b) and routable(b)]
     chosen = pick(tiers_over(cands))
     if chosen is not None:
-        return chosen
+        return chosen, found
     # Nothing unpenalised is left. A penalty is a PREFERENCE ("try anyone else first"), never
     # a ban: a backend that is merely failing still beats no backend at all, and refusing the
     # turn outright would be the worse of the two outcomes. Only `exclude` — this request has
@@ -513,7 +532,12 @@ def choose(snap: Snapshot, cfg: Config, exclude: frozenset[str] = frozenset(),
     penalised = [b for b in pool
                  if b.live and b.penalty_until > snap.now and b.url not in exclude and held(b)
                  and routable(b)]
-    return pick(tiers_over(penalised))
+    return pick(tiers_over(penalised)), found
+
+
+def choose(snap: Snapshot, cfg: Config, exclude: frozenset[str] = frozenset(), **kw) -> Backend | None:
+    """`choose_routed`'s backend alone."""
+    return choose_routed(snap, cfg, exclude, **kw)[0]
 
 
 def served_by(backend: Backend, cfg: Config) -> tuple[str, ...]:

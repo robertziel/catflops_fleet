@@ -8,6 +8,8 @@ protocol serve is refused 400 naming the path that works.
 """
 from __future__ import annotations
 
+from tests.error_word import code_of, said
+
 import http.client
 import json
 from dataclasses import replace
@@ -191,7 +193,7 @@ def openai_only_gui(two_live, monkeypatch):
 def test_an_anthropic_turn_naming_a_model_only_an_openai_server_serves_is_refused_400(openai_only_gui):
     proxy, _, a, b = openai_only_gui
     status, body = _call(proxy, "/v1/messages", {"model": "B", "max_tokens": 1})
-    assert status == 400 and body["error"]["type"] == "protocol_not_served", body
+    assert status == 400 and code_of(body) == "protocol_not_served", body
     said = body["error"]["message"]
     assert "gui" in said and "/v1/messages" in said and "/v1/chat/completions" in said, said
     assert _posts(b) == [] and _posts(a) == [], "refused before any engine: never relayed to be 404ed, never moved"
@@ -308,7 +310,7 @@ def test_an_anthropic_turn_naming_the_catalog_id_is_refused_400_like_the_served_
     proxy, _, a, b, served = gui_serving_its_row
     for name in (ROW, served):
         status, body = _call(proxy, "/v1/messages", {"model": name, "max_tokens": 1})
-        assert status == 400 and body["error"]["type"] == "protocol_not_served", (name, status, body)
+        assert status == 400 and code_of(body) == "protocol_not_served", (name, status, body)
         assert "gui (build vllm/vllm-openai@sha256:" in body["error"]["message"], body
     assert _posts(b) == [] and _posts(a) == []
 

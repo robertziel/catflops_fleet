@@ -11,6 +11,8 @@ unpublished Docker port) is the case that regressed, so these tests use a real b
 """
 from __future__ import annotations
 
+from tests.error_word import code_of, said
+
 import http.client
 import json
 import socket
@@ -133,7 +135,7 @@ def test_a_delivered_request_that_never_answers_is_a_504_naming_the_first_byte_b
     proxy = stack(b.url, first_byte_timeout_s=2.0)
     r = _post(proxy)
     body = json.loads(r.read())
-    assert r.status == 504 and body["error"]["type"] == "backend_timeout"
+    assert r.status == 504 and code_of(body) == "backend_timeout"
     assert "2s" in json.dumps(body) or "2 s" in json.dumps(body), json.dumps(body)
     b.close()
 
@@ -147,7 +149,7 @@ def test_a_delivered_request_is_never_re_sent_even_when_another_server_is_free(s
     proxy = stack(b.url, fb.url, first_byte_timeout_s=30.0)
     r = _post(proxy)
     assert r.status == 502
-    assert json.loads(r.read())["error"]["type"] == "backend_dropped_request"
+    assert code_of(json.loads(r.read())) == "backend_dropped_request"
     assert [q for q in fb.requests if q["method"] == "POST"] == [], "it must NOT be re-sent"
     b.close()
     fb.close()

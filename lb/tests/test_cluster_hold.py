@@ -140,7 +140,7 @@ def test_a_turn_held_past_the_hold_limit_is_refused_503_no_backend_with_retry_af
     proxy, _, head, _ = cluster("starting", cluster_hold_s=0.6, retry_after_s=7)
     t0 = time.monotonic()
     status, body, retry_after = post(proxy)
-    assert status == 503 and body["error"]["type"] == "no_backend"
+    assert status == 503 and body["error"]["details"]["error_code"] == "no_backend"
     assert retry_after == "7"
     assert 0.5 <= time.monotonic() - t0 < 4.0
     assert "starting" in body["error"]["message"], "the refusal says what it waited for"
@@ -154,7 +154,7 @@ def test_a_start_that_fails_while_a_turn_is_held_releases_it_at_once_with_retry_
     t0 = time.monotonic()
     status, body, retry_after = post(proxy)
     elapsed = time.monotonic() - t0
-    assert status == 503 and body["error"]["type"] == "no_backend" and retry_after
+    assert status == 503 and body["error"]["details"]["error_code"] == "no_backend" and retry_after
     assert LAST["x-should-retry"] == "false", "a failed start needs the operator: no retry storm"
     assert 0.4 <= elapsed < 3.0, "held until the start failed, and not a moment after"
 
@@ -163,7 +163,7 @@ def test_a_failed_cluster_is_refused_at_once_with_retry_after(cluster):
     proxy, _, _, _ = cluster("failed")
     t0 = time.monotonic()
     status, body, retry_after = post(proxy)
-    assert status == 503 and body["error"]["type"] == "no_backend" and retry_after
+    assert status == 503 and body["error"]["details"]["error_code"] == "no_backend" and retry_after
     assert LAST["x-should-retry"] == "false"
     assert time.monotonic() - t0 < 1.0
 
@@ -173,7 +173,7 @@ def test_with_the_cluster_desired_off_nothing_live_is_refused_at_once_with_retry
     hub.set_cluster(view("off", mode="classic"))
     t0 = time.monotonic()
     status, body, retry_after = post(proxy)
-    assert status == 503 and body["error"]["type"] == "no_backend"
+    assert status == 503 and body["error"]["details"]["error_code"] == "no_backend"
     assert retry_after is not None and 0 < int(retry_after) <= 60
     assert LAST["x-should-retry"] == "false", "nothing is live and nothing is on its way"
     assert time.monotonic() - t0 < 1.0
@@ -186,7 +186,7 @@ def test_held_turns_are_capped_and_the_one_past_the_cap_is_refused_at_once(clust
     time.sleep(0.4)                                           # the first is held
     t0 = time.monotonic()
     status, body, retry_after = post(proxy)
-    assert status == 503 and body["error"]["type"] == "no_backend" and retry_after == "9"
+    assert status == 503 and body["error"]["details"]["error_code"] == "no_backend" and retry_after == "9"
     assert LAST["x-should-retry"] is None
     assert time.monotonic() - t0 < 1.0
     pair_up(hub, head)

@@ -175,11 +175,12 @@ def allowed_at(allowed: tuple, urls: Iterable[tuple[str, str]], port: int) -> tu
 
 
 def path_refusal(method: str, raw_path: str) -> bool:
-    """Is this request NOT one a load balancer's port answers? GET/HEAD /v1/models, GET /healthz, POST one of
+    """Is this request NOT one a load balancer's port answers? GET/HEAD /v1/models (and /v1/models/<id>), GET /healthz, POST one of
     LB_PORT_POSTS — each matched exactly on the RAW path, before any decoding (the query after `?` is the engine's)."""
     path = raw_path.split("?", 1)[0]
     if method in ("GET", "HEAD"):
-        return path not in ("/v1/models", "/healthz")
+        # GET /v1/models/<id> too (both APIs' Retrieve): answered from this port's own listing
+        return path not in ("/v1/models", "/healthz") and not path.startswith("/v1/models/")
     return method != "POST" or path not in LB_PORT_POSTS
 
 

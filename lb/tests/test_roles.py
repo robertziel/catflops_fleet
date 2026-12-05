@@ -2,6 +2,8 @@
 X-Vllm-Role / X-Vllm-Models; an admin and a caller inside the trust boundary (no header) unchanged."""
 from __future__ import annotations
 
+from tests.error_word import code_of, said
+
 import http.client
 import json
 from types import SimpleNamespace
@@ -30,7 +32,7 @@ def test_a_members_models_header_may_carry_spaces_after_its_commas():
 
 def test_a_member_turn_routed_to_a_server_of_another_model_is_refused_as_that_not_as_unloaded():
     status, body = roles.routed_elsewhere(SERVED)
-    assert status == 503 and body["error"]["type"] == "model_not_routed"
+    assert status == 503 and code_of(body) == "model_not_routed"
     assert SERVED in body["error"]["message"] and "not loaded" not in body["error"]["message"]
 
 
@@ -66,7 +68,7 @@ def test_a_turn_naming_no_model_or_another_is_refused_by_name(model, status, kin
 
 def test_a_granted_model_not_loaded_is_503_never_another_model():
     status, body = roles.turn_refusal(M, "a/m", served=False)
-    assert status == 503 and body["error"]["type"] == "model_not_loaded" and "a/m" in body["error"]["message"]
+    assert status == 503 and code_of(body) == "model_not_loaded" and "a/m" in body["error"]["message"]
 
 
 # ── a member's view of /lb/status ───────────────────────────────────────────────────────────────────────────────────
@@ -162,7 +164,7 @@ def turn(model):
 
 def test_a_members_models_list_is_their_granted_models(lb):
     proxy, _ = lb()
-    assert [d["id"] for d in call(proxy.port, "GET", "/v1/models")[1]["data"]] == [SERVED]
+    assert [d["id"] for d in call(proxy.port, "GET", "/v1/models")[1]["data"]] == [SERVED, "default"]
     status, body = call(proxy.port, "GET", "/v1/models", headers={"X-Vllm-Role": "member", "X-Vllm-Models": OTHER})
     assert status == 200 and body["data"] == []
 
@@ -179,9 +181,9 @@ def test_a_members_turn_to_another_model_is_refused_and_never_sent(lb):
     proxy, engine = lb()
     status, body = call(proxy.port, "POST", "/v1/messages", turn(OTHER),
                         {"X-Vllm-Role": "member", "X-Vllm-Models": f"{SERVED},{OTHER}"})
-    assert status == 503 and body["error"]["type"] == "model_not_loaded"
+    assert status == 503 and code_of(body) == "model_not_loaded"
     status, body = call(proxy.port, "POST", "/v1/messages", turn("nope:latest"), MEMBER)
-    assert status == 403 and body["error"]["type"] == "model_not_granted"
+    assert status == 403 and code_of(body) == "model_not_granted"
     assert not [r for r in engine.requests if r["method"] == "POST"]
 
 
@@ -197,7 +199,7 @@ def test_an_admin_and_an_internal_caller_send_as_before(lb):
 def test_a_member_is_refused_the_lbs_own_controls(lb, method, path):
     proxy, _ = lb()
     status, body = call(proxy.port, method, path, {} if method == "POST" else None, MEMBER)
-    assert status == 403 and body["error"]["type"] == "admin_only"
+    assert status == 403 and code_of(body) == "admin_only"
 
 
 def test_a_member_reads_the_pages_door_like_anyone_and_is_not_refused(lb):
@@ -209,7 +211,7 @@ def test_a_member_reads_the_pages_door_like_anyone_and_is_not_refused(lb):
     assert call(proxy.port, "GET", "/auth/session", None, MEMBER) == (200, LB_SESSION)
     assert call(proxy.port, "GET", "/auth/session") == (200, LB_SESSION)
     status, body = call(proxy.port, "POST", "/auth/session", {}, MEMBER)
-    assert status == 403 and body["error"]["type"] == "admin_only"
+    assert status == 403 and code_of(body) == "admin_only"
     assert roles.member_may("GET", "/auth/session", lambda p: False) and not roles.member_may("GET", "/auth/keys", lambda p: False)
 
 
@@ -228,7 +230,7 @@ def test_an_unknown_role_is_403_on_every_route(lb):
     for method, path in (("GET", "/lb/status"), ("GET", "/v1/models"), ("POST", "/v1/messages"), ("GET", "/")):
         status, body = call(proxy.port, method, path, turn(SERVED) if method == "POST" else None,
                             {"X-Vllm-Role": "unset"})
-        assert status == 403 and body["error"]["type"] == "role_unknown", (method, path)
+        assert status == 403 and code_of(body) == "role_unknown", (method, path)
     assert not [r for r in engine.requests if r["method"] == "POST"]
 
 
@@ -361,9 +363,9 @@ def test_a_member_gets_a_static_file_and_not_the_benchmarks_page_through_the_pro
     proxy, _ = lb()
     assert call(proxy.port, "GET", "/access.js", headers=MEMBER)[0] == 200
     status, body = call(proxy.port, "GET", "/benchmarks", headers=MEMBER)
-    assert status == 403 and body["error"]["type"] == "admin_only"
+    assert status == 403 and code_of(body) == "admin_only"
     status, body = call(proxy.port, "GET", "/lb/%73tatus", headers=MEMBER)
-    assert status == 403 and body["error"]["type"] == "admin_only"
+    assert status == 403 and code_of(body) == "admin_only"
 
 
 # ── a grant names a model: it covers the names of exactly those weights ──────────────────────────────
@@ -401,7 +403,7 @@ def test_the_403_for_a_shared_served_name_names_the_grant_and_the_variant_it_lac
     status, body = roles.turn_refusal(member, "Org/Row", False, _covered("row"),
                                       lambda n: frozenset(WEIGHTS.get(n, ())))
     said = body["error"]["message"]
-    assert status == 403 and body["error"]["type"] == "model_not_granted", body
+    assert status == 403 and code_of(body) == "model_not_granted", body
     assert "Org/Row names row and row@uncensored" in said and "your grant (row) covers only row" in said, said
     status, body = roles.turn_refusal(member, "solo", False, _covered("row"), lambda n: frozenset(WEIGHTS.get(n, ())))
     assert status == 403 and "your grant (row)" in body["error"]["message"], body

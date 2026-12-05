@@ -27,9 +27,16 @@ A request is NAMED — its model is served live by an attached server of its tas
                               variant. Never walked loose: another model answering under that name is a substitution
   4  anything else            LOOSE on the task's default load balancer; load balancers but no default →
                               `model_required`; no load balancer of the task → nobody (the caller says so)
-  5  LOOSE on L               `loose: refuse` → `model_required`. Else the FIRST listed server that is READY takes
-                              it, with every server of L declaring the same model. None ready → every listed one is
-                              offered to WAIT for. A server not answering the protocol is skipped, and said.
+  5  LOOSE on L               `loose: refuse` → `model_required`. Else L's TAGGED DEFAULT MODEL (default_model.py, the
+                              operator's runtime tag, `tags`) where an attached server serving it is READY and answers
+                              the protocol (`default: tagged`); else the FIRST listed server that is READY takes it,
+                              with every server of L declaring the same model (`default: substitute` under a tag,
+                              `rule` with none — the substitution the operator chose, said on every answer). None
+                              ready → the tagged model's servers, then every listed one, are offered to WAIT for. A
+                              server not answering the protocol is skipped, and said.
+
+THE `default` ALIAS (default_model.ALIAS) is a request naming no model: a strict client that validates `model` against
+/v1/models names it (it is listed there) and reaches exactly what an unnamed request reaches.
 
 NO FALLBACK: a server outside the list is never used and the gateway reorders nothing. A list of one is the single
 default of before; a longer one is the operator's own order, written down.
@@ -50,6 +57,10 @@ NAMED, LOOSE = "named", "loose"
 TASKS = tuple(protocol_words.OF_TASK)
 #: A claimed name: an exact model name, or a prefix ending in ONE trailing `*`.
 _NAME = re.compile(r"[^\s*]+\*?")
+#: THE DEFAULT ALIAS: the model id a client names for "this gateway's default" (default_model.py) — listed in /v1/models
+#: as its own entry so a client validating `model` against the listing may send it; resolved as a request naming no
+#: model. A model id, so a server serving a model literally named `default` is shadowed by it (reserved).
+ALIAS = "default"
 #: The model every classic server of a deployment declares: they answer as one (`derived`).
 CLASSIC_REF = "classic"
 
@@ -187,6 +198,12 @@ class Route:
     waiting: bool = False
     #: Listed servers left out because they do not answer the request's protocol.
     skipped: tuple[str, ...] = field(default=())
+    #: A LOOSE route that found a server: WHICH DEFAULT took it — `tagged` (its load balancer's tagged model),
+    #: `substitute` (tagged, and that model offline: the first ready server of the loose order), `rule` (no tag: the
+    #: loose order) or `tag_unreadable` (the tag file could not be read: the loose order, said). "" for a named route, a refusal and a wait. The response says it (default_model.header).
+    default: str = ""
+    #: The load balancer's tagged default model on a LOOSE route (None: no tag) — what a substitute stands in for.
+    tagged: str | None = None
 
 
 def _overlap(a: str, b: str) -> bool:
@@ -267,7 +284,7 @@ def _live_names(cands: Iterable[Candidate]) -> str:
 
 def resolve(table: Table, candidates: Iterable[Candidate], *, task: str, model: str | None,
             protocol: str | None = None, exact: bool = False, path: str | None = None,
-            lb: str | None = None) -> Route:
+            lb: str | None = None, tags: Mapping[str, str] | None = None, tag_error: bool = False) -> Route:
     """Who may answer a request of `task` naming `model` over `protocol` (None: a path of none), given what each
     server serves now (`candidates`). `exact`: served as named or not at all (a member's turn). `path`: the path
     asked, for a refusal's words (None: the protocol's first).
@@ -278,7 +295,14 @@ def resolve(table: Table, candidates: Iterable[Candidate], *, task: str, model: 
     refused `model_not_served` in exactly the words a model nobody serves gets, naming no other load balancer and no
     port — never relayed across (a server the client did not choose answering is a substitution nobody asked for),
     and never told (security review 2026-12-04: a LAN client probing an endpoint must not learn the others; this
-    replaces the first draft's `model_on_other_load_balancer`, which named them)."""
+    replaces the first draft's `model_on_other_load_balancer`, which named them).
+
+    `tags`: load balancer name -> its TAGGED DEFAULT MODEL (default_model.DefaultTags) — step 5's first choice.
+    `tag_error`: the tag file could not be read — no tag is known, and a loose answer says so (`tag_unreadable`), never
+    `rule` (the operator may have tagged something this gateway cannot see)."""
+    if model == ALIAS:
+        model = None                    # the alias IS a request naming no model (module docstring)
+    tags = tags or {}
     candidates = list(candidates)
     lb_of = lambda c: table.servers[c.server].load_balancer                                  # noqa: E731
     scope = None
@@ -339,17 +363,29 @@ def resolve(table: Table, candidates: Iterable[Candidate], *, task: str, model: 
             return Route(LOOSE, lb.name, error="model_required", message=(
                 f"load balancer {lb.name} takes only a model one of its servers serves (loose: refuse); "
                 f"live: {_live_names(c for c in cands if lb_of(c) == lb.name)}"))
+        tagged = tags.get(lb.name)
         offered: list[str] = []
         skipped: list[str] = []
+        if tagged is not None:
+            # THE TAG FIRST — any server attached to `lb` serving the tagged model (in the loose order or not). OFFLINE
+            # = none of them READY (live; a cluster head, held) and answering this protocol, as itself (not a
+            # switch's drain still answering as another model).
+            mine_t = [c for c in cands if lb_of(c) == lb.name and c.serves(tagged)]
+            up = [c for c in mine_t if c.ready and speaks(c) and not c.awaits(tagged)]
+            if up:
+                return Route(LOOSE, lb.name, tuple(c.server for c in up), default="tagged", tagged=tagged)
+            offered += [c.server for c in mine_t if speaks(c)]
         for entry in lb.loose:
             group = table.group(lb, entry)
             here = [c for c in cands if c.server in group]
             skipped += [c.server for c in here if not speaks(c) and c.server not in skipped]
             here = [c for c in here if speaks(c)]
             if any(c.ready for c in here):
-                return Route(LOOSE, lb.name, tuple(c.server for c in here), skipped=tuple(skipped))
+                return Route(LOOSE, lb.name, tuple(c.server for c in here), skipped=tuple(skipped),
+                             default="substitute" if tagged is not None else (
+                                 "tag_unreadable" if tag_error else "rule"), tagged=tagged)
             offered += [c.server for c in here if c.server not in offered]
-        return Route(LOOSE, lb.name, tuple(offered), waiting=True, skipped=tuple(skipped))
+        return Route(LOOSE, lb.name, tuple(offered), waiting=True, skipped=tuple(skipped), tagged=tagged)
 
     of_task = table.of_task(task)
     # 2 — a claimed name (on a load balancer's own port: no claim moves it — it is that one's)

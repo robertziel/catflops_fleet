@@ -132,13 +132,17 @@ function bgStartBody(B, r, place) {
  *                  `backends[].inflight`), seats (the board's), generated tok/s (`tokens_per_s`) — only from replicas
  *                  /lb/status calls live; tok/s null unless every one of them has it (a partial sum reads as the
  *                  whole, a missing one as zero: neither is said). null when none is serving and live;
+ *    defaults      per load balancer it answers on (the board's `load_balancers[].default_model`, lb default_model.py):
+ *                  whether THIS row's model is that load balancer's tagged default (`tagged`), and what a request naming
+ *                  no model reaches there now (`model`, `reason`: tagged | substitute | rule) — the row head's
+ *                  "Make default" / "Default ★" control. `mid`: the model id a tag names (its servers' `model_id`).
  *    scale         the "+1": the first free place the DOCUMENT states for the row's recipe in column order — the same
  *                  place the row's own "+" cell offers (a free one before one that waits for its box) — else null.
  *                  No placement is worked out here.
  *  `B` null (the board not read yet): the row key's name alone, nothing stood in. `backends`: /lb/status `backends`. */
 function bgRowHead(B, row, boxes, backends) {
   const name0 = row.label || String(row.key || '').slice(2);
-  if (!B) return { name: name0, model: '', lbs: [], unrouted: 0, up: 0, of: 0, figs: null, scale: null };
+  if (!B) return { name: name0, model: '', lbs: [], unrouted: 0, up: 0, of: 0, figs: null, scale: null, defaults: [], mid: '' };
   const rs = bgServers(B).filter((s) => bgKey(s) === row.key && boxes.includes(s.boxes[0]));
   const r = row.recipe ? fbRecipe(B, row.recipe) : null;
   const model = (r && r.model) || (rs[0] && rs[0].model) || '';
@@ -162,7 +166,17 @@ function bgRowHead(B, row, boxes, backends) {
   const pick = plus.find((x) => !x.c.place.warning) || plus[0];
   // a recipe's row is called by the recipe; a server written by hand by its own name (its row label is its model)
   const name = r ? r.name || r.id : (rs[0] && (rs[0].label || rs[0].name)) || name0;
-  return { name, model: model === name ? '' : model,
+  const mids = [...new Set(rs.map((s) => s.model_id).filter(Boolean))];
+  // THE TAG is matched BY SERVER (`tag_servers`: the gateway's own name resolution — a tag by served name, ref or id),
+  // never by comparing strings here; a tag no attached server serves or can run is an ORPHAN (a removed model)
+  const defaults = lbs.filter((l) => l.known).map((l) => {
+    const dm = (fbLbs(B).find((x) => x.name === l.name) || {}).default_model || null;
+    const on = (dm && Array.isArray(dm.tag_servers)) ? dm.tag_servers : [];
+    return dm ? { lb: l.name, tag: dm.tag, tagged: !!dm.tag && rs.some((s) => on.includes(s.name)),
+      orphan: !!dm.tag && on.length === 0, model: dm.model, reason: dm.reason,
+      loose: dm.loose !== false, error: dm.error || '' } : null;
+  }).filter(Boolean);
+  return { name, model: model === name ? '' : model, defaults, mid: mids[0] || '',
     lbs, unrouted: rs.filter((s) => !s.load_balancer).length, up: serving.length, of: rs.length, figs,
     scale: pick ? { recipe: pick.c.recipe, box: pick.box, place: pick.c.place, live: pick.c.scale } : null };
 }
@@ -172,12 +186,42 @@ function bgRowHead(B, row, boxes, backends) {
 /** A load balancer as the header says it: "chat · default · :8020" (the dot its colour on the board, fbLbCol). */
 const bgLbWords = (l) => `${l.name}${l.known ? '' : ' (not on the board)'}${l.default ? ' · default' : ''}${l.port != null ? ` · :${l.port}` : ''}`;
 
+/** THE DEFAULT-MODEL CONTROL of one load balancer in a row head (`d`: one of bgRowHead's `defaults`; `mid` the row's
+ *  model id): "Default ★" where this row's model is the tag (a click clears it), "Make default" otherwise (a click tags
+ *  it) — one click, no dialog, the hover title says what it does (operator 2026-12-05). A substitute is said in the
+ *  title and the star's class: the tag stays, the request goes to the model named, until the tagged one is back. */
+function bgDefaultHtml(d, mid) {
+  if (!d) return '';
+  // THE TAG FILE UNREADABLE: requests go by the loose order (said on every answer: `tag_unreadable`); the clear starts
+  // a new file — the one write the gateway takes then
+  if (d.error) {
+    return `<button class="bg-btn bg-default bg-default-err" type="button" data-bg="undefault" data-lb="${bgE(d.lb)}" title="${bgE(
+      `the default-model tag file cannot be read (${d.error}); requests naming no model go by ${d.lb}'s loose order${d.model ? ` (now ${d.model})` : ''} · click to clear it and start a new one`)}">tag file unreadable · clear</button>`;
+  }
+  // AN ORPHAN TAG (names nothing attached): offered for clearing on every row, so it never substitutes forever unseen
+  const orphan = d.orphan ? `<button class="bg-btn bg-default bg-default-sub" type="button" data-bg="undefault" data-lb="${bgE(d.lb)}" title="${bgE(
+    `the default of ${d.lb} is tagged ${d.tag}, which no server attached to it serves or can run — requests go to ${d.model || 'nothing'} (the first ready server of its loose order) · click to clear the tag`)}">tag ${bgE(d.tag)} · clear</button>` : '';
+  if (!mid) return orphan;
+  if (d.tagged) {
+    const sub = d.reason === 'substitute';
+    const tip = `the default model of load balancer ${d.lb}: requests naming no model (or "default") come here`
+      + (sub ? ` — offline now, so they go to ${d.model || 'nothing'} (the first ready server of its loose order) until it is back` : '')
+      + ' · click to clear the tag';
+    return `<button class="bg-btn bg-default bg-default-on${sub ? ' bg-default-sub' : ''}" type="button" data-bg="undefault" data-lb="${bgE(d.lb)}" title="${bgE(tip)}">Default ★${sub ? ' <small>offline</small>' : ''}</button>`;
+  }
+  if (!d.loose) return orphan;
+  const tip = `make this the default model of load balancer ${d.lb}: requests naming no model (or "default") come here while it serves`
+    + (d.model ? ` · now: ${d.model}${d.tag ? ` (tagged ${d.tag}${d.reason === 'substitute' ? ', offline' : ''})` : ''}` : '');
+  return `${orphan}<button class="bg-btn bg-default" type="button" data-bg="default" data-lb="${bgE(d.lb)}" data-v="${bgE(mid)}" title="${bgE(tip)}">Make default</button>`;
+}
+
 /** THE HEADER'S MARKUP for row `ri` (`h`: bgRowHead). Figures only where measured; the +1 a plain button (no dialog). */
 function bgHeadHtml(h, ri) {
   const lbs = h.lbs.map((l) => `<span class="bg-head-lb" title="${bgE(l.known ? `answers on load balancer ${l.name}${l.default
     ? ` — the default for ${fbTask(l.task)} requests` : ''}${l.port != null ? `, its own port ${l.port}` : ', no port of its own'}` : `load balancer ${l.name} is not on the board`)}">`
     + `<i class="bg-lb-dot" style="background:${bgE(l.col)}" aria-hidden="true"></i>${bgE(bgLbWords(l))}</span>`).join('')
-    + (h.unrouted ? `<span class="bg-head-lb bg-head-none" title="a server on no load balancer takes no request">${h.unrouted} on no load balancer</span>` : '');
+    + (h.unrouted ? `<span class="bg-head-lb bg-head-none" title="a server on no load balancer takes no request">${h.unrouted} on no load balancer</span>` : '')
+    + (h.defaults || []).map((d) => bgDefaultHtml(d, h.mid)).join('');
   const reps = h.of ? `<span class="bg-head-reps${h.up ? '' : ' bg-head-zero'}" title="replicas serving, of this model's servers on these boxes">${h.up} of ${h.of} serving</span>` : '';
   const f = h.figs;
   const figs = f ? `<span class="bg-head-figs" title="${bgE(`measured by the gateway on the ${f.live} serving ${f.live === 1 ? 'replica' : 'replicas'}${f.tps == null ? ' — tok/s not reported by every one of them, so no total' : ''}`)}">`
@@ -559,6 +603,9 @@ function bgAct(act, d) {
   }
   if (act === 'run' || act === 'scale') return bgState.busy ? undefined : bgStart(d.v, d.box);
   if (act === 'settings') return bgSettingsToggle(d.v);
+  // THE DEFAULT-MODEL TAG (lb default_model.py): one POST, said in the bar — never a dialog
+  if (act === 'default') return fbSend('POST', `/lb/load-balancers/${encodeURIComponent(d.lb)}/default-model`, { model: d.v }, `${d.v} is the default of ${d.lb}`);
+  if (act === 'undefault') return fbSend('POST', `/lb/load-balancers/${encodeURIComponent(d.lb)}/default-model/clear`, {}, `${d.lb}: default tag cleared · its loose order decides`);
   const srv = `/lb/servers/${encodeURIComponent(d.v)}`;
   if (act === 'start') return fbSend('POST', srv, { enabled: true }, `${d.v} starting`);
   // the board's own retry (fleet_board.js `fbAct` 'retry': POST /lb/servers/<name>/retry) — one write, not a second copy

@@ -13,6 +13,8 @@ reads the file back; the routes it replaced answer 410 naming the new one.
 """
 from __future__ import annotations
 
+from tests.error_word import code_of, said
+
 import http.client
 import json
 from dataclasses import replace
@@ -46,7 +48,11 @@ def test_status_carries_the_load_balancers_and_each_servers_attachment(tmp_path,
         "servers": ["pair", "gui", "node-1-classic", "node-2-classic"], "routed": 0, "refused": 0,
         "endpoint": {"port": None, "bind": "127.0.0.1", "networks": [],
                      "missing": "no endpoint: set a port for chat (it is reached only through the main port, by the "
-                                "model a request names)"}}]
+                                "model a request names)"},
+        "default_model": {"tag": None, "by": None, "at": None, "model": None, "reason": None, "loose": True,
+                          "error": "", "tag_servers": [],
+                          "protocols": {"anthropic_messages": {"model": None, "reason": None},
+                                        "openai_chat": {"model": None, "reason": None}}}}]
     assert "routes_changed" not in body, "every change is saved: the routes never differ from the file"
     assert {d["name"]: d["load_balancer"] for d in body["declared"]} == {"pair": "chat", "gui": "chat"}
     assert {b["server"]: b["load_balancer"] for b in body["backends"]} == {
@@ -63,11 +69,11 @@ def test_a_server_is_detached_and_attached(tmp_path, api):
     assert body["load_balancers"][0]["servers"] == ["pair", "node-1-classic", "node-2-classic"]
     assert {d["name"]: d["load_balancer"] for d in body["declared"]}["gui"] is None
     status, body = call("POST", "/lb/servers/gui/detach", {})
-    assert status == 409 and body["error"]["type"] == "already_detached"
+    assert status == 409 and code_of(body) == "already_detached"
     assert call("POST", "/lb/servers/gui/attach", {"load_balancer": "chat"}) == (
         200, {"server": "gui", "load_balancer": "chat"})
     status, body = call("POST", "/lb/servers/gui/attach", {"load_balancer": "ghost"})
-    assert status == 404 and body["error"]["type"] == "load_balancer_unknown"
+    assert status == 404 and code_of(body) == "load_balancer_unknown"
     status, body = call("POST", "/lb/servers/ghost/attach", {"load_balancer": "chat"})
     assert status == 404 and "pair" in body["error"]["message"]
 
@@ -78,7 +84,7 @@ def test_a_classic_server_is_attached_and_detached_like_any_other(tmp_path, api)
     _, body = call("GET", "/lb/status")
     assert body["load_balancers"][0]["loose"] == [["pair", "node-2-classic"]]
     status, body = call("POST", "/lb/servers/node-1-classic", {"enabled": True})
-    assert status == 409 and body["error"]["type"] == "server_has_no_switch", "the broker starts it, not the panel"
+    assert status == 409 and code_of(body) == "server_has_no_switch", "the broker starts it, not the panel"
 
 
 def test_a_detached_server_is_offered_no_request_and_an_attached_one_is_again(two_live):
@@ -93,7 +99,7 @@ def test_a_detached_server_is_offered_no_request_and_an_attached_one_is_again(tw
     assert call("/lb/servers/gui/detach", {})[0] == 200
     status, body = post("B")
     # no request reaches a detached server — and its model's name is never moved onto the default's: refused naming it
-    assert status == 503 and body["error"]["type"] == "model_not_served", body
+    assert status == 503 and body["error"]["details"]["error_code"] == "model_not_served", body
     assert "gui" in body["error"]["message"] and "attached to no load balancer" in body["error"]["message"], body
     assert len([r for r in b.requests if r["method"] == "POST"]) == 1 and not [r for r in a.requests if r["method"] == "POST"]
     assert call("/lb/servers/gui/attach", {"load_balancer": "chat"})[0] == 200
@@ -110,7 +116,7 @@ def test_a_load_balancer_is_created_edited_and_deleted(tmp_path, api):
     status, body = call("POST", "/lb/load-balancers/small", {"loose": ["gui"]})
     assert status == 200 and body["load_balancer"]["loose"] == ["gui"] and body["load_balancer"]["servers"] == ["gui"]
     status, body = call("DELETE", "/lb/load-balancers/small")
-    assert status == 409 and body["error"]["type"] == "load_balancer_in_use" and "gui" in body["error"]["message"]
+    assert status == 409 and code_of(body) == "load_balancer_in_use" and "gui" in body["error"]["message"]
     assert call("POST", "/lb/servers/gui/detach", {})[0] == 200
     assert call("DELETE", "/lb/load-balancers/small") == (200, {"deleted": "small"})
     status, body = call("GET", "/lb/load-balancers")
@@ -133,7 +139,7 @@ def test_a_change_the_invariants_refuse_is_answered_in_their_words_and_changes_n
     _, call = api(_cfg(tmp_path))
     before = open(tmp_path / "fleet.yml", "rb").read()
     got, answer = call(method, path, body)
-    assert (got, answer["error"]["type"]) == (status, kind), answer
+    assert (got, code_of(answer)) == (status, kind), answer
     assert open(tmp_path / "fleet.yml", "rb").read() == before and not (tmp_path / "backups").exists()
 
 
@@ -173,7 +179,7 @@ def test_the_routes_are_an_admins(tmp_path, api):
 def test_a_retired_route_answers_410_naming_the_one_that_replaced_it(tmp_path, api, method, path, new):
     _, call = api(_cfg(tmp_path))
     status, body = call(method, path, {} if method == "POST" else None)
-    assert status == 410 and body["error"]["type"] == "route_retired" and new in body["error"]["message"], body
+    assert status == 410 and code_of(body) == "route_retired" and new in body["error"]["message"], body
 
 
 def test_a_servers_run_and_switch_are_under_its_own_route(tmp_path, api):
@@ -181,9 +187,9 @@ def test_a_servers_run_and_switch_are_under_its_own_route(tmp_path, api):
     hub, call = api(_cfg(tmp_path, SHARED))
     assert set(hub.cluster_cfgs) == {"pair", "gui", "alt"}, "every launchable server is in the run: nothing activates"
     status, body = call("POST", "/lb/servers/gui/activate")
-    assert status == 410 and body["error"]["type"] == "route_retired", body
+    assert status == 410 and code_of(body) == "route_retired", body
     status, body = call("POST", "/lb/servers/nope/activate")
-    assert status == 404 and body["error"]["type"] == "server_unknown" and "gui" in body["error"]["message"]
+    assert status == 404 and code_of(body) == "server_unknown" and "gui" in body["error"]["message"]
 
 
 # ── what an answer and the model list say ────────────────────────────────────
@@ -204,7 +210,7 @@ def test_a_load_balancer_counts_what_it_routed_and_refused(two_live):
                  headers={"Content-Type": "application/json"})
     assert conn.getresponse().status == 200
     status, body = post("nobody-serves-this")
-    assert status == 400 and body["error"]["type"] == "model_required", body
+    assert status == 400 and code_of(body) == "model_required", body
     (chat,) = proxy.status()["load_balancers"]
     assert (chat["routed"], chat["refused"]) == (2, 1)
 
@@ -233,7 +239,7 @@ def test_every_retired_route_names_a_route_that_answers(tmp_path, api, method, p
     import re
     _, call = api(_cfg(tmp_path))
     status, body = call(method, path, {} if method == "POST" else None)
-    assert status == 410 and body["error"]["type"] == "route_retired", body
+    assert status == 410 and code_of(body) == "route_retired", body
     named = re.search(r"— (GET|POST) (/lb/\S+)", body["error"]["message"])
     assert named, body
     assert body["error"]["message"].count(named.group(0)[2:]) == 1, "the route is named once: " + body["error"]["message"]
@@ -251,10 +257,10 @@ def test_a_classic_servers_estimate_is_refused_as_its_switch_is_never_as_unknown
     _, call = api(_cfg(tmp_path))
     for method, path in (("GET", "/lb/servers/node-1-classic/estimate"), ("POST", "/lb/servers/node-1-classic")):
         status, body = call(method, path, {} if method == "POST" else None)
-        assert status == 409 and body["error"]["type"] == "server_has_no_switch", (method, body)
+        assert status == 409 and code_of(body) == "server_has_no_switch", (method, body)
     for method, path in (("GET", "/lb/servers/nope/estimate"), ("POST", "/lb/servers/nope")):
         status, body = call(method, path, {} if method == "POST" else None)
-        assert status == 404 and body["error"]["type"] == "server_unknown", (method, body)
+        assert status == 404 and code_of(body) == "server_unknown", (method, body)
         assert "node-1-classic" in body["error"]["message"] and "pair" in body["error"]["message"]
 
 
@@ -265,7 +271,7 @@ def test_a_classic_servers_estimate_is_refused_as_its_switch_is_never_as_unknown
 def test_a_servers_route_asked_with_the_wrong_method_says_which_method_it_takes(tmp_path, api, method, path, right):
     _, call = api(_cfg(tmp_path))
     status, body = call(method, path, {} if method == "POST" else None)
-    assert status == 405 and body["error"]["type"] == "method_not_allowed", body
+    assert status == 405 and code_of(body) == "method_not_allowed", body
     assert f"{right} {path}" in body["error"]["message"], body
 
 

@@ -181,6 +181,10 @@
   border: 1px solid var(--line); border-radius: var(--radius-pill); color: var(--ink); white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .bg-head-lb.bg-head-none { color: var(--warn); border-style: dashed; }
+/* the default-model tag (box_grid.js bgDefaultHtml): a small control beside the load balancer pills */
+.bg-default { font-size: .75rem; padding: .05rem .45rem; }
+.bg-default-on { color: var(--ok); font-weight: 600; }
+.bg-default-sub, .bg-default-err { color: var(--warn); }
 .bg-lb-dot { width: .55rem; height: .55rem; flex: none; border-radius: 50%; }
 .bg-head-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .6rem; max-width: 100%; }
 .bg-head-reps { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }

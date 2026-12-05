@@ -43,8 +43,9 @@ def test_the_new_content_is_synced_beside_the_file_before_it_takes_the_name(tmp_
     write_json(str(path), {"new": True})
     monkeypatch.undo()
 
-    assert [step[0] for step in seen] == ["fsync", "replace"], seen
+    assert [step[0] for step in seen] == ["fsync", "replace", "fsync"], seen
     synced, (_, src, dst) = seen[0][1], seen[1]
+    assert seen[2][1] == str(tmp_path), "then the directory: the rename itself is durable"
     assert synced == src != dst == str(path), "the file synced is the one renamed onto the target"
     assert os.path.dirname(src) == str(tmp_path), "a rename is atomic only inside one filesystem"
     assert json.loads(path.read_text()) == {"new": True}

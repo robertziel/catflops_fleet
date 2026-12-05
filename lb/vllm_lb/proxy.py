@@ -69,7 +69,10 @@ from vllm_lb.hub import Hub, head_of
 from vllm_lb import kv_scope
 from vllm_lb.kv_retention import KvRefused, KvRetention
 from vllm_lb.memory_estimate import CLASSIC_MEMORY, estimate_memory
-from vllm_lb.models_view import models_payload
+from vllm_lb import api_errors
+from vllm_lb import default_model
+from vllm_lb.load_balancers import LOOSE
+from vllm_lb.models_view import anthropic_model, anthropic_models, models_payload, retrieve
 from vllm_lb.connect import LB_SESSION, connect_view
 from vllm_lb import cores
 from vllm_lb import request_kill
@@ -268,7 +271,7 @@ class _Turn:
     And THE OPERATOR'S KILL (`kill`, POST /lb/requests/<id>/kill): `killed` — who and why, set once — and
     `kill_answered`, set where the relay or a hold acted on it (the client told, the engine's connection closed). A
     kill that lands after the turn ended on its own leaves `kill_answered` False: its outcome stays its own."""
-    __slots__ = ("method", "path", "client", "started", "backend", "sent", "holding",
+    __slots__ = ("method", "path", "client", "started", "backend", "sent", "holding", "found", "alias_found",
                  "id", "started_at", "client_kind", "client_detail", "session", "conversation", "facts", "box", "sent_at",
                  "first_at", "last_at", "keepalives", "tap", "status", "error", "client_gone", "ended",
                  "anthropic_sse", "killed", "kill_answered", "counted", "priority", "requeue", "committed",
@@ -281,6 +284,10 @@ class _Turn:
         self.backend: str | None = None
         self.sent = 0
         self.holding = holding
+        #: THE ROUTE the backend was chosen from (Proxy._pick) — and, for a member's `default` alias turn (routed by
+        #: the real model's name), the default's Route that named it (`alias_found`): what X-Fleet-Default says.
+        self.found = None
+        self.alias_found = None
         self.id = f"{next(_TURN_IDS):x}"
         self.started_at = time.time()
         headers = getattr(h, "headers", None)
@@ -740,8 +747,8 @@ class _Handler(BaseHTTPRequestHandler):
             # the body is never read, so nothing after it on this connection could be framed.
             self.close_connection = True
             try:
-                self.send_own(exc.status, json.dumps({"error": {"type": exc.kind, "message": exc.message}}).encode(),
-                              "application/json", (("Connection", "close"),))
+                self.send_json(exc.status, {"error": {"type": exc.kind, "message": exc.message}},
+                               (("Connection", "close"),))
             except OSError:
                 pass
         except Exception:                      # the listener must survive every request
@@ -880,11 +887,16 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(payload)
         self.wfile.flush()
 
-    def send_json(self, status: int, obj: dict) -> None:
+    def send_json(self, status: int, obj: dict, headers: tuple[tuple[str, str], ...] = ()) -> None:
+        """A JSON answer the LB writes. An ERROR on the inference API leaves in the shape of the API the client speaks
+        (api_errors.standardize: Anthropic's on /v1/messages, OpenAI's on every other /v1/ path) — the one place every
+        refusal passes, so none can miss it. `own_error` (the REQUESTS card's outcome) keeps the gateway's own word."""
         error = obj.get("error") if isinstance(obj, dict) else None
         if isinstance(error, dict) and isinstance(error.get("type"), str):
             self.own_error = error["type"]
-        self.send_own(status, json.dumps(obj).encode(), "application/json")
+        obj = api_errors.standardize(self.path, self.headers, status, obj, retry=not any(
+            k.lower() == "x-should-retry" and v == "false" for k, v in headers))
+        self.send_own(status, json.dumps(obj).encode(), "application/json", headers)
 
 
 def effective_engine(view: dict, catalog) -> str | None:
@@ -1105,6 +1117,10 @@ class Proxy:
         self.box_setup = None
         #: what the gateway knows of each box's power (box_power.py; main sets it with box setup) — None without
         self.box_power = None
+        #: THE TAGGED DEFAULT MODELS (default_model.py): read from the state directory at boot and handed to the hub —
+        #: every routing question reads them from the snapshot; set and cleared from the panel (`default_model_request`).
+        self.default_tags = default_model.DefaultTags(default_model.path_for(cfg))
+        hub.set_default_tags(self.default_tags.tags(), self.default_tags.error)
         #: How many requests each load balancer routed and refused in this run (`/lb/status.load_balancers`).
         self._lb_routed: collections.Counter = collections.Counter()
         self._lb_refused: collections.Counter = collections.Counter()
@@ -1420,9 +1436,7 @@ class Proxy:
             # servers, boxes, a server's state and detail, models live elsewhere — the operator's, logged above.
             message = ("no server of this endpoint can take the request right now — retry shortly"
                        if retry else "no server of this endpoint can take the request right now")
-        h.own_error = kind
-        h.send_own(503, json.dumps({"error": {"type": kind, "message": message}}).encode(), "application/json",
-                   tuple(headers))
+        h.send_json(503, {"error": {"type": kind, "message": message}}, tuple(headers))
 
     def _answer_killed(self, h: _Handler, turn: _Turn) -> None:
         """A turn the operator killed BEFORE any byte of its answer reached its client — held, or sent and not
@@ -1949,6 +1963,7 @@ class Proxy:
         routes = self.routes
         attached = routes.attachments if routes is not None else {}
         loose = router.takes_loose(self.cfg, self.catalog)       # every server a request naming no model may go to
+        defaults = self._default_view(snap)                      # each load balancer's default model, once
         # EACH DECLARED SERVER'S TASK (the fleet's own word): the board offers a server only the load
         # balancers of its own task.
         # (a run's view already states its own: `_engine_block`).
@@ -2069,7 +2084,10 @@ class Proxy:
                          for d in (self.run.declared() if self.run is not None else [])],
             # THE GATEWAY'S ROUTES in this run (routes.py): each load balancer, the servers attached to it, what it
             # routed and refused — and whether they differ from the fleet file (the panel's "copy YAML").
-            "load_balancers": self._load_balancers_view(routes),
+            "load_balancers": self._load_balancers_view(routes, defaults),
+            # EACH LOAD BALANCER'S DEFAULT MODEL (default_model.py): the tag, and what a request naming no model reaches
+            # now and why — a substitute is said here, never silent. Computed once per status (`defaults` above).
+            "default_model": defaults,
             # THE SWARM CONTROL (benchswarm.py), on the poll the page already makes rather than a
             # channel of its own: whether a deep-research session is running and how far into its
             # cap, what the host runner last answered, and whether a model is loaded to put under
@@ -2180,10 +2198,10 @@ class Proxy:
             if endpoints.path_refusal(h.command, h.path):
                 h.read_body()
                 if path in endpoints.LB_PORT_POSTS and h.command != "POST":
-                    return h.send_own(405, json.dumps({"error": {
+                    return h.send_json(405, {"error": {
                         "type": "method_not_allowed", "method": h.command, "path": path,
-                        "message": "this endpoint relays inference only, which is POST (and GET /v1/models)"}}).encode(),
-                        "application/json", (("Allow", "POST"),))
+                        "message": "this endpoint relays inference only, which is POST (and GET /v1/models)"}},
+                        (("Allow", "POST"),))
                 return h.send_json(404, {"error": {"type": "endpoint_inference_only", "message": (
                     f"port {port} is load balancer {lb}'s endpoint: it answers GET /v1/models and POST "
                     f"{', '.join(sorted(endpoints.LB_PORT_POSTS))} only — the gateway's panel and its /lb/ routes are "
@@ -2320,11 +2338,8 @@ class Proxy:
         # as the static legacy.html — read like `/` (roles.MEMBER_READS), drawn from the same /lb/status stream.
         if path in ("/legacy", "/legacy/") and h.command in ("GET", "HEAD"):
             path = "/legacy.html"
-        if path == "/v1/models" and h.command in ("GET", "HEAD"):
-            now = self.hub.snapshot()
-            listed = models_payload(now, self.cfg, self.catalog, lb=getattr(h, "via_lb", None))
-            return h.send_json(200, listed if member is None else roles.member_models(
-                listed, member, self._covered(member, now)))
+        if (path == "/v1/models" or path.startswith("/v1/models/")) and h.command in ("GET", "HEAD"):
+            return self.models_request(h, path, member)
         # NOTHING BUT INFERENCE IS RELAYED FROM THE API. `forward()` opens with
         # `inference = h.command == "POST"`, so every OTHER method under /v1/ is a reply the LB writes, and
         # the frozen rule covers it. Fixing this one method at a time is what cost rounds 4, 5 and 6: round
@@ -2335,11 +2350,10 @@ class Proxy:
         # `/v1/models` GET/HEAD is answered by the LB above and stays a 200.
         if path.startswith("/v1/") and h.command != "POST":
             h.read_body()
-            return h.send_own(405, json.dumps({"error": {
+            return h.send_json(405, {"error": {
                 "type": "method_not_allowed", "method": h.command, "path": path,
                 "message": "this gateway relays inference only, which is POST; it answers no cross-origin "
-                           "preflight and grants no cross-origin access"}}).encode(),
-                "application/json", (("Allow", "POST"),))
+                           "preflight and grants no cross-origin access"}}, (("Allow", "POST"),))
         # The gateway UI, and the whole of the LB's OWN surface: everything outside /v1/. EVERY method ends
         # here, not just GET/HEAD. While only GET/HEAD were answered, an `OPTIONS /` — the CORS preflight
         # every browser sends, to the page's own path — fell through to `forward()`, was proxied to the
@@ -2394,6 +2408,136 @@ class Proxy:
             self._retire(turn, h)
 
     # ── the server-side web_search tool, performed here ────────────────────
+
+    def models_request(self, h: _Handler, path: str, member) -> None:
+        """GET /v1/models and GET /v1/models/{id} in the shape of the API the client speaks (models_view): Anthropic's
+        for a request carrying `anthropic-version` (every Anthropic SDK sends it), OpenAI's otherwise. A member reads
+        their granted models only (roles.member_models); an id the listing lacks is 404 in that API's error shape."""
+        now = self.hub.snapshot()
+        anthropic = h.headers.get("anthropic-version") is not None
+        # the alias is what a request of THIS client's API reaches (an Anthropic client: a server answering it)
+        listed = models_payload(now, self.cfg, self.catalog, lb=getattr(h, "via_lb", None),
+                                protocol=protocols.ANTHROPIC_MESSAGES if anthropic else None)
+        if member is not None:
+            listed = roles.member_models(listed, member, self._covered(member, now))
+        one = urllib.parse.unquote(path[len("/v1/models/"):]) if path.startswith("/v1/models/") else None
+        if one is not None:
+            # Anthropic's Retrieve resolves an alias to the model it names; OpenAI's lists the alias as itself
+            found = retrieve(listed, one, resolve_alias=anthropic)
+            if found is None:
+                message = f"model {one!r} is not listed on this endpoint: see GET /v1/models"
+                return h.send_json(404, {"type": "error", "error": {"type": "not_found_error", "message": message}}
+                                   if anthropic else {"error": {"message": message, "type": "invalid_request_error",
+                                                                "param": "model", "code": "model_not_found"}})
+            return h.send_json(200, anthropic_model(found) if anthropic else found)
+        if anthropic:
+            return h.send_json(*anthropic_models(listed, urllib.parse.parse_qs(urllib.parse.urlsplit(h.path).query)))
+        return h.send_json(200, listed)
+
+    def _default_view(self, snap=None) -> dict:
+        """EACH LOAD BALANCER'S DEFAULT NOW (/lb/status `default_model`, and each `load_balancers[]` entry): its tag (who
+        set it, when), the model a request naming no model reaches now and why (`model`, `reason`: tagged |
+        substitute | rule | tag_unreadable; null with nothing ready) for a request of ANY protocol — and per protocol
+        of its task (`protocols`: a tagged model answering only one API is the substitute for the other) —, the
+        servers attached to it that serve or can run the tag (`tag_servers`: what the grid marks ★, by server, so a
+        tag by served name, ref or id all match; empty = the tag names nothing attached), and the tag file's error."""
+        snap = snap or self.hub.snapshot()
+        tags = self.default_tags.view()
+        table = router.table_of(self.cfg, self.catalog, snap.backends)
+        cands = router.candidates(snap, self.cfg, self.catalog)
+        out = {}
+        for lb in table.load_balancers.values():
+            model, found = router.default_of(snap, self.cfg, task=lb.task, catalog=self.catalog, lb=lb.name)
+            per = {}
+            for proto in protocols.OF_TASK.get(lb.task, ()):
+                m, f = router.default_of(snap, self.cfg, task=lb.task, protocol=proto, catalog=self.catalog,
+                                         lb=lb.name)
+                per[proto] = {"model": m, "reason": f.default or None}
+            t = tags.get(lb.name)
+            tag = t["model"] if t else None
+            attached = [s for s in table.servers.values() if s.load_balancer == lb.name]
+            servers = sorted({s.name for s in attached if tag is not None and tag in s.can_run}
+                             | {c.server for c in cands if tag is not None and c.serves(tag)
+                                and c.server in {s.name for s in attached}})
+            out[lb.name] = {"tag": tag, "by": t["by"] if t else None, "at": t["at"] if t else None,
+                            "model": model, "reason": found.default or None, "protocols": per,
+                            "tag_servers": servers, "loose": lb.loose is not None, "error": self.default_tags.error}
+        return out
+
+    def _publish_tags(self) -> None:
+        """The store's tags (and its error) to the hub: what every routing question reads."""
+        self.hub.set_default_tags(self.default_tags.tags(), self.default_tags.error)
+
+    def _prune_tags(self, names) -> None:
+        """A TAG GOES WITH ITS LOAD BALANCER: tags of load balancers no longer in `names` (deleted, or gone from a
+        reloaded fleet file) are cleared — a new load balancer of the same name starts with no tag. One audit line
+        each; a tag that cannot be cleared on disk is logged and kept (it names nothing routed)."""
+        for lb in sorted(set(self.default_tags.tags()) - set(names)):
+            try:
+                was = self.default_tags.clear(lb)
+            except default_model.TagRefused as exc:
+                log.error("[default-model] load balancer %s is gone, its tag is kept: %s", lb, exc)
+                continue
+            log.warning("[default-model] load balancer %s is gone: its tag (%s) is cleared", lb, was)
+        self._publish_tags()
+
+    def default_model_request(self, h: _Handler, name: str, *, clear: bool) -> None:
+        """POST /lb/load-balancers/<name>/default-model {"model": <id>} tags `model` as load balancer `name`'s default
+        (default_model.py); POST /lb/load-balancers/<name>/default-model/clear removes the tag (the loose order is the
+        default again). An admin's (roles.member_may: every /lb/ write). Refused: 404 no such load balancer, 409 one
+        that refuses a request naming no model (`loose: refuse`) — a tag there would change nothing —, 400 a model no
+        server attached to it can run or serves. Every change is one audit line naming who, what, and what it
+        replaced."""
+        raw = h.read_body()
+        table = router.table_of(self.cfg, self.catalog, self.hub.snapshot().backends)
+        lb = table.load_balancers.get(name)
+        if lb is None:
+            return h.send_json(404, {"error": {"type": "load_balancer_unknown", "message": (
+                f"{name!r} is no load balancer of this gateway: {', '.join(table.load_balancers) or 'it has none'}")}})
+        who = self._asked_by(h)
+        if clear:
+            try:
+                was = self.default_tags.clear(name)
+            except default_model.TagRefused as exc:
+                log.error("[default-model] load balancer %s: tag NOT cleared — %s; %s", name, exc, who)
+                return h.send_json(exc.status, {"error": {"type": exc.kind, "message": str(exc)}})
+            self._publish_tags()
+            log.warning("[default-model] load balancer %s: tag cleared (was %s) — its loose order is the default; %s",
+                        name, was or "no tag", who)
+            return h.send_json(200, {"default_model": self._default_view()[name]})
+        try:
+            body = json.loads(raw or b"{}")
+        except ValueError:
+            body = None
+        model = body.get("model") if isinstance(body, dict) else None
+        if not isinstance(model, str) or not model.strip() or model == default_model.ALIAS:
+            return h.send_json(400, {"error": {"type": "bad_request", "message": (
+                f"POST {{\"model\": <id>}}: the model to tag as {name}'s default — a model id, not "
+                f"{default_model.ALIAS!r} (the alias names the default; it is not one)")}})
+        if lb.loose is None:
+            return h.send_json(409, {"error": {"type": "loose_refused", "message": (
+                f"load balancer {name} refuses a request naming no model (loose: refuse), so it has no default to tag: "
+                f"give it a loose order first")}})
+        snap = self.hub.snapshot()
+        attached = [s for s in table.servers.values() if s.load_balancer == name]
+        serving = {c.server for c in router.candidates(snap, self.cfg, self.catalog)
+                   if c.serves(model) and c.server in {s.name for s in attached}}
+        if not serving and not any(model in s.can_run for s in attached):
+            known = sorted({m for s in attached for m in s.can_run}
+                           | {m for c in router.candidates(snap, self.cfg, self.catalog)
+                              if c.server in {s.name for s in attached} for m in c.served})
+            return h.send_json(400, {"error": {"type": "model_unknown_here", "message": (
+                f"no server attached to load balancer {name} can run or serves {model!r}; it may tag: "
+                f"{', '.join(known) or 'nothing (attach a server first)'}")}})
+        try:
+            was = self.default_tags.set(name, model, by=who, at=time.time())
+        except default_model.TagRefused as exc:
+            log.error("[default-model] load balancer %s: %s NOT tagged (%s) — %s; %s", name, model, exc.kind, exc, who)
+            return h.send_json(exc.status, {"error": {"type": exc.kind, "message": str(exc)}})
+        self._publish_tags()
+        log.warning("[default-model] load balancer %s: tagged %s as the default (was %s); %s",
+                    name, model, was or "no tag", who)
+        return h.send_json(200, {"default_model": self._default_view()[name]})
 
     @staticmethod
     def _asked_by(h: _Handler) -> str:
@@ -2635,6 +2779,7 @@ class Proxy:
         the Config. Turns in flight finish where they are."""
         self.routes = routes
         self.cfg = replace(self.cfg, load_balancers=routes.load_balancers, attachments=routes.attachments)
+        self._prune_tags(routes.load_balancers)
 
     def _routes_change(self, h: _Handler, change, answer) -> None:
         """One write to the routes: `change(routes, body)` → the next `Routes` (or RouteRefused, answered in its
@@ -2840,14 +2985,17 @@ class Proxy:
             return h.send_json(exc.status, {"error": {"type": exc.kind, "message": str(exc)}})
         return h.send_json(200, {"changed": changed})
 
-    def _load_balancers_view(self, routes: Routes | None = None) -> list[dict]:
+    def _load_balancers_view(self, routes: Routes | None = None, defaults: dict | None = None) -> list[dict]:
         """Each load balancer as the routes state it, with its ENDPOINT (endpoints.view): its port and, per network
         LB_ENDPOINT_URLS names, the base URLs a client sets — or, with no port, why there is none."""
         routes = self.routes if routes is None else routes
         if routes is None:
             return []
+        defaults = self._default_view() if defaults is None else defaults
         return [{**v, "endpoint": endpoints.view(routes.load_balancers[v["name"]], self.cfg.endpoint_urls,
-                                                 self.cfg.endpoint_bind)}
+                                                 self.cfg.endpoint_bind),
+                 # its tagged default model and what an unnamed request reaches now (default_model.py)
+                 "default_model": defaults.get(v["name"])}
                 for v in routes.view(self._lb_routed, self._lb_refused)]
 
     def endpoints_view(self) -> dict | None:
@@ -2868,6 +3016,11 @@ class Proxy:
         loose; DELETE removes one no server is attached to. Every write is saved to the fleet file and is refused in
         the invariants' — or the loader's — own words."""
         name = path[len("/lb/load-balancers"):].lstrip("/")
+        # THE DEFAULT MODEL TAG (default_model.py): a runtime choice kept in the state directory, not a route change
+        # (the fleet file is untouched).
+        base, _, action = name.partition("/")
+        if h.command == "POST" and base and action in ("default-model", "default-model/clear"):
+            return self.default_model_request(h, base, clear=action.endswith("/clear"))
 
         def one(of: str):
             return lambda r: {"load_balancer": next(v for v in self._load_balancers_view(r) if v["name"] == of)}
@@ -3741,14 +3894,21 @@ class Proxy:
         deadline = time.monotonic() + self.cfg.admission_wait_s
         while (left := deadline - time.monotonic()) > 0 and turn.killed is None:
             time.sleep(min(_CLAIM_POLL_S, left))
-            snap, backend = self.hub.route(turn, lambda s: router.choose(
-                s, self.cfg, exclude=frozenset(excluded), **route.asks(), catalog=self.catalog,
-                prefer=self.affinity.prefer(turn.conversation)))
+            snap, backend = self.hub.route(turn, lambda s: self._pick(turn, s, excluded, route))
             if backend is not None or not snap.db_ok:
                 return backend
         return None
 
     # ── the hold: a turn waits out a planned cluster switch ────────────────
+
+    def _pick(self, turn: _Turn, snap, excluded, route: "_Route"):
+        """THE CHOICE for `turn` on `snap` (router.choose_routed), the Route it was made from KEPT on the turn
+        (`turn.found`): what its answer says of the choice (X-Fleet-Default) is the choice made — never a route
+        recomputed later on a snapshot whose tags or servers moved."""
+        backend, turn.found = router.choose_routed(
+            snap, self.cfg, exclude=frozenset(excluded), **route.asks(), catalog=self.catalog,
+            prefer=self.affinity.prefer(turn.conversation))
+        return backend
 
     def _cluster_boxes(self, backend) -> str | None:
         """What X-LB-Box says for a cluster head: it has no single box, so it names ITS cluster's boxes, head first
@@ -3863,9 +4023,7 @@ class Proxy:
             with self._turns_cv:
                 if self._draining:
                     return None, _DRAINING        # still holding: the drain does not wait for it
-                _, backend = self.hub.route(turn, lambda s: router.choose(
-                    s, cfg, exclude=frozenset(excluded), **route.asks(), catalog=self.catalog,
-                    prefer=self.affinity.prefer(turn.conversation)))
+                _, backend = self.hub.route(turn, lambda s: self._pick(turn, s, excluded, route))
                 if backend is not None:
                     turn.holding = False          # in flight from here on: a drain waits for it
             if backend is not None:
@@ -3956,6 +4114,29 @@ class Proxy:
         via = getattr(h, "via_lb", None)
         route = _Route(model if isinstance(model, str) else None, False, task, protocol, path, via)
         member = getattr(h, "member", None)
+        if inference and member is not None and route.model == default_model.ALIAS:
+            # A MEMBER NAMING THE ALIAS: the model the default reaches now (router.default_of — tagged, or the stated
+            # substitute), then held to their grant exactly as if they had named it. NOTHING READY: held exactly as
+            # an unnamed turn is (`_hold_for_cluster`: a server on its way is waited for), then resolved again.
+            real, found = router.default_of(self.hub.snapshot(), self.cfg, task=task, protocol=protocol,
+                                            catalog=self.catalog, lb=via)
+            if real is None:
+                backend, held = self._hold_for_cluster(h, turn, set(), _Route(None, False, task, protocol, path, via))
+                if held is _DRAINING:
+                    return self._wait_out_drain(h, turn)
+                if held is _KILLED or turn.killed is not None:
+                    return self._answer_killed(h, turn)
+                self.hub.unroute(turn)            # the hold only waited: the member's own route chooses below
+                if backend is not None:
+                    real, found = router.default_of(self.hub.snapshot(), self.cfg, task=task, protocol=protocol,
+                                                    catalog=self.catalog, lb=via)
+                if real is None:
+                    return self._refuse(h, "no_backend", held.message if held is not None else (
+                        f"the default model is offline and nothing else is ready on load balancer "
+                        f"{found.load_balancer or 'none'}"), held.retry_after_s if held is not None
+                        else self.cfg.retry_after_s, retry=held.retry if held is not None else True)
+            turn.alias_found = found
+            route = _Route(real, False, task, protocol, path, via)
         if inference and member is not None:
             # A MEMBER'S TURN (roles.turn_refusal): one of their models, loaded now -- routed to exactly it, never
             # onto (or renamed to) another; refused by name, before any engine is chosen
@@ -3980,9 +4161,7 @@ class Proxy:
             # KILLED with no connection open — before the first backend, or between two: answered here, never sent.
             if turn.killed is not None:
                 return self._answer_killed(h, turn)
-            snap, backend = self.hub.route(turn, lambda s: router.choose(
-                s, self.cfg, exclude=frozenset(excluded), **route.asks(), catalog=self.catalog,
-                prefer=self.affinity.prefer(turn.conversation)))
+            snap, backend = self.hub.route(turn, lambda s: self._pick(turn, s, excluded, route))
             if inference and not tried:
                 # STARVED ADMISSION, decided on the first choice for this request: nothing
                 # leased (shape 1), or settling for a demoted vLLM while the broker reports a box
@@ -4273,6 +4452,13 @@ class Proxy:
                 via = self.routes.attachments.get(served_by) if self.routes is not None else None
                 if inside:
                     h.send_header("X-LB-Server", served_by)
+                # WHICH DEFAULT ANSWERED (default_model.py) — every LOOSE choice (no model, the alias, a claimed name, a
+                # name nothing knows: Claude Code's `claude-*`), from the Route that chose THIS backend (`_pick`), and
+                # a member's alias turn from the default's Route that named its model — so a substitute is never silent.
+                said = turn.found if turn.found is not None and turn.found.kind == LOOSE else turn.alias_found
+                real = router.served_by(backend, self.cfg)
+                if inference and said is not None and said.default and real:
+                    h.send_header(default_model.HEADER, default_model.header(said.default, real[0], said.tagged))
                 if via:
                     h.send_header("X-LB-Load-Balancer", via)
                     if inference and not counted:

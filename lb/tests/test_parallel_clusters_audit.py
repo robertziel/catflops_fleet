@@ -11,6 +11,8 @@ its probes (worklog/parallel-clusters.md, "Audit fixes"):
 """
 from __future__ import annotations
 
+from tests.error_word import code_of, said
+
 import json
 import os
 from dataclasses import replace
@@ -156,7 +158,7 @@ def test_a_declared_cluster_that_cannot_launch_blocks_nothing_but_itself(tmp_pat
     hub, call = api(_cfg(tmp_path, text))
     assert list(hub.cluster_cfgs) == ["pair"], "the boot succeeds without it"
     status, body = call("POST", "/lb/servers/gui", {"enabled": True})
-    assert status == 409 and body["error"]["type"] == "server_inactive" and "ram_gib" in body["error"]["message"], body
+    assert status == 409 and code_of(body) == "server_inactive" and "ram_gib" in body["error"]["message"], body
     gui = {d["name"]: d for d in call("GET", "/lb/status")[1]["declared"]}["gui"]
     assert gui["active"] is False and "ram_gib" in gui["unlaunchable"]
 
@@ -296,7 +298,7 @@ def test_a_profile_the_default_can_launch_and_does_not_run_is_refused_and_reache
     _, _, a, b, post = two_live
     status, body = post("qwen3.8-27b-sglang-dflash2")          # a row the pair can launch and gui does not declare
     assert status == 503 and _posts(a) == [] and _posts(b) == [], (status, body)
-    assert body["error"]["type"] == "model_not_served" and "pair can run it; start it" in body["error"]["message"], body
+    assert body["error"]["details"]["error_code"] == "model_not_served" and "pair can run it; start it" in body["error"]["message"], body
 
 
 def test_a_model_only_another_cluster_runs_is_refused_while_it_is_not_served(tmp_path):
@@ -368,7 +370,7 @@ def test_a_member_granted_a_ref_reaches_the_server_running_it_as_an_admin_does(t
     status, body = turn(ref, member)
     assert status == 200 and [p["model"] for p in _posts(b)] == ["B", "B"] and _posts(a) == [], (status, body)
     status, body = turn(f"{ref}@uncensored", {"X-Vllm-Role": "member", "X-Vllm-Models": f"{ref}@uncensored"})
-    assert status == 503 and body["error"]["type"] == "model_not_loaded", (status, body)
+    assert status == 503 and code_of(body) == "model_not_loaded", (status, body)
 
 
 def test_a_grant_names_a_model_by_ref_or_served_name_and_covers_exactly_what_routing_resolves_it_to(two_live):
@@ -394,7 +396,7 @@ def test_a_grant_names_a_model_by_ref_or_served_name_and_covers_exactly_what_rou
     assert call("GET", "/v1/models", twin)[1]["data"] == []
     for asked in ("B", ref, "A"):
         status, body = call("POST", "/v1/messages", twin, turn(asked))
-        assert status == 403 and body["error"]["type"] == "model_not_granted", (asked, status, body)
+        assert status == 403 and code_of(body) == "model_not_granted", (asked, status, body)
     assert [p["model"] for p in _posts(b)] == ["B", "B"] and _posts(a) == []
 
 
@@ -404,7 +406,7 @@ def test_a_classic_rows_name_is_the_classic_servers_never_the_pairs(two_live):
     _, _, a, b, post = two_live
     status, body = post("qwen3.8:latest")
     message = body["error"]["message"]
-    assert status == 503 and body["error"]["type"] == "model_not_served" and _posts(a) == [] and _posts(b) == [], body
+    assert status == 503 and body["error"]["details"]["error_code"] == "model_not_served" and _posts(a) == [] and _posts(b) == [], body
     assert "node-1-classic serves it once it is up" in message, message
 
 
@@ -424,12 +426,12 @@ def test_a_grant_of_one_variant_does_not_cover_a_served_name_both_variants_share
         r = conn.getresponse()
         return r.status, json.loads(r.read() or b"{}")["error"]
     status, error = turn(row.served_name, row.id)
-    assert status == 403 and error["type"] == "model_not_granted", error
+    assert status == 403 and error["details"]["error_code"] == "model_not_granted", error
     assert f"your grant ({row.id}) covers only {row.id}" in error["message"], error
     for asked, grant in ((row.served_name, f"{row.id},{row.id}@uncensored"), (row.id, row.served_name),
                          (f"{row.id}@uncensored", row.served_name)):
         status, error = turn(asked, grant)
-        assert status == 503 and error["type"] == "model_not_loaded", (asked, grant, error)
+        assert status == 503 and error["details"]["error_code"] == "model_not_loaded", (asked, grant, error)
     assert _posts(a) == [] and _posts(b) == []
 
 
@@ -508,7 +510,7 @@ def test_a_classic_rows_name_still_counts_as_starved_demand_before_its_503(two_l
     assert hub.snapshot().extra.get("starved_recent", 0) == 0
     for n, name in enumerate(("qwen3.8:latest", "qwen3.8-27b-nvfp4"), start=1):
         status, body = post(name)
-        assert status == 503 and body["error"]["type"] == "model_not_served", body
+        assert status == 503 and body["error"]["details"]["error_code"] == "model_not_served", body
         assert hub.snapshot().extra.get("starved_recent", 0) == n, "the refusal was counted as demand first"
 
 
