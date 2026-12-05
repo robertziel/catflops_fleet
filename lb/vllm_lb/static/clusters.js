@@ -76,10 +76,14 @@ function tabKey(e) {
   selectTab(clNames[next], true);
 }
 
+/** The panel a tab controls — `#cluster-panel`, on /legacy; `/` has none (operator 2026-12-05: the panel moved), and a
+ *  tab names no element the page lacks. */
+const clControls = () => (clById('cluster-panel') ? ' aria-controls="cluster-panel"' : '');
+
 /** One server's tab: its state dot, its name, the default mark. */
 function serverTab(c) {
   const state = String(c.state || 'unknown');
-  return `<button id="${clTabId(c.name)}" role="tab" type="button" aria-selected="false" aria-controls="cluster-panel" tabindex="-1" `
+  return `<button id="${clTabId(c.name)}" role="tab" type="button" aria-selected="false"${clControls()} tabindex="-1" `
     + `data-server="${clEsc(c.name)}" data-state="${clEsc(state)}">`
     + `<i class="diode ${CL_TONE[state] || 'warn'}" aria-hidden="true"></i>${clEsc(c.name)}</button>`;
 }

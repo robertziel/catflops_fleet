@@ -75,10 +75,11 @@ def test_every_movable_element_is_a_host_with_a_stable_id_and_a_label():
     assert len(ids) == len(set(ids)), f"a layout id is given twice: {ids}"
     for id_ in ids:
         assert re.search(rf'data-ly="{id_}" data-ly-label="[^"]+"', html), f"{id_} has no label"
-    # The parts of the panel (operator 2026-10-17/18: the queued leases, the Cluster of boxes, the server tabs, the
-    # selected server's card, its engine's throughput, its requests, its saturation; the Activity feed —
-    # at the fleet's level, directly under the findings band, not under the selected server's tiles).
-    assert ids == ["queued", "events", "cluster", "tabs", "server", "engine", "requests", "saturation"]
+    # The parts of the panel (operator 2026-10-17/18: the queued leases, the Cluster of boxes, the server tabs; the
+    # Activity feed — at the fleet's level, directly under the findings band). The selected server's card, its engine's
+    # throughput, its requests and its saturation moved to /legacy (operator 2026-12-05), a fixed page outside the
+    # layout (tests/test_legacy_page.py); layout.js's schema 1 → 2 migration takes them out of a stored layout.
+    assert ids == ["queued", "events", "cluster", "tabs"]
     main = re.search(r'<main id="layout" class="layout"[^>]*>(.*?)</main>', html, re.S)
     assert main, "the movable elements sit in <main id=layout>"
     assert re.findall(r'data-ly="([^"]+)"', main.group(1)) == ids, "every host is a direct part of the layout"
@@ -99,7 +100,7 @@ def test_the_index_names_every_shipped_template_and_the_default_first():
 @pytest.mark.parametrize("path", template_files(), ids=lambda p: p.stem)
 def test_a_shipped_template_is_complete_and_names_only_registry_ids(path):
     t = json.loads(path.read_text())
-    assert t["schema"] == 1 and t["name"] == path.stem
+    assert t["schema"] == 2 and t["name"] == path.stem
     assert isinstance(t["label"], str) and t["label"] and isinstance(t["what"], str) and t["what"]
     ids = set(registry())
     placed = items_of(t)
@@ -123,13 +124,12 @@ def test_a_shipped_template_is_complete_and_names_only_registry_ids(path):
 
 
 def test_the_default_template_is_the_panel_as_it_was():
-    """Every element shown, in document order: the queued leases, the Activity feed, the Cluster, the tabs on top; the server card in
-    the side column; throughput, requests and saturation beside it (gateway.css `.fleet`, before 2026-10-30)."""
+    """Every element shown, in document order: the queued leases, the Activity feed, the Fleet, the tabs (with the
+    Cluster board) — one column; the server card's side column went with the card to /legacy (2026-12-05)."""
     t = json.loads((LAYOUTS / "default.json").read_text())
     assert t.get("hidden", []) == []
     assert items_of(t) == registry()
-    assert [[c["width"] for c in r["cols"]] for r in t["rows"]] == [["1"], ["side", "1"]]
-    assert t["rows"][1]["cols"][0]["items"] == ["server"]
+    assert [[c["width"] for c in r["cols"]] for r in t["rows"]] == [["1"]]
     assert all(isinstance(it, str) for r in t["rows"] for c in r["cols"] for it in c["items"]), "nothing is half-width"
 
 
@@ -183,7 +183,7 @@ def test_the_layout_module_is_wired_into_the_page_and_the_build_stamps_it():
     assert "grep -q 'layout.js?v=' index.html" in dockerfile and "grep -q 'layout.css?v=' index.html" in dockerfile
     assert 'id="layout-button"' in html and 'id="layout-menu"' in html, "the header's Layout control and its menu"
     assert 'id="layout-notice"' in html, "where an unknown element, a lost store or a failed template is said"
-    assert re.search(r'id="cluster-panel"[^>]*role="tabpanel"', html), "a server tab controls the selected server's card"
+    assert 'id="cluster-panel"' not in html, "the selected server's card is /legacy's (tests/test_legacy_page.py)"
     assert 'aria-controls="cluster-panel"' in (STATIC / "clusters.js").read_text()
     gateway = (STATIC / "gateway.js").read_text()
     assert "no-cluster" not in gateway, "an empty column collapses by the layout's own rule, not the card's parent"

@@ -58,7 +58,7 @@ const window = { addEventListener() {}, innerWidth: 1280, innerHeight: 800, matc
 const api = new Function('document', 'window', 'fetch', 'location', 'setInterval', 'setTimeout',
   'getComputedStyle', 'ResizeObserver', 'localStorage', 'navigator',
   `var selectedCluster = "node-a"; ${src}\n;return { setTimeAxis, renderRequests, requestCounts, rqCellHtml, paintEngines,
-    rqToggle, rqOpen, scopeQueue, restQueue, RQ_ROWS, requestRow, setGrid: (h) => { gridHeads = h; } };`)(
+    rqToggle, rqOpen, scopeQueue, restQueue, RQ_ROWS, requestRow, LIVE_HEAD, setGrid: (h) => { gridHeads = h; } };`)(
   document, window, () => new Promise(() => {}), { search: '', href: '' }, () => 0, () => 0,
   () => ({}), undefined, window.localStorage, { userAgent: 'node' });
 api.setTimeAxis({ config: { probe_interval_s: 5 } });
@@ -78,13 +78,13 @@ const status = (rows, held = 0) => ({ now: NOW, backends: [head('node-a'), head(
     [U['node-a']]: { rows: { streaming: rows.filter((r) => r.backend === U['node-a']).length }, running: 1, waiting: 0 },
     [U['node-b']]: { rows: { streaming: rows.filter((r) => r.backend === U['node-b']).length }, running: 1, waiting: 0 } } } });
 const liveIds = (id) => byId(id).children.filter((c) => c.dataset.id).map((c) => c.dataset.id).join();
-// the static table's header row is the one definition of the columns every copy carries
-byId('requests-live').querySelector = (q) => (q === '.rq-head' ? { outerHTML: '<div class="rq-row rq-head">HEAD-ROW</div>' } : null);
+// the live table's head row is gateway.js `LIVE_HEAD`, the one definition of the columns every copy carries (it stood in
+// the slim card's markup until that card moved to /legacy, 2026-12-05)
 
 // ── 1. THE CELL'S QUEUE CARD: one per server, its parts under that server's ids, a real toggle button ──
 {
   const h = api.rqCellHtml('node-a');
-  ok(/id="requests-live-node-a"/.test(h) && /HEAD-ROW/.test(h), 'its live table carries the static header row');
+  ok(/id="requests-live-node-a"/.test(h) && h.includes(api.LIVE_HEAD), 'its live table carries the head row (LIVE_HEAD)');
   ok(/id="requests-counts-node-a"/.test(h) && /id="requests-recent-node-a"/.test(h) && /id="requests-gap-node-a"/.test(h), 'counts, gap, finished fold');
   ok(/<button[^>]*id="requests-toggle-node-a"[^>]*aria-expanded="false"[^>]*aria-controls="requests-scroll-node-a"/.test(h), 'the header toggle: a button, aria-expanded, aria-controls');
   ok(/<button[^>]*id="requests-more-node-a"[^>]*aria-controls="requests-scroll-node-a"/.test(h), 'the "Show all" button opens the same rows');
@@ -163,17 +163,21 @@ byId('requests-live').querySelector = (q) => (q === '.rq-head' ? { outerHTML: '<
   ok(/<span class="rq-ev"><i>·<\/i>Δ/.test(api.requestRow(Object.assign(row('d', 'u'), { tok_s: 9, deltas: 12 }), null)), 'the events part is its own span');
 }
 
-// ── 6. THE STYLESHEET: a fixed collapsed height, the open card scrolls inside a cap, narrow columns drop columns ──
+// ── 6. THE STYLESHEET: a fixed collapsed height, the open card shows every row (its cell grows: no inner scroller, the
+//    page scrolls under the wheel — tests/page_scroll.node.js), narrow columns drop columns ──
 {
   ok(/\.rq-cell \.rq-scroll \{[^}]*height: calc\(/.test(css), 'a fixed collapsed height');
-  ok(/\.rq-cell\.rq-open \.rq-scroll \{[^}]*height: auto;[^}]*max-height:/.test(css), 'opened: every row, capped');
+  ok(/\.rq-cell\.rq-open \.rq-scroll \{[^}]*height: auto;[^}]*max-height: none;/.test(css), 'opened: every row, uncapped');
   ok(/\.rq-cell\.rq-clipped:not\(\.rq-open\) \.rq-scroll \{[^}]*mask-image/.test(css), 'clipped rows fade');
   const at = (w) => { const i = css.indexOf(`@container (max-width: ${w}px) { .rq-table {`); return i < 0 ? '' : css.slice(i, css.indexOf('} }', i) + 3); };
   ok(/\.rq-last, \.rq-ttft, \.rq-ev, \.rq-sess \{ display: none; \}/.test(at(620)) && /\.rq-who \{ min-width: 0; overflow: hidden; text-overflow: ellipsis; \}/.test(at(620)) && /repeat\(5, auto\)/.test(at(620)), 'one box\'s column: last byte, ttft, events, session go; the client cuts');
   ok(/\.rq-wait, \.rq-prompt \{ display: none; \}/.test(at(480)) && /repeat\(3, auto\)/.test(at(480)), 'a phone\'s column: wait, prompt go');
-  ok(/<span class="rq-wait"/.test(html) && /<span class="rq-prompt"/.test(html), 'the static header names those columns for the rules');
-  ok(/<span class="rq-ttft"/.test(html), 'the static header names the ttft column for the rule');
-  ok(/id="requests-kill-say"/.test(html) && html.indexOf('id="requests-kill-say"') < html.indexOf('id="lb-requests"'),
-    'the kill words are said outside the slim card, which may be hidden');
+  ok(/<span class="rq-wait"/.test(api.LIVE_HEAD) && /<span class="rq-prompt"/.test(api.LIVE_HEAD), 'the head row (LIVE_HEAD) names those columns for the rules');
+  ok(/<span class="rq-ttft"/.test(api.LIVE_HEAD), 'the head row (LIVE_HEAD) names the ttft column for the rule');
+  // the grid's rows are killed on `/`, which has no slim card (it moved to /legacy): the words are said in the page itself
+  ok(/id="requests-kill-say"/.test(html) && !/id="lb-requests"/.test(html), 'the kill words are said on `/`, outside any card');
+  const legacy = fs.readFileSync(path.join(STATIC, 'legacy.html'), 'utf8');
+  ok(legacy.indexOf('id="requests-kill-say"') < legacy.indexOf('id="lb-requests"'),
+    "on /legacy, outside the slim card, which may be hidden");
 }
 console.log(`ok · ${checks} checks`);

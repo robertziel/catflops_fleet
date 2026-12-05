@@ -42,7 +42,7 @@ const window = { addEventListener() {}, innerWidth: 1280, innerHeight: 800, matc
 
 const api = new Function('document', 'window', 'fetch', 'location', 'setInterval', 'setTimeout',
   'getComputedStyle', 'ResizeObserver', 'localStorage', 'navigator',
-  `var selectedCluster = "node-a"; ${src}\n;return { setTimeAxis, columnHeads, renderRequests, renderSaturation, liveRowOf, rqCellHtml, setGrid: (h) => { gridHeads = h; } };`)(
+  `var selectedCluster = "node-a"; ${src}\n;return { setTimeAxis, columnHeads, renderRequests, renderSaturation, liveRowOf, rqCellHtml, LIVE_HEAD, setGrid: (h) => { gridHeads = h; } };`)(
   document, window, () => new Promise(() => {}), { search: '', href: '' }, () => 0, () => 0,
   () => ({}), undefined, window.localStorage, { userAgent: 'node' });
 // these fixtures' probes are 5 s apart: 90 s of them is 18 columns (gateway.js setTimeAxis)
@@ -76,13 +76,12 @@ ok(api.columnHeads(status(A, view('node-b', 'off'))).map((b) => b.server).join()
 // ── 2. ITS OWN QUEUE: each server's rows in its own table, never another's — since 2026-12-05 under its engine card in
 //    the box grid (`gridHeads`, as renderMachines placed them; tests/queue_in_grid.node.js pins the grid card) ──
 {
-  byId('requests-live').querySelector = (q) => (q === '.rq-head' ? { outerHTML: '<div class="rq-row rq-head">HEAD-ROW</div>' } : null);
   api.setGrid([head('node-a'), head('node-b')]);
   api.renderRequests(status(A, B));
   const ids = (el) => el.children.map((c) => c.dataset.id).join();
   ok(ids(byId('requests-live-node-a')) === 'r1', `the selected server's: ${ids(byId('requests-live-node-a'))}`);
   ok(ids(byId('requests-live-node-b')) === 'r2', `the other's: ${ids(byId('requests-live-node-b'))}`);
-  ok(/HEAD-ROW/.test(api.rqCellHtml('node-b')), 'its table has the static table\'s own header row');
+  ok(api.rqCellHtml('node-b').includes(api.LIVE_HEAD), 'its table has the live head row (LIVE_HEAD, the one definition)');
   ok(api.liveRowOf('r2') === byId('requests-live-node-b').children[0], 'a kill or a priority finds a row in any column');
   const kept = byId('requests-live-node-b').children[0];
   api.renderRequests(status(A, B));
@@ -116,7 +115,7 @@ ok(api.columnHeads(status(A, view('node-b', 'off'))).map((b) => b.server).join()
   ok(/\.conn #status-text \{ min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/.test(css), 'the status words shrink');
   const phone = css.slice(css.indexOf('@media (max-width: 480px) { .conn #status-text'));
   ok(/clip: rect\(0 0 0 0\)/.test(phone.slice(0, 200)) && /\.lb-stale:not\(\[hidden\]\) \{ display: block; \}/.test(phone.slice(0, 260)), 'on a phone they step aside, and a stale page still says why');
-  ok(/:is\(\.ly-open, \.st-open\) \{ max-width: 36vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/.test(phone.slice(0, 600)), 'the header buttons shrink on a phone');
+  ok(/:is\(\.ly-open, \.st-open, \.page-link\) \{ max-width: 36vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/.test(phone.slice(0, 600)), 'the header buttons shrink on a phone');
 }
 console.log(`ok · ${checks} checks`);
 

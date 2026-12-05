@@ -57,7 +57,8 @@ RUN ln -s /app /lb
 # /gateway.js under the old URL fetches the new build under a new one. The static handler serves by path
 # and ignores the query (proxy.py `handle`: `urlsplit(h.path).path`). The operator saw the previous
 # build's gateway.js after a deploy despite `Cache-Control: no-cache` on every file (2026-10-01). The
-# build FAILS if a stamp did not land, so a renamed reference cannot quietly ship unversioned.
+# build FAILS if a stamp did not land, so a renamed reference cannot quietly ship unversioned — per named ref, and
+# for any top-level /<name>.js or .css still unstamped on one of the four pages (index, benchmarks, sessions, legacy).
 # THE STYLES (styles.js) are loaded by script, not by a page's markup, so they are stamped where they are named,
 # innermost first: each font in the style sheets that use it, then each sheet in styles/index.json, then the index's URL
 # in styles.js — and only then is styles.js hashed for the pages. Every styles/*.css must end up stamped in the index
@@ -77,14 +78,14 @@ RUN cd /app/vllm_lb/static/styles \
     && sed -i "s#'/styles/index.json'#'/styles/index.json?v=$v'#" ../styles.js \
     && grep -q "'/styles/index.json?v=$v'" ../styles.js
 RUN cd /app/vllm_lb/static \
-    && for f in access.js clusters.js fleet_board.js fleet_board.css recipe_runner.js recipe_runner.css box_grid.js box_grid.css gateway.js gateway.css layout.js layout.css benchmarks.js benchmarks.css sessions.js sessions.css server-scope.js recorder.js recorder.css observe.js observe.css palette.js styles.js status_delta.js hwextra.js hwextra.css health.js health.css fidelity.js fidelity.css; do \
+    && for f in access.js server_editor.js clusters.js fleet_board.js fleet_board.css recipe_runner.js recipe_runner.css box_grid.js box_grid.css gateway.js gateway.css layout.js layout.css benchmarks.js benchmarks.css sessions.js sessions.css server-scope.js recorder.js recorder.css observe.js observe.css palette.js styles.js status_delta.js hwextra.js hwextra.css health.js health.css fidelity.js fidelity.css; do \
          v=$(sha256sum "$f" | cut -c1-12) \
-         && sed -i "s#\"/$f\"#\"/$f?v=$v\"#g" index.html benchmarks.html sessions.html; \
+         && sed -i "s#\"/$f\"#\"/$f?v=$v\"#g" index.html benchmarks.html sessions.html legacy.html; \
        done \
     && grep -q 'gateway.js?v=' index.html && grep -q 'gateway.css?v=' index.html \
     && grep -q 'clusters.js?v=' index.html \
     && grep -q 'fleet_board.js?v=' index.html && grep -q 'fleet_board.css?v=' index.html \
-    && grep -q 'recipe_runner.js?v=' index.html && grep -q 'recipe_runner.css?v=' index.html \
+    && grep -q 'server_editor.js?v=' index.html \
     && grep -q 'box_grid.js?v=' index.html && grep -q 'box_grid.css?v=' index.html \
     && grep -q 'access.js?v=' index.html \
     && grep -q 'recorder.js?v=' index.html && grep -q 'recorder.css?v=' index.html \
@@ -100,7 +101,14 @@ RUN cd /app/vllm_lb/static \
     && grep -q 'hwextra.js?v=' index.html && grep -q 'hwextra.css?v=' index.html \
     && grep -q 'health.js?v=' index.html && grep -q 'health.css?v=' index.html \
     && grep -q 'palette.js?v=' index.html && grep -q 'palette.js?v=' benchmarks.html \
-    && grep -q 'styles.js?v=' index.html && grep -q 'styles.js?v=' benchmarks.html && grep -q 'styles.js?v=' sessions.html
+    && grep -q 'styles.js?v=' index.html && grep -q 'styles.js?v=' benchmarks.html && grep -q 'styles.js?v=' sessions.html \
+    && grep -q 'gateway.css?v=' legacy.html && grep -q 'layout.css?v=' legacy.html && grep -q 'recorder.css?v=' legacy.html \
+    && grep -q 'observe.css?v=' legacy.html && grep -q 'hwextra.css?v=' legacy.html && grep -q 'recipe_runner.css?v=' legacy.html \
+    && grep -q 'styles.js?v=' legacy.html && grep -q 'server_editor.js?v=' legacy.html && grep -q 'clusters.js?v=' legacy.html \
+    && grep -q 'fleet_board.js?v=' legacy.html && grep -q 'recipe_runner.js?v=' legacy.html && grep -q 'palette.js?v=' legacy.html \
+    && grep -q 'status_delta.js?v=' legacy.html && grep -q 'gateway.js?v=' legacy.html && grep -q 'recorder.js?v=' legacy.html \
+    && grep -q 'observe.js?v=' legacy.html && grep -q 'hwextra.js?v=' legacy.html && grep -q 'access.js?v=' legacy.html \
+    && ! grep -qE '(src|href)="/[a-z_-]+\.(js|css)"' index.html benchmarks.html sessions.html legacy.html
 ENV PYTHONPATH=/app:/opt/broker_parrot PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 EXPOSE 8010
 CMD ["python", "-m", "vllm_lb"]

@@ -601,29 +601,29 @@ function rrFocus(sel) {
   if (e && e.focus) e.focus({ preventScroll: true });
 }
 
-/** THE RECIPE SERVER'S SETTINGS: the Model card-select stays for a server written by hand (several models to pick
- *  from); a recipe server runs its recipe — said as text, the picker hidden. */
-function rrModelChooser(B) {
-  const pick = typeof document !== 'undefined' && document.querySelector ? document.querySelector('#cluster-settings .cs-model') : null;
-  const said = rrEl('rr-recipe-said');
-  if (!pick || !said) return;
-  const s = typeof selectedCluster === 'string' ? fbServers(B).find((x) => x.name === selectedCluster) : null;
-  const r = s && s.recipe ? fbRecipe(B, s.recipe) : null;
-  pick.hidden = !!(s && s.recipe);
-  said.hidden = !(s && s.recipe);
-  rrSet(said, s && s.recipe ? `<span class="rr-said-k">Recipe</span> <b>${rrE(r ? fbPickName(r) : s.recipe)}</b>${s.target ? ` · ${rrE(s.target)}` : ''}` : '');
-}
-
 /** The recipe list's "more below" cue: faded at its foot while rows lie below the fold, plain once scrolled to the end. */
 function rrFade() {
   const l = typeof document !== 'undefined' && document.querySelector ? document.querySelector('#rr-recipes .rr-rlist') : null;
   if (l && l.classList) l.classList.toggle('rr-fade', l.scrollTop + l.clientHeight < l.scrollHeight - 1);
 }
 
+/** WHAT A WRITE DID, in the runner (`#rr-say`): the board's toast (fleet_board.js `fbSay` — a start, a stop, a refusal in
+ *  the API's own words), which the Cluster board's bar shows on the main page. On /legacy there is no board (operator
+ *  2026-12-05: the runner moved, the board stayed), so the runner says it, or a write there would answer in silence. */
+function rrSayLine() {
+  const say = rrEl('rr-say');
+  if (!say) return;
+  const t = fbState.ui && fbState.ui.toast;
+  say.hidden = !t;
+  rrSet(say, t ? rrE(t.text) : '');
+  if (say.classList) say.classList.toggle('rr-say-bad', !!(t && t.bad));
+}
+
 /** Draw the runner from the board's last document. Called with every status gateway.js takes, and after each write. */
 function rrRender() {
   const host = rrEl('recipe-runner');
   if (!host) return;
+  rrSayLine();
   const B = fbState.B;
   const top = rrEl('rr-top');
   const wiz = rrEl('rr-wiz');
@@ -651,9 +651,10 @@ function rrRender() {
     rrSet(rrEl('rr-options'), rrOptionsHtml(B, rrState));
     rrSet(rrEl('rr-start'), rrStartHtml(B, rrState));
   }
-  rrModelChooser(B);
   if (keep && document.activeElement !== a) { const e = host.querySelector(keep); if (e && e.focus) e.focus({ preventScroll: true }); }
 }
+// a board read redraws the runner at once (fleet_board.js `fbReadHooks`), not a status tick behind the document
+if (typeof fbReadHooks !== 'undefined') fbReadHooks.push(rrRender);
 
 (() => {
   const host = rrEl('recipe-runner');

@@ -107,6 +107,29 @@ def on_box(path: str) -> str:
     return shlex.quote(path)
 
 
+def _fresh(path: str) -> str:
+    """Shell words that OPEN every directory from the root (or the box's home, for `~/…`) down to `path`, one at a
+    time, before a store question looks `path`'s child up. WHY: a box whose store is another box's drive over NFS
+    caches lookups — a name it asked for before it existed stays "absent" (a negative dentry) until the parent
+    directory's cached attributes expire (acdirmin/acdirmax, a mount option: 30-60 s by default, any value an operator
+    set). 2026-12-05 a member box missed a `.verified` the head had stamped seconds before, and a Retry later passed.
+    Opening a directory is close-to-open revalidated by the Linux NFS client (fs/nfs/dir.c nfs_lookup_verify_inode:
+    a directory looked up with LOOKUP_OPEN is forced to a GETATTR unless the mount says `nocto`); its new change
+    attribute no longer matches the negative child's verifier, so the child is looked up on the server again. Top
+    down, one `ls` each: a stale component can only be refreshed after its parent was. Not verified against a real
+    NFS server here (tests model the cache: tests/test_provision_fetch.py NFS_PRELUDE); a `nocto` mount defeats it."""
+    parts = [p for p in path.split("/") if p]
+    home = path == "~" or path.startswith("~/")
+    if home:
+        parts = parts[1:]
+    out, at = [], "~" if home else ""
+    out.append(on_box("~") if home else "/")
+    for p in parts:
+        at = f"{at}/{p}"
+        out.append(on_box(at))
+    return "".join(f"ls -a -- {d} >/dev/null 2>&1; " for d in out)
+
+
 class Remote:
     """How the gateway reaches a box for a store question (cluster_exec.ssh_argv: the gateway's key, known hosts and
     shared connection)."""
@@ -118,6 +141,11 @@ class Remote:
 
     def argv(self, ssh: str, command: str) -> list[str]:
         return ssh_argv(self.ssh_bin, self.key_path, self.known_hosts, self.control_dir, ssh, command)
+
+    def dial(self, ssh: str) -> list[str]:
+        """`argv` without its command: the words a program that adds the box's command itself is handed
+        (fetch-checkpoint `push`). The same ssh command line, `--` before the target."""
+        return [*self.options(), "--", ssh]
 
     def options(self) -> list[str]:
         """The ssh words without a target (build.sh's BOX_SSH: it adds `-- <box> <command>` itself)."""
@@ -144,11 +172,13 @@ class Remote:
         return said
 
     def probe(self, box: str, ssh: str | None, paths: list[str]) -> dict[str, bool]:
-        """Does each of `paths` (as box `box` sees them) exist there — ONE ssh call (`_ask`)."""
+        """Does each of `paths` (as box `box` sees them) exist there — ONE ssh call (`_ask`); its ancestors opened
+        first (`_fresh`), so a shared mount's lookup cache cannot answer for the server."""
         if not paths:
             return {}
-        said = self._ask(box, ssh, "; ".join(f"if test -e {on_box(p)}; then echo 1; else echo 0; fi" for p in paths),
-                         len(paths))
+        said = self._ask(box, ssh, "; ".join(
+            f"{_fresh(p.rstrip('/').rsplit('/', 1)[0] or '/')}if test -e {on_box(p)}; then echo 1; else echo 0; fi"
+            for p in paths), len(paths))
         if not set(said) <= {"0", "1"}:
             raise StoreUnreachable(f"box {box} could not be asked about its store: {json.dumps(said[:4])}"
                                    [:ERROR_MAX_CHARS])
@@ -160,7 +190,7 @@ class Remote:
         if not dirs:
             return {}
         command = "; ".join(
-            f"if test -f {on_box(d.rstrip('/') + '/' + VERIFIED)}; then printf '1 '; "
+            f"{_fresh(d.rstrip('/'))}if test -f {on_box(d.rstrip('/') + '/' + VERIFIED)}; then printf '1 '; "
             f"head -c {MARKER_MAX_BYTES} {on_box(d.rstrip('/') + '/' + VERIFIED)} | base64 | tr -d '\\n'; echo; "
             f"else echo 0; fi" for d in dirs)
         out: dict[str, str | None] = {}

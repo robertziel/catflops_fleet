@@ -13,7 +13,7 @@ const src = fs.readFileSync(path.join(st, 'box_grid.js'), 'utf8');
 const css = fs.readFileSync(path.join(st, 'box_grid.css'), 'utf8');
 const document = { getElementById: () => null, querySelector: () => null };
 const bg = new Function('document', 'fetch', `${board}\n${src}
-;return { bgRowHead, bgHeadHtml, bgHeadLine, bgRows, bgCell, bgRecipesFor, bgLbOf, bgStartBody, bgPlusHtml, bgRunHtml, bgModalHtml, bgServerPill, bgStopActs, bgServing, BG_PLUS, bgLoading, bgLoadingHtml, bgJobFigure };`)(document, () => Promise.reject(new Error('no fetch')));
+;return { bgRowHead, bgHeadHtml, bgHeadLine, bgRows, bgCell, bgRecipesFor, bgLbOf, bgStartBody, bgPlusHtml, bgRunHtml, bgModalHtml, bgServerPill, bgStopActs, bgServing, BG_PLUS, bgLoading, bgLoadingHtml, bgJobFigure, bgSetupHtml, bgCardActs, bgClipFacts, bgMoreWords, bgMoreHtml, bgClipCell, bgCellOpen };`)(document, () => Promise.reject(new Error('no fetch')));
 
 let checks = 0;
 const ok = (cond, msg) => { assert.ok(cond, msg); checks += 1; };
@@ -110,6 +110,34 @@ const busy = Object.assign({}, tf.placements[1], { warning: 'tf-2 holds the box'
 const p = bg.bgPlusHtml(tf, busy, 'box-b');
 ok(/bg-waits/.test(p) && /title="[^"]*waits for the box: tf-2 holds the box/.test(p), 'a busy place: its warning on hover, it waits');
 ok(!/confirm\(|alert\(/.test(src), 'no confirm / alert (operator 2026-12-05)');
+// 5b. SCALE, NOT "RUN HERE" (operator 2026-12-05: "`Run here` replace with `scale` since it's in row that already runs
+// server?"): a "+" in a row where the model is up or starting somewhere says Scale; "Run here" only while nothing of the
+// row runs anywhere (its servers all stopped or failed)
+const sc1 = bg.bgCell(noB, row, 'box-b');
+eq(sc1.scale, true, 'tf runs on box-a: the row\'s "+" scales');
+const scHtml = bg.bgPlusHtml(sc1.recipe, sc1.place, 'box-b', sc1.scale);
+ok(/<span>Scale<\/span>/.test(scHtml) && !/Run here/.test(scHtml), 'its label: Scale');
+ok(/title="Scale tf27 onto box-b"/.test(scHtml) && /aria-label="Scale tf27 onto box-b"/.test(scHtml), 'its title: Scale <model> onto <box>');
+ok(/data-bg="scale"/.test(scHtml), 'the same start (one click, no dialog)');
+const allOff = doc(); allOff.servers = allOff.servers.filter((s) => s.boxes[0] !== 'box-b');
+allOff.servers.forEach((x) => { if (x.recipe === 'tf27') x.phase = { name: 'failed', reason: 'oom' }; });
+const sc0 = bg.bgCell(allOff, row, 'box-b');
+eq(sc0.scale, false, 'every server of the row stopped or failed: nothing to scale');
+const runHtml = bg.bgPlusHtml(sc0.recipe, sc0.place, 'box-b', sc0.scale);
+ok(/<span>Run here<\/span>/.test(runHtml) && /title="Run tf27 on box-b"/.test(runHtml), 'then: Run here, "Run <model> on <box>"');
+const starting = doc(); starting.servers = starting.servers.filter((s) => s.name !== 'tf');
+starting.servers.find((x) => x.name === 'tf-2').phase = { name: 'starting', percent: 5 };
+eq(bg.bgCell(starting, row, 'box-a').scale, true, 'one still starting counts: scale');
+const removing = doc(); removing.servers = removing.servers.filter((s) => s.boxes[0] !== 'box-b');
+removing.servers.find((x) => x.name === 'tf').removing_at = 9e9;
+eq(bg.bgCell(removing, row, 'box-b').scale, false, 'one being removed does not count');
+// a server in a state the pill does not call on or on its way (unknown, a word the board does not know — a box powered
+// off): nothing of the row runs, so "Run here" (review 2026-12-05: bgRowLive was a denylist)
+const offBox = doc(); offBox.servers = offBox.servers.filter((s) => s.boxes[0] !== 'box-b');
+offBox.servers.forEach((x) => { if (x.recipe === 'tf27') x.phase = { name: 'unknown', reason: 'box-a powered off' }; });
+eq(bg.bgCell(offBox, row, 'box-b').scale, false, 'a row whose servers are unknown / on a box that is off: Run here, not Scale');
+const scWait = bg.bgPlusHtml(sc1.recipe, Object.assign({}, sc1.place, { warning: 'tf-2 holds the box' }), 'box-b', true);
+ok(/title="Scale tf27 onto box-b — waits for the box: tf-2 holds the box"/.test(scWait) && /<span>Scale<\/span>/.test(scWait), 'a busy place scales too, saying it waits');
 ok(/Start/.test(bg.bgServerPill(B, B.servers[4])) && /Unload/.test(bg.bgServerPill(B, B.servers[1])), 'a stopped server offers Start, a starting one Unload');
 ok(/\.bg-plus:focus-visible/.test(css) && /prefers-reduced-motion/.test(css), 'the plus has a focus ring; motion respects the setting');
 
@@ -128,68 +156,6 @@ const bad = bg.bgStopActs(srv('f', ['box-a'], 'chat', { name: 'failed', reason: 
 ok(/data-bg="stop"/.test(bad) && !/data-bg="force"/.test(bad), 'a failed node: Unload, nothing in flight to force');
 ok(bg.bgStopActs(Object.assign({}, up, { can_stop: false, stop_reason: 'the broker' })).includes('disabled'), "can't stop: disabled, the reason on hover");
 ok(/Force/.test(bg.bgServerPill(B, srv('s', ['box-a'], 'chat', { name: 'running' }, { control: 'local' }))), 'the pill carries them too');
-// 7. LOADING (operator 2026-12-05: "downloading weights, why no information of loading recipe status in matrix?")
-const dl = srv('q', ['box-b'], 'chat', { name: 'downloading', reason: 'downloading weights org/m@abc 2%', done: 5.3e8, total: 2.19e10, unit: 'bytes' }, { control: 'local' });
-ok(!bg.bgServing(dl) && bg.bgServing(srv('r', ['box-a'], 'chat', { name: 'running' })), 'only a serving server gets its engine card');
-const dp = bg.bgServerPill(B, dl);
-ok(/downloading weights org\/m@abc 2%/.test(dp) && /0\.5 \/ 21\.9 GB · 2%/.test(dp) && /role="progressbar"/.test(dp), 'downloading: its reason, a bar, 0.5 / 21.9 GB');
-const fl = bg.bgServerPill(B, srv('q', ['box-b'], 'chat', { name: 'failed', reason: 'MODELS_DIR is not mounted' }, { control: 'local' }));
-ok(/bg-why bg-bad">MODELS_DIR is not mounted/.test(fl) && !/progressbar/.test(fl), 'failed: the reason whole, no bar without figures');
-
-// 7. ROW HEADERS (operator 2026-12-05: "make inference matrix more informative … on left no information, load balanced
-// model?"): what a model row is — its name, the load balancer(s) it answers on, replicas serving N of M, the measured
-// figures of the serving ones (the gateway's own, from /lb/status), and +1 where the document has a free place
-const hb = doc();
-hb.load_balancers[0].endpoint = { port: 8020, bind: '127.0.0.1', missing: null };
-const row0 = bg.bgRows(hb, ['box-a', 'box-b'])[0];
-const live = [{ server: 'tf', live: true, inflight: 3, tokens_per_s: 41.5 }, { server: 'tf-2', live: false, inflight: 0, tokens_per_s: null }];
-const h0 = bg.bgRowHead(hb, row0, ['box-a', 'box-b'], live);
-eq([h0.name, h0.model, h0.up, h0.of], ['tf27', 'Qwen 27B · TensorFold', 1, 3], 'name, model, 1 of 3 replicas serving');
-eq(h0.lbs, [{ name: 'chat', task: 'chat', default: true, port: 8020, known: true, col: 'var(--lb-0)' }], 'answers on chat: default, its own port, its colour on the board');
-eq(h0.unrouted, 1, 'one replica on no load balancer: counted, not hidden');
-eq(h0.figs, { inflight: 3, seats: 8, tps: 41.5, live: 1 }, 'figures of the serving replicas only, summed');
-const noTps = bg.bgRowHead(hb, row0, ['box-a', 'box-b'], [{ server: 'tf', live: true, inflight: 1, tokens_per_s: null }]);
-eq(noTps.figs.tps, null, 'a serving replica with no tok/s measured: no total tok/s (never a partial sum or a zero)');
-const twoUp = doc(); twoUp.servers.find((x) => x.name === 'tf-2').phase = { name: 'running' };
-const h2 = bg.bgRowHead(twoUp, row0, ['box-a', 'box-b'], [{ server: 'tf', live: true, inflight: 3, tokens_per_s: 40 }, { server: 'tf-2', live: true, inflight: 1, tokens_per_s: 2 }]);
-eq([h2.up, h2.figs], [2, { inflight: 4, seats: 16, tps: 42, live: 2 }], 'two serving: summed across them');
-eq(bg.bgRowHead(hb, row0, ['box-a', 'box-b'], []).figs, null, 'no status read for any serving replica: no figures (not zeros)');
-eq(bg.bgRowHead(hb, row0, ['box-a', 'box-b'], live).scale, null, 'tf27 runs on both its places: no +1');
-const gwFree = doc(); gwFree.servers = gwFree.servers.filter((x) => x.name !== 'tf-2' && x.name !== 'loose');
-const hs = bg.bgRowHead(gwFree, bg.bgRows(gwFree, ['box-a', 'box-b'])[0], ['box-a', 'box-b'], live);
-eq([hs.scale.recipe.id, hs.scale.box], ['tf27', 'box-b'], '+1: the first free place the document states, in column order');
-const lostLb = doc(); lostLb.servers.find((x) => x.name === 'tf').load_balancer = 'gone';
-ok(bg.bgRowHead(lostLb, row0, ['box-a', 'box-b'], live).lbs.some((l) => l.name === 'gone' && l.known === false), 'a load balancer the board lacks: said, not dropped');
-const hand = doc(); hand.servers.push(srv('hand', ['box-b'], 'chat', { name: 'running' }));
-const hh = bg.bgRowHead(hand, { key: 's:hand', recipe: null, label: 'Model M' }, ['box-a', 'box-b'], []);
-ok(hh.scale === null && hh.of === 1, 'a server written by hand: one replica, no +1 (no recipe to place)');
-eq([hh.name, hh.model], ['hand', 'Model M'], 'a server written by hand: called by its name, its model under it');
-const nb = bg.bgRowHead(null, { key: 's:tf', recipe: null }, ['box-a'], []);
-eq([nb.name, nb.of, nb.lbs], ['tf', 0, []], 'the board not read yet: the row key alone, nothing stood in');
-// the markup
-const hh0 = bg.bgHeadHtml(h0, 0);
-ok(/class="bg-head"/.test(hh0) && /data-row="0"/.test(hh0), 'a header per row, keyed to it');
-ok(/tf27/.test(hh0) && /Qwen 27B · TensorFold/.test(hh0), 'its name and model');
-ok(/chat/.test(hh0) && /default/.test(hh0) && /:8020/.test(hh0), 'its load balancer, default, port');
-ok(/1 of 3/.test(hh0) && /serving/.test(hh0), 'replicas serving N of M');
-const hh0t = hh0.replace(/<[^>]+>/g, '');
-ok(/3\/8 in flight/.test(hh0t) && /41\.5 tok\/s/.test(hh0t), 'in flight / seats and tok/s');
-ok(/1 on no load balancer/.test(hh0), 'an unrouted replica said');
-ok(!/data-bg="scale"/.test(hh0), 'no +1 without a free place');
-const hsh = bg.bgHeadHtml(hs, 0);
-ok(/data-bg="scale"/.test(hsh) && /data-v="tf27"/.test(hsh) && /data-box="box-b"/.test(hsh) && /\+1/.test(hsh), '+1 starts the row on that place');
-ok(/box-b/.test(hsh), '+1 names the box it starts on');
-ok(!/tok\/s/.test(bg.bgHeadHtml(noTps, 0).replace(/<[^>]+>/g, '')), 'no measured tok/s: no number drawn (the hover says why)');
-ok(!/cluster/i.test(hh0 + hsh), 'a server is never called a cluster');
-const esc = bg.bgHeadHtml(bg.bgRowHead(null, { key: 's:<b>x', recipe: null }, [], []), 0);
-ok(!/<b>x/.test(esc) && /&lt;b&gt;x/.test(esc), 'escaped');
-// the phone's slim line above each row's cells
-const line = bg.bgHeadLine(h0);
-ok(/tf27/.test(line) && /1 of 3/.test(line) && /chat/.test(line), 'phone line: name · N of M · load balancer');
-// the styles: sticky beside a scrolled matrix, a slim line on a narrow fleet
-ok(/\.bg-heads[^{]*\{[^}]*position:\s*sticky/.test(css) && /left:\s*0/.test(css), 'the header column stays put when the matrix scrolls');
-ok(/@container fleet/.test(css), 'by the fleet section\'s width (a container), not the window\'s');
-ok(/data-label/.test(css) && /attr\(data-label\)/.test(css), 'narrow: the header collapses into a label line over each row\'s cells');
 
 // 7. A SERVER ON ITS WAY UP — OR FAILED ON IT — is a loading module, not a one-line pill (operator 2026-12-05: "improve
 //    loading model status … keep similar informations about loading model here too")
@@ -234,4 +200,175 @@ ok(/\.bg-load-why\b[^}]*overflow-wrap:\s*anywhere/.test(css), 'the reason wraps 
 const said = (x) => /bg-load-said/.test(bg.bgLoadingHtml(B, ld({ name: 'starting', step: 'compile', percent: null }), 0, x));
 ok(said(null) && !said({ since: null, limit: null, body: '<ol class="trail"></ol>', steps: true }),
   "a start's step is said once: by the head's own steps when they are drawn, else by its sentence");
+
+// 8. THE SETUP, compact (operator 2026-12-05: "include setup, default but allow change all params like max concurrency
+//    etc. as it used to work in previous version but adjusted to new layout"): each setting's value, the recipe's
+//    tested default where it differs, and the Settings toggle that brings the old editor into this cell
+const items = [{ key: 'max_num_seqs', name: 'seats', text: '4', dflt: '8', differ: true, runs: null },
+  { key: 'max_model_len', name: 'context', text: '131,072', dflt: '131,072', differ: false, runs: '65,536' }];
+const sh8 = bg.bgSetupHtml('q', items, false);
+ok(/seats <b>4<\/b>/.test(sh8) && /context <b>131,072<\/b>/.test(sh8), `every value (${sh8})`);
+ok(/class="bg-set bg-set-diff"[^>]*title="[^"]*recipe default 8/.test(sh8), 'off the recipe default: marked, the default on hover');
+ok(/recipe 8/.test(sh8), 'and said in the line');
+ok(!/recipe 131,072/.test(sh8), 'at its default: no second number');
+ok(/runs 65,536/.test(sh8), 'what it runs with, where that differs from the wish');
+ok(/data-bg="settings" data-v="q"[^>]*aria-expanded="false"/.test(sh8) && />Settings</.test(sh8), 'the Settings toggle');
+ok(/aria-expanded="true"/.test(bg.bgSetupHtml('q', items, true)), 'open: said');
+ok(bg.bgSetupHtml('q', [], false).includes('data-bg="settings"'), 'no setting stated: the toggle alone');
+ok(bg.bgSetupHtml('q', null, false) === '', 'no setup (a server with no switch): nothing');
+ok(bg.bgLoadingHtml(B, ld({ name: 'waiting' }), 0, { setup: sh8, body: '' }).includes(sh8), 'a loading module carries it');
+ok(bg.bgCardActs(srv('n', ['box-a'], 'chat', { name: 'running' }, { control: 'local' }), sh8).includes(sh8), "an engine card's footer carries it");
+ok(bg.bgServerPill(B, B.servers[4], sh8).includes(sh8), 'a stopped server\'s pill carries it too: Start with these settings');
+ok(!bg.bgServerPill(B, B.servers[4]).includes('bg-setup'), 'no setup given: the pill alone');
+// 9. LOADING (operator 2026-12-05: "downloading weights, why no information of loading recipe status in matrix?"), from
+//    origin/local's first take. RE-POINTED at the merge: a loading server's cell is the loading module (`bgLoadingHtml`,
+//    section 7), so its bar and reason are checked there — the bar in GiB, as the module (and the panel) count bytes.
+const dl = srv('q', ['box-b'], 'chat', { name: 'downloading', reason: 'downloading weights org/m@abc 2%', done: 5.3e8, total: 2.19e10, unit: 'bytes' }, { control: 'local' });
+ok(!bg.bgServing(dl) && bg.bgServing(srv('r', ['box-a'], 'chat', { name: 'running' })), 'only a serving server gets its engine card');
+const dp = bg.bgLoadingHtml(B, dl, 0, null);
+ok(/downloading weights org\/m@abc 2%/.test(dp) && /0\.5 \/ 20\.4 GiB · 2%/.test(dp) && /<progress/.test(dp), 'downloading: its reason, a bar, 0.5 / 20.4 GiB');
+const fl = bg.bgLoadingHtml(B, srv('q', ['box-b'], 'chat', { name: 'failed', reason: 'MODELS_DIR is not mounted' }, { control: 'local' }), 0, null);
+ok(/bg-load-why">MODELS_DIR is not mounted/.test(fl) && !/<progress/.test(fl), 'failed: the reason whole, no bar without figures');
+const un = bg.bgServerPill(B, srv('u', ['box-b'], 'chat', { name: 'unknown', reason: 'the box did not answer' }, { control: 'local' }));
+ok(/bg-why">the box did not answer/.test(un), 'a pill (not loading) with a reason: the reason whole under its line');
+
+// 10. ROW HEADERS (operator 2026-12-05: "make inference matrix more informative … on left no information, load balanced
+// model?"): what a model row is — its name, the load balancer(s) it answers on, replicas serving N of M, the measured
+// figures of the serving ones (the gateway's own, from /lb/status), and +1 where the document has a free place
+const hb = doc();
+hb.load_balancers[0].endpoint = { port: 8020, bind: '127.0.0.1', missing: null };
+const row0 = bg.bgRows(hb, ['box-a', 'box-b'])[0];
+const live = [{ server: 'tf', live: true, inflight: 3, tokens_per_s: 41.5 }, { server: 'tf-2', live: false, inflight: 0, tokens_per_s: null }];
+const h0 = bg.bgRowHead(hb, row0, ['box-a', 'box-b'], live);
+eq([h0.name, h0.model, h0.up, h0.of], ['tf27', 'Qwen 27B · TensorFold', 1, 3], 'name, model, 1 of 3 replicas serving');
+eq(h0.lbs, [{ name: 'chat', task: 'chat', default: true, port: 8020, known: true, col: 'var(--lb-0)' }], 'answers on chat: default, its own port, its colour on the board');
+eq(h0.unrouted, 1, 'one replica on no load balancer: counted, not hidden');
+eq(h0.figs, { inflight: 3, seats: 8, tps: 41.5, live: 1 }, 'figures of the serving replicas only, summed');
+const noTps = bg.bgRowHead(hb, row0, ['box-a', 'box-b'], [{ server: 'tf', live: true, inflight: 1, tokens_per_s: null }]);
+eq(noTps.figs.tps, null, 'a serving replica with no tok/s measured: no total tok/s (never a partial sum or a zero)');
+const twoUp = doc(); twoUp.servers.find((x) => x.name === 'tf-2').phase = { name: 'running' };
+const h2 = bg.bgRowHead(twoUp, row0, ['box-a', 'box-b'], [{ server: 'tf', live: true, inflight: 3, tokens_per_s: 40 }, { server: 'tf-2', live: true, inflight: 1, tokens_per_s: 2 }]);
+eq([h2.up, h2.figs], [2, { inflight: 4, seats: 16, tps: 42, live: 2 }], 'two serving: summed across them');
+eq(bg.bgRowHead(hb, row0, ['box-a', 'box-b'], []).figs, null, 'no status read for any serving replica: no figures (not zeros)');
+eq(bg.bgRowHead(hb, row0, ['box-a', 'box-b'], live).scale, null, 'tf27 runs on both its places: no +1');
+const gwFree = doc(); gwFree.servers = gwFree.servers.filter((x) => x.name !== 'tf-2' && x.name !== 'loose');
+const hs = bg.bgRowHead(gwFree, bg.bgRows(gwFree, ['box-a', 'box-b'])[0], ['box-a', 'box-b'], live);
+eq([hs.scale.recipe.id, hs.scale.box], ['tf27', 'box-b'], '+1: the first free place the document states, in column order');
+const lostLb = doc(); lostLb.servers.find((x) => x.name === 'tf').load_balancer = 'gone';
+ok(bg.bgRowHead(lostLb, row0, ['box-a', 'box-b'], live).lbs.some((l) => l.name === 'gone' && l.known === false), 'a load balancer the board lacks: said, not dropped');
+const hand = doc(); hand.servers.push(srv('hand', ['box-b'], 'chat', { name: 'running' }));
+const hh = bg.bgRowHead(hand, { key: 's:hand', recipe: null, label: 'Model M' }, ['box-a', 'box-b'], []);
+ok(hh.scale === null && hh.of === 1, 'a server written by hand: one replica, no +1 (no recipe to place)');
+eq([hh.name, hh.model], ['hand', 'Model M'], 'a server written by hand: called by its name, its model under it');
+const nb = bg.bgRowHead(null, { key: 's:tf', recipe: null }, ['box-a'], []);
+eq([nb.name, nb.of, nb.lbs], ['tf', 0, []], 'the board not read yet: the row key alone, nothing stood in');
+// the markup
+const hh0 = bg.bgHeadHtml(h0, 0);
+ok(/class="bg-head"/.test(hh0) && /data-row="0"/.test(hh0), 'a header per row, keyed to it');
+ok(/tf27/.test(hh0) && /Qwen 27B · TensorFold/.test(hh0), 'its name and model');
+ok(/chat/.test(hh0) && /default/.test(hh0) && /:8020/.test(hh0), 'its load balancer, default, port');
+ok(/1 of 3/.test(hh0) && /serving/.test(hh0), 'replicas serving N of M');
+const hh0t = hh0.replace(/<[^>]+>/g, '');
+ok(/3\/8 in flight/.test(hh0t) && /41\.5 tok\/s/.test(hh0t), 'in flight / seats and tok/s');
+ok(/1 on no load balancer/.test(hh0), 'an unrouted replica said');
+ok(!/data-bg="scale"/.test(hh0), 'no +1 without a free place');
+const hsh = bg.bgHeadHtml(hs, 0);
+ok(/data-bg="scale"/.test(hsh) && /data-v="tf27"/.test(hsh) && /data-box="box-b"/.test(hsh) && /\+1/.test(hsh), '+1 starts the row on that place');
+ok(/box-b/.test(hsh), '+1 names the box it starts on');
+ok(/title="Scale tf27 onto box-b"/.test(hsh), 'the +1 of a row that runs: Scale <model> onto <box>');
+const hOff = doc(); hOff.servers = hOff.servers.filter((x) => x.name !== 'tf-2' && x.name !== 'loose'); hOff.servers.find((x) => x.name === 'tf').phase = { name: 'off' };
+const hso = bg.bgHeadHtml(bg.bgRowHead(hOff, bg.bgRows(hOff, ['box-a', 'box-b'])[0], ['box-a', 'box-b'], []), 0);
+ok(/title="Run tf27 on box-b"/.test(hso) && !/Scale/.test(hso), 'nothing of the row runs: the +1 says Run <model> on <box>');
+ok(!/tok\/s/.test(bg.bgHeadHtml(noTps, 0).replace(/<[^>]+>/g, '')), 'no measured tok/s: no number drawn (the hover says why)');
+ok(!/cluster/i.test(hh0 + hsh), 'a server is never called a cluster');
+const esc = bg.bgHeadHtml(bg.bgRowHead(null, { key: 's:<b>x', recipe: null }, [], []), 0);
+ok(!/<b>x/.test(esc) && /&lt;b&gt;x/.test(esc), 'escaped');
+// the phone's slim line above each row's cells
+const line = bg.bgHeadLine(h0);
+ok(/tf27/.test(line) && /1 of 3/.test(line) && /chat/.test(line), 'phone line: name · N of M · load balancer');
+// the styles: sticky beside a scrolled matrix, a slim line on a narrow fleet
+ok(/\.bg-heads[^{]*\{[^}]*position:\s*sticky/.test(css) && /left:\s*0/.test(css), 'the header column stays put when the matrix scrolls');
+ok(/@container fleet/.test(css), 'by the fleet section\'s width (a container), not the window\'s');
+ok(/data-label/.test(css) && /attr\(data-label\)/.test(css), 'narrow: the header collapses into a label line over each row\'s cells');
+// 9. A SQUARE MATRIX THE PAGE SCROLLS OVER (operator 2026-12-05: "try to keep square matrix grid, if can't fit then
+// make each scrollable" — then: "scroll on grid prevents general scroll, not good UX"): every model cell one fixed
+// height; what is taller is CLIPPED — never a scroll container, so the wheel always moves the page — with a fade and a
+// "Show all" that grows that cell in place (its row grows), "Show less" / Esc closing it again
+ok(/--bg-cell-h:\s*\d+px/.test(css), 'one cell height, a token');
+ok(/height:\s*var\(--bg-cell-h\)/.test(css), 'a model cell is that height in the matrix');
+ok(/max-height:\s*var\(--bg-cell-h\)/.test(css), 'on a narrow fleet: never taller than it');
+const cellRule = (css.match(/\.machine-slot > \.bg-cell\[data-row\], \.machine-slot > \.span-engines:not\(:empty\) \{([^}]*)\}/) || [])[1] || '';
+ok(/overflow:\s*hidden;/.test(cellRule) && /position:\s*relative/.test(cellRule), 'a cell clips (no scroll), positioned for its bar');
+ok(!/overflow:\s*hidden auto|overscroll-behavior|animation-timeline/.test(css.replace(/overscroll-behavior-x/g, '')),
+  'no cell scrolls, none holds the page\'s scroll, no scroll-driven fade left');
+ok(/\.bg-cell\.bg-open\s*\{[^}]*height:\s*auto[^}]*max-height:\s*none/.test(css), 'an open cell takes its content\'s height');
+ok(/\.bg-more\s*\{[^}]*position:\s*absolute[^}]*linear-gradient/.test(css), 'collapsed: the bar sits on the cell\'s bottom edge over a fade');
+ok(/\.bg-more\s*\{[^}]*pointer-events:\s*none/.test(css) && /\.bg-more-btn\s*\{[^}]*pointer-events:\s*auto/.test(css),
+  'the fade lets a click through to what is under it; only the button takes one');
+ok(/\.bg-open > \.bg-more\s*\{[^}]*position:\s*static/.test(css), 'open: the bar follows the content');
+ok(/\.bg-more-btn:focus-visible/.test(css), 'the button shows its focus');
+// the facts: clipped past the cap (a pixel of rounding is not "more"), and how much is hidden
+eq(bg.bgClipFacts(500, 680), { clipped: false, more: 0 }, 'fits: no bar');
+eq(bg.bgClipFacts(681, 680), { clipped: false, more: 0 }, 'a rounding pixel is not more');
+eq(bg.bgClipFacts(900.4, 680), { clipped: true, more: 220 }, 'taller: clipped, 220 px under the edge');
+// the words: a real button, its state for a screen reader, the hidden height as the figure
+const w0 = bg.bgMoreWords({ clipped: true, more: 220 }, false);
+eq([w0.label, w0.fig, w0.expanded], ['Show all', '+220 px', 'false'], 'collapsed words');
+const w1 = bg.bgMoreWords({ clipped: true, more: 220 }, true);
+eq([w1.label, w1.fig, w1.expanded], ['Show less', '', 'true'], 'open words');
+ok(/Esc/.test(w1.title) && /220/.test(w0.title), 'the hover says the key and the figure');
+const mh = bg.bgMoreHtml();
+ok(/<button type="button" class="bg-more-btn" data-bg-more aria-expanded="false"/.test(mh), 'a real button, closed');
+// one cell, synced on a fake DOM: the bar appears only when clipped (an empty cell stays :empty), its words follow
+// the state in place (the focused button is never rebuilt), a fitting cell sheds its bar and its open state
+{
+  const mk = (cls) => {
+    const set = new Set(cls || []);
+    return { add: (c) => set.add(c), remove: (c) => set.delete(c), contains: (c) => set.has(c),
+      toggle: (c, on) => { if (on === undefined ? !set.has(c) : on) set.add(c); else set.delete(c); return set.has(c); } };
+  };
+  const attrs = () => { const a = {}; return { setAttribute: (k, v) => { a[k] = String(v); }, getAttribute: (k) => (k in a ? a[k] : null) }; };
+  const el = (cls, h, top) => Object.assign({ classList: mk(cls), offsetTop: top || 0, offsetHeight: h, dataset: {} }, attrs());
+  document.createElement = () => {
+    const bar = el(['x'], 30, 0);
+    const btn = el([], 20, 0); const lab = { textContent: '' }; const fig = { textContent: '' };
+    Object.defineProperty(bar, 'innerHTML', { set(v) { bar.html = v; } });
+    bar.querySelector = (q) => (q === '.bg-more-btn' ? btn : q === '.bg-more-l' ? lab : q === '.bg-more-f' ? fig : null);
+    bar.btn = btn; bar.lab = lab; bar.fig = fig;
+    return bar;
+  };
+  const cell = { classList: mk(), children: [el([], 400, 0), el([], 500, 410)], scrollTop: 37, dataset: {} };
+  cell.querySelector = (q) => (q === ':scope > .bg-more' ? cell.children.find((k) => k.classList.contains('bg-more')) || null : null);
+  cell.appendChild = (k) => { cell.children = cell.children.filter((x) => x !== k).concat([k]); };
+  cell.removeChild = (k) => { cell.children = cell.children.filter((x) => x !== k); };
+  bg.bgClipCell(cell, 680);
+  const bar = cell.children[cell.children.length - 1];
+  ok(cell.classList.contains('bg-clipped') && bar.classList.contains('bg-more'), 'clipped: the bar is the cell\'s last child');
+  ok(bar.lab.textContent === 'Show all' && bar.fig.textContent === '+230 px' && bar.btn.getAttribute('aria-expanded') === 'false',
+    `the words: ${bar.lab.textContent} ${bar.fig.textContent}`);
+  ok(cell.scrollTop === 0, 'a collapsed cell is shown from its top (a focus or a find may have scrolled it)');
+  bg.bgCellOpen(cell, true);
+  bg.bgClipCell(cell, 680);
+  ok(cell.classList.contains('bg-open') && bar.lab.textContent === 'Show less' && bar.btn.getAttribute('aria-expanded') === 'true',
+    'open: the same button, its words changed in place');
+  ok(cell.children.filter((x) => x.classList.contains('bg-more')).length === 1, 'never a second bar');
+  cell.children = [el([], 300, 0), bar];
+  bg.bgClipCell(cell, 680);
+  ok(!cell.classList.contains('bg-clipped') && !cell.classList.contains('bg-open') && !cell.children.includes(bar),
+    'fits again: no bar, not open — an empty cell stays :empty');
+  // grown by the operator's own click inside it (a queue's "Show all", Settings): it opens with it
+  cell.children = [el([], 300, 0)];
+  bg.bgClipCell(cell, 680);
+  cell.dataset.bgGrow = '300';
+  cell.children = [el([], 900, 0)];
+  bg.bgClipCell(cell, 680);
+  ok(cell.classList.contains('bg-open') && !('bgGrow' in cell.dataset), 'what the operator opened inside a cell opens the cell');
+  bg.bgCellOpen(cell, false);
+  cell.dataset.bgGrow = '900';
+  cell.children = [el([], 900, 0), cell.children[1]];
+  bg.bgClipCell(cell, 680);
+  ok(!cell.classList.contains('bg-open'), 'a click that grew nothing does not');
+}
+ok(/\.bg-none\s*\{[^}]*dashed/.test(css), 'an empty cell: a dashed placeholder, not collapsed');
+
 console.log(`ok — ${checks} checks`);

@@ -203,6 +203,15 @@ class QuestionLibrary(unittest.TestCase):
         self.assertIsNotNone(check({"tensorfold": {}}))
         self.assertIn("{engine: {model: pinned image}}", q.raw["validate"])
 
+    def test_the_download_disk_is_the_gateways_alone_no_box_mounts_it(self):
+        """The gateway streams a downloaded checkpoint to a box over ssh (fetch-checkpoint push/receive): the question
+        must never ask for the download disk on the boxes — that hidden mount failed live (2026-12-05)."""
+        q = self.lib.by_id["models.download_dir"]
+        for f in ("ask", "validate"):
+            self.assertNotIn("every box", q.raw[f], f"models.download_dir {f} still asks for a box mount")
+            self.assertNotIn("same path on", q.raw[f], f"models.download_dir {f} still asks for a box mount")
+        self.assertIn("over ssh", q.raw["ask"])
+
     def test_questions_are_grouped_in_the_sections_asking_order(self):
         order = [s["id"] for s in self.lib.sections]
         seen = [order.index(q.section) for q in self.lib.questions]

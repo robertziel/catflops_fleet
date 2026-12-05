@@ -15,19 +15,17 @@
 .bg-plus.bg-run { min-height: 64px; }
 /* a busy place: it starts once the box is free — quieter, its reason the hover title */
 .bg-plus.bg-waits { opacity: .7; }
-.bg-none { min-height: 0; }
+/* an empty cell (its reason the hover title): a faint dashed slot, so the matrix keeps its squares */
+.bg-none { min-height: 2.5rem; border: 1px dashed var(--line); border-radius: var(--radius-box); opacity: .7; }
 
 /* a server not answering yet: one line — its state and Start / Stop */
 .bg-pill { display: flex; align-items: center; gap: .5rem; min-width: 0; padding: .65rem .8rem;
   border: 1px solid var(--line); border-radius: var(--radius-box); background: var(--panel); font-size: var(--small); }
 .bg-pill { flex-wrap: wrap; }
 .bg-pill b { white-space: nowrap; }
-/* a loading server: its reason whole, its progress from the phase's own figures */
+/* a pill's reason, whole (a loading server's is the loading module's: `.bg-load-why`) */
 .bg-why { flex: 1 0 100%; margin: .1rem 0 0; color: var(--ink-dim); font-size: var(--small); overflow-wrap: anywhere; }
 .bg-why.bg-bad { color: var(--bad); }
-.bg-progress { flex: 1 0 100%; height: 6px; border-radius: 3px; background: rgba(var(--accent-rgb), .15); overflow: hidden; }
-.bg-progress > i { display: block; height: 100%; background: var(--accent); transition: width .4s; }
-.bg-progress-said { color: var(--ink-dim); font-size: var(--small); font-variant-numeric: tabular-nums; }
 .bg-state { flex: 1; min-width: 0; color: var(--ink-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bg-btn { flex: none; padding: .3rem .8rem; border: 1px solid var(--line); border-radius: var(--radius-ctl);
   background: transparent; color: var(--ink); font: inherit; font-weight: 600; cursor: pointer; }
@@ -77,7 +75,8 @@
 .bg-load .facts, .bg-load .startup-progress { font-size: var(--fs-78); }
 /* the head's trail names the step it is on: the phase line over the bars would say it a second time */
 .bg-load:has(.trail) .startup-phase { display: none; }
-.bg-load .cp-log { max-height: 8.5em; overflow: auto; margin: .3rem 0 0; padding: .35rem .5rem; font-family: var(--mono);
+/* the node's last log lines (topology.py LOG_LINES, 12) whole, wrapped — no inner scroller: the cell clips and opens */
+.bg-load .cp-log { margin: .3rem 0 0; padding: .35rem .5rem; font-family: var(--mono);
   font-size: var(--fs-76); white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: var(--radius-ctl); }
 .bg-load-applier { margin: 0; color: var(--ink-dim); overflow-wrap: anywhere; }
 .bg-load-applier.bad { color: var(--bad); }
@@ -119,10 +118,39 @@
 @media (prefers-reduced-motion: reduce) { .bg-plus { transition: none; } }
 /* a narrow screen: the item's note under its name, not a squeezed column beside it (last: it overrides) */
 @media (max-width: 520px) { .bg-item { grid-template-columns: 1fr; } .bg-item small { grid-column: 1; grid-row: auto; max-width: none; } }
-.bg-card > .card:has(+ .bg-card-acts) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.bg-card > .card:has(+ .bg-card-acts), .bg-card > .card:has(+ .bg-card-setup) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
 /* inside an engine cell the card and its footer share `.bg-card` (gateway.js `paintEngines`): no gap to pull across */
 .bg-card > .bg-card-acts { margin-top: -1px; }
 
+/* THE SETUP LINE (box_grid.js `bgSetupHtml`): each setting's value, off its recipe default in amber with the default
+   struck beside it, what it runs with where that differs; "Settings" at the end opens the editor in this cell */
+.bg-setup { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .75rem; min-width: 0; font-size: var(--fs-78);
+  color: var(--ink-dim); }
+.bg-set { white-space: nowrap; }
+.bg-set b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.bg-set-diff b { color: var(--warn); }
+.bg-set s, .bg-set i { color: var(--ink-faint); font-style: normal; }
+.bg-btn.bg-set-btn { margin-left: auto; padding: .15rem .6rem; }
+.bg-btn.bg-set-btn[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+.bg-load .bg-setup { padding-top: .45rem; border-top: 1px dashed var(--line); }
+/* under an engine card, and under a pill: the card's own footer, pulled up against it */
+.bg-card-setup, .bg-pill-setup { padding: .4rem .7rem; border: 1px solid var(--line); border-top: 0; background: var(--panel); }
+.bg-card > .bg-card-setup { margin-top: -1px; }
+.bg-card > .bg-card-setup + .bg-card-acts { border-top: 1px dashed var(--line); }
+.bg-pill-setup { margin-top: calc(-1 * var(--gap) - 1px); border-radius: 0 0 var(--radius-box) var(--radius-box); }
+.bg-pill:has(+ .bg-pill-setup) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.bg-cell-body { display: grid; gap: var(--gap); min-width: 0; }
+/* THE EDITOR, moved in from the panel (`bgSettingsMount`): framed as this cell's, its own styles (gateway.css) inside */
+.bg-settings-host { display: grid; gap: .6rem; min-width: 0; padding: .7rem .8rem; border: 1px solid var(--accent);
+  border-radius: var(--radius-box); background: var(--panel); }
+.bg-settings-host:empty { display: none; }
+.bg-settings-host .cluster-settings > summary { font-weight: 600; }
+.bg-settings-away { margin: 0; padding: .5rem .7rem; border: 1px dashed var(--line); border-radius: var(--radius-ctl);
+  color: var(--ink-dim); font-size: var(--small); display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .8rem; }
+.bg-settings-away[hidden] { display: none; }
+/* a long preset row (a node's KV pool: one box per GB up to what the card leaves) wraps whole — no inner scroller (the
+   page scrolls under the wheel, operator 2026-12-05): the open editor's cell grows to hold it (`bgClipSync` opens a
+   cell the operator's own click grew), and an arrow key never moves the choice onto a box clipped out of sight */
 /* THE ROW HEADERS (box_grid.js `bgHeadHtml`; operator 2026-12-05: "on left no information, load balanced model?"):
    a first column, one header per model row — a slot like a box's (recorder.css `.machine-slot`, a subgrid of the same
    rows), so a header lines up with its row whatever height its cells take. It is a MATRIX only where the fleet is wide
@@ -170,3 +198,47 @@
     min-width: 0; padding: .15rem .1rem 0; color: var(--ink-dim); font-size: var(--small); font-weight: 600;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
+
+/* A SQUARE MATRIX THE PAGE SCROLLS OVER (operator 2026-12-05: "try to keep square matrix grid, if can't fit then make
+   each scrollable"; then: "scroll on grid prevents general scroll, not good UX"): every model cell (and the multi-box
+   row's) is ONE height — sized so a typical engine card, its Unload footer and its collapsed requests queue fit at
+   1600x1000 (measured: card 550px + queue 111px + the gap). What is taller is CLIPPED, never scrolled: a cell is no
+   scroll container, so a wheel, trackpad or touch over it always moves the page (cells cover most of it). Its overflow
+   stays one click away — a fade along the bottom edge carrying "Show all · +N px" (box_grid.js `bgClipSync`); that
+   grows the cell in place (its row grows with it, the square released for that row only), "Show less" or Esc puts it
+   back. A Tab onto a control under the edge opens it too. The box-card, strip and Run-recipe rows keep their own
+   heights. A narrow fleet (one column) caps a cell at the same height instead, so a short cell does not stand 680px
+   tall with nothing to align to. */
+#lb-backends { --bg-cell-h: 680px; }
+.machine-slot > .bg-cell[data-row], .machine-slot > .span-engines:not(:empty) {
+  /* max-content rows: a capped cell clips its content, it never squeezes a row of it (a clipped line's min is 0);
+     positioned: its bar sits on its bottom edge, and its pieces measure from its top (`offsetTop`) */
+  grid-auto-rows: max-content; overflow: hidden; position: relative; }
+/* THE BAR: collapsed, a fade from nothing to the page's ground over the cell's last 3.5rem, the button at its foot —
+   the fade lets a click through to what is under it, only the button takes one; open, it follows the content */
+.bg-more { position: absolute; left: 0; right: 0; bottom: 0; z-index: 1; display: flex; justify-content: center;
+  align-items: flex-end; padding: 2.6rem 0 .35rem; pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--bg) 2.4rem); }
+.bg-open > .bg-more { position: static; padding: 0; background: none; }
+.bg-more-btn { pointer-events: auto; display: inline-flex; align-items: center; gap: .4rem; min-height: 28px;
+  padding: .2rem .8rem; border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--panel);
+  color: var(--ink); font: inherit; font-size: var(--small); font-weight: 600; cursor: pointer; }
+.bg-more-btn:hover { border-color: var(--accent); color: var(--accent); }
+.bg-more-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.bg-more-f { color: var(--ink-dim); font-weight: 500; font-variant-numeric: tabular-nums; }
+.bg-more-f:empty { display: none; }
+.bg-more-chev { width: 12px; height: 12px; flex: none; transition: transform .15s; }
+.bg-open .bg-more-chev { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) { .bg-more-chev { transition: none; } }
+@container fleet (min-width: 720px) {
+  .machine-slot > .bg-cell[data-row], .machine-slot > .span-engines:not(:empty) { height: var(--bg-cell-h); }
+  /* a placeholder or a "+" fills its square */
+  .machine-slot > .bg-cell[data-row]:has(> .bg-none:only-child, > .bg-plus:only-child) { grid-template-rows: 1fr; }
+}
+@container fleet (max-width: 719.98px) {
+  .machine-slot > .bg-cell[data-row], .machine-slot > .span-engines:not(:empty) { max-height: var(--bg-cell-h); }
+  /* one column: nothing to keep square against — an empty slot takes no room (its row's line is not drawn either) */
+  .bg-none { min-height: 0; border: 0; }
+}
+/* AN OPEN CELL (`bgCellOpen`) takes its content's height — last, so it outweighs both caps above */
+.machine-slot > .bg-cell.bg-open { height: auto; max-height: none; }

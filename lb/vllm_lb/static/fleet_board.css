@@ -181,3 +181,99 @@
 .fb-full { display: block; margin-top: 2px; color: var(--bad); overflow-wrap: anywhere; }
 .fb-not-here { margin: 4px 0 8px; color: var(--ink); }
 @media (max-width: 440px) { .fb { margin-left: 0; margin-right: 0; } }
+
+/* ── THE DOCK and THE BOARD'S MODAL (fleet_board.js `fbDockPaint`, `fbModalOpen`; operator 2026-12-05: "make it small
+   size in left column (load balancer, port details one) but position fixed bottom left, allow click to open full size
+   modal") ───────────────────────────────────────────────────────────────────────────────────────────────────────
+   The dock: fixed at the bottom-left, as wide as the grid's left column reaches (`--fb-dock-w`, fleet_board.js
+   `fbDockRoom`; box_grid.css `.machines.bg-headed`: minmax(9.5rem, 13rem)), so it sits in that column's free room
+   under the row heads, never over the boxes — and is the pill where there is no such room. Above the sticky heads (z 5), under a phone's bottom sheets (z 30). Folded, and on
+   a phone always, it is one pill. The page keeps room at its foot for it, so the last row can scroll clear. */
+.fb-dock { position: fixed; left: max(8px, env(safe-area-inset-left)); bottom: max(8px, env(safe-area-inset-bottom)); z-index: 25;
+  width: var(--fb-dock-w, 13rem); max-width: calc(100vw - 16px); display: flex; align-items: flex-start; background: var(--panel);
+  border: 1px solid var(--line-strong); border-radius: var(--radius-card); box-shadow: var(--shadow-menu); color: var(--ink);
+  font-size: var(--fb-fs-small); line-height: 1.3; }
+.fb-dock[data-fold="pill"] { width: auto; border-radius: var(--radius-pill); }
+.fb-dock-open { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; padding: 7px 4px 8px 10px; border: 0;
+  background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: var(--radius-card); }
+.fb-dock[data-fold="pill"] .fb-dock-open { padding: 6px 2px 6px 10px; border-radius: var(--radius-pill); }
+.fb-dock[data-fold="pill"] .fb-dock-head, .fb-dock[data-fold="pill"] .fb-dock-pill { column-gap: 6px; }
+.fb-dock[data-fold="pill"] .fb-dock-fold { width: 24px; margin-right: 2px; }
+.fb-dock-open:hover .fb-dock-grow { color: var(--accent); }
+.fb-dock-open:focus-visible, .fb-dock-fold:focus-visible, .fb-modal-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* open: "Cluster ⌝" then the counts on their own line; folded: one line, the glyph last */
+.fb-dock-head { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; min-width: 0; font-size: var(--fb-fs-bar); }
+.fb-dock[data-fold="open"] .fb-dock-pill { order: 3; flex-basis: 100%; }
+.fb-dock[data-fold="pill"] .fb-dock-head { flex-wrap: nowrap; }
+.fb-dock[data-fold="pill"] .fb-dock-grow { order: 4; margin-left: 2px; }
+.fb-dock-head b { font-weight: 600; }
+.fb-dock-pill { display: flex; flex-wrap: wrap; gap: 2px 8px; min-width: 0; color: var(--ink-dim); font-variant-numeric: tabular-nums; }
+/* "opens full size": a corner-arrows glyph drawn with borders (no font glyph) */
+.fb-dock-grow { flex: none; margin-left: auto; width: 9px; height: 9px; border-top: 2px solid currentColor; border-right: 2px solid currentColor;
+  color: var(--ink-faint); }
+.fb-dock-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.fb-dock[data-fold="pill"] .fb-dock-body { display: none; }
+.fb-dk-group { display: flex; flex-direction: column; gap: 2px; padding-top: 5px; border-top: 1px solid var(--line); }
+/* a load balancer: dot · name · :port · on/of; a box: name · used/total GB, its meter under them */
+.fb-dk-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 0 6px; min-height: 18px; }
+.fb-dk-box { grid-template-columns: minmax(0, 1fr) auto; row-gap: 2px; }
+.fb-dk-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.fb-dk-port { color: var(--ink-dim); font-variant-numeric: tabular-nums; }
+.fb-dk-fig { color: var(--ink-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fb-dk-faint { color: var(--ink-faint); }
+.fb-dk-t-bad { color: var(--bad); }
+.fb-dk-t-warn { color: var(--warn); }
+.fb-dk-dot { width: 8px; height: 8px; border-radius: 50%; }
+.fb-dk-meter { grid-column: 1 / -1; display: block; height: 3px; border-radius: var(--radius-pill); background: var(--line); overflow: hidden; }
+.fb-dk-meter > i { display: block; height: 100%; background: var(--ink-faint); }
+.fb-dk-hot .fb-dk-meter > i { background: var(--warn); }
+.fb-dk-n { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+/* the state marks, as on the board's pills (never colour alone): a filled dot on, a triangle failed, a dashed ring loading */
+.fb-dk-mk { flex: none; display: inline-block; width: 9px; height: 9px; }
+.fb-dk-ok { border-radius: 50%; background: var(--ok); }
+.fb-dk-bad { background: var(--bad); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.fb-dk-spin { border-radius: 50%; border: 2px dashed var(--warn); }
+.fb-dock-fold { flex: none; position: relative; width: 28px; height: 28px; margin: 3px 3px 0 0; border: 0; background: transparent;
+  border-radius: var(--radius-pill); cursor: pointer; color: var(--ink-faint); }
+.fb-dock-fold:hover { color: var(--ink); background: var(--panel-2); }
+/* a chevron drawn with borders: down = fold, up = unfold */
+.fb-dock-fold::before { content: ""; position: absolute; left: 50%; top: 50%; width: 7px; height: 7px; border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor; transform: translate(-50%, -75%) rotate(45deg); }
+.fb-dock[data-fold="pill"] .fb-dock-fold::before { transform: translate(-50%, -25%) rotate(225deg); }
+/* NO ROOM FOR THE OPEN DOCK (fleet_board.js `fbDockFits`: no row-head column under it, or a row head passing): the
+   pill, whatever the stored fold — and no fold button, which would have nothing to open */
+.fb-dock[data-room="none"] .fb-dock-fold { display: none; }
+.fb-dock[data-room="none"] .fb-dock-open { padding-right: 12px; }
+/* WHAT THE BOARD LAST SAID (fleet_board.js `fbSayPaint`: a grid write's answer, a refusal in red), under the dock's
+   button, folded or not; it never widens the dock (no inline size of its own) */
+.fb-dock { flex-wrap: wrap; }
+.fb-dock-say { flex: 1 0 100%; contain: inline-size; margin: 0; padding: 0 10px 7px; color: var(--ink-dim);
+  font-size: var(--fb-fs-small); overflow-wrap: anywhere; }
+.fb-dock-say:empty { display: none; }
+.fb-dock[data-fold="pill"] .fb-dock-say { padding: 0 12px 6px; }
+.fb-dock[data-fold="pill"]:has(.fb-dock-say:not(:empty)) { border-radius: var(--radius-card); }
+/* the page's foot is kept by the operator's fold (`data-pref`), not by the room of the moment — a row head passing
+   under the dock folds it for a moment, and the page must not change height under the scroll for that */
+body:has(.fb-dock[data-pref="open"]) { padding-bottom: 15rem; }
+body:has(.fb-dock[data-pref="pill"]) { padding-bottom: 3.5rem; }
+/* a phone: always the pill — the dock's lines would cover the single column; the fold has nothing to do there */
+@media (max-width: 560px) {
+  .fb-dock { width: auto; border-radius: var(--radius-pill); }
+  .fb-dock .fb-dock-body, .fb-dock .fb-dock-fold { display: none; }
+  .fb-dock .fb-dock-open { padding: 6px 12px; }
+  .fb-dock[data-fold] .fb-dock-head { flex-wrap: nowrap; }
+  .fb-dock[data-fold] .fb-dock-pill { order: 0; flex-basis: auto; flex-wrap: nowrap; }
+  .fb-dock[data-fold] .fb-dock-grow { order: 4; margin-left: 2px; }
+  body:has(.fb-dock) { padding-bottom: 3.5rem; }
+}
+
+/* The modal: transparent around the board — the board is its own card at its own (phone) width, centred; the room
+   either side is backdrop (a click there closes). Wide enough that a popover beside a mark has room. */
+.fb-modal { width: min(46rem, calc(100vw - 16px)); max-width: none; max-height: calc(100dvh - 16px); padding: 0; border: 0;
+  background: transparent; color: var(--ink); overflow: auto; }
+.fb-modal::backdrop { background: var(--scrim); }
+.fb-modal .fb { margin: 0 auto 12px; box-shadow: var(--shadow-menu); }
+.fb-modal-bar { display: flex; justify-content: flex-end; width: min(420px, 100%); margin: 0 auto; padding: 4px 0; }
+.fb-modal-x { width: 34px; height: 34px; border: 1px solid var(--line-strong); border-radius: 50%; background: var(--panel);
+  color: var(--ink); font-size: var(--fb-fs-close); line-height: 1; cursor: pointer; }
+.fb-modal-x:hover { border-color: var(--ink-faint); }

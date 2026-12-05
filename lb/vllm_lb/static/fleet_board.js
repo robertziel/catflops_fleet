@@ -43,7 +43,9 @@
  *
  * SHAPE: the pure half (fbPhase, fbLayout, fbSvg, fbBarHtml, fbPopHtml, fbPickerHtml, fbStartBody, …) takes the
  * document, this tab's `ui` and a text measure, and returns geometry or markup — tests/fleet_board.node.js runs it
- * with no DOM. The DOM half mounts into #fleet-board when the page has one. gateway.js calls `renderFleetBoard` with
+ * with no DOM. The DOM half mounts into #fleet-board when the page has one — inside the board's modal (#fb-modal),
+ * opened from the dock at the bottom-left (THE DOCK, below; operator 2026-12-05): the drawing is unchanged, only where it
+ * lives moved. gateway.js calls `renderFleetBoard` with
  * every status it takes from /lb/stream: that is the board's clock (a fresh GET /lb/board at most every FB_GAP_MS).
  */
 'use strict';
@@ -165,6 +167,12 @@ function fbPhase(s, now) {
   if (FB_BAD.includes(name)) return { cls: 'failed', mark: 'bad', figure: name, text: name + why, word: name, progress: null };
   return { cls: 'unknown', mark: 'off', figure: name, text: name + why, word: name, progress: null };
 }
+
+/** ON OR ON ITS WAY: the pill's own mark (fbPhase) is ok, spin or wait — never a list of states that are NOT, so an
+ *  unknown phase, a word the board does not know (a box powered off) or a pending removal is not live. One helper for
+ *  the dock's counts and the grid's Scale (box_grid.js `bgRowLive`). */
+const FB_LIVE_MARKS = ['ok', 'spin', 'wait'];
+const fbLive = (s, now) => FB_LIVE_MARKS.includes(fbPhase(s, now).mark);
 
 /** The state mark at (cx, cy). */
 function fbIcon(mark, cx, cy) {
@@ -570,6 +578,79 @@ function fbSummary(B) {
   return `${fbPlural(nb, 'box', 'boxes')} · ${on} of ${fbPlural(sv.length, 'server')} on · ${fbPlural(fbLbs(B).length, 'load balancer')}`;
 }
 
+// ── the dock ─────────────────────────────────────────────────────────────────────────────────────────────────
+/* THE DOCK (operator 2026-12-05: "make it small size in left column (load balancer, port details one) but position
+ * fixed bottom left, allow click to open full size modal"): the board itself lives in a modal (#fb-modal); what stays
+ * on the page is a small fixed card at the bottom-left, as wide as the grid's left column, that opens it.
+ *
+ * WHY A SUMMARY AND NOT A SHRUNK BOARD: the board is drawn for ~420 px; in a ~13rem column a scaled copy puts its 12 px
+ * words at ~6 px — a picture nobody can read, and a second SVG to keep in step. The dock says the same facts at a size
+ * that reads: each load balancer with its port and how many of its servers are on, each box's memory used of total,
+ * and the failed / loading counts — each with a mark (triangle failed, dashed ring loading), never colour alone.
+ * Collapsed (this browser's choice) and on a phone it is one pill: on of all, plus the failed / loading marks.
+ *
+ * Read from the same document as the board (fbState.B), nothing worked out: a figure the document lacks is said as
+ * missing ("no port", "not answering"), and a board that cannot be read shows its reason — never a last-known count. */
+
+/** The dock's facts: {lbs: [{name, port, on, of, col}], boxes: [{name, used, total, hot, down}], on, of, bad, busy}.
+ *  `on` serving (fbPhase mark ok, a pending removal not), `bad` failed, `busy` on its way up (starting, waiting,
+ *  provisioning: marks spin / wait). An LB's `of` is the servers that answer on it (`load_balancer`). */
+function fbDockFacts(B, now) {
+  const sv = fbServers(B);
+  const mark = (s) => fbPhase(s, now).mark;
+  const lbs = fbLbs(B).map((l) => {
+    const on = sv.filter((s) => s.load_balancer === l.name);
+    return { name: l.name, port: l.endpoint && l.endpoint.port != null ? l.endpoint.port : null,
+      on: on.filter((s) => mark(s) === 'ok').length, of: on.length, col: fbLbCol(B, l.name) };
+  });
+  const boxes = fbBoxes(B).map((b) => {
+    const has = b.memory_gib != null && b.used_gib != null;
+    return { name: b.name, used: has ? b.used_gib : null, total: has ? b.memory_gib : null,
+      hot: has && b.memory_gib > 0 && b.used_gib / b.memory_gib > FB_HOT, down: fbDown(b) };
+  });
+  return { lbs, boxes, on: sv.filter((s) => mark(s) === 'ok').length, of: sv.length,
+    bad: sv.filter((s) => mark(s) === 'bad').length, busy: sv.filter((s) => fbLive(s, now) && mark(s) !== 'ok').length };
+}
+
+/** The failed and loading counts, each with its mark ("" for a zero). */
+const fbDockMarks = (f) => (f.bad ? `<span class="fb-dk-n fb-dk-t-bad"><i class="fb-dk-mk fb-dk-bad" aria-hidden="true"></i>${f.bad} failed</span>` : '')
+  + (f.busy ? `<span class="fb-dk-n fb-dk-t-warn"><i class="fb-dk-mk fb-dk-spin" aria-hidden="true"></i>${f.busy} loading</span>` : '');
+
+/** The pill (collapsed, and the open dock's head line): servers on of all and the marks; the reason when the board
+ *  cannot be read; "reading…" before the first document. */
+function fbDockPill(B, error, now) {
+  if (!B) {
+    return error ? `<span class="fb-dk-n fb-dk-t-bad"><i class="fb-dk-mk fb-dk-bad" aria-hidden="true"></i>can't reach the gateway</span>`
+      : '<span class="fb-dk-faint">reading…</span>';
+  }
+  const f = fbDockFacts(B, now);
+  return `<span class="fb-dk-n"><i class="fb-dk-mk fb-dk-ok" aria-hidden="true"></i>${f.on}/${f.of} on</span>${fbDockMarks(f)}`;
+}
+
+/** The open dock's lines under its head (whose pill has the on / failed / loading counts): the load balancers
+ *  (dot · name · :port · on/of), then the boxes (name · used/total GB, a meter). "" before a document (the pill says
+ *  why). */
+function fbDockHtml(B, error, now) {
+  if (!B) return '';
+  const f = fbDockFacts(B, now);
+  const lbs = f.lbs.map((l) => `<span class="fb-dk-row"><i class="fb-dk-dot" style="background:${fbEsc(l.col)}" aria-hidden="true"></i>`
+    + `<span class="fb-dk-name">${fbEsc(l.name)}</span><span class="fb-dk-port${l.port == null ? ' fb-dk-faint' : ''}">${l.port == null ? 'no port' : `:${fbEsc(l.port)}`}</span>`
+    + `<span class="fb-dk-fig">${l.on}/${l.of}</span></span>`).join('');
+  const boxes = f.boxes.map((b) => {
+    const pc = b.used != null && b.total > 0 ? Math.min(100, Math.round(b.used / b.total * 100)) : null;
+    const fig = b.down ? '<span class="fb-dk-fig fb-dk-t-bad">not answering</span>'
+      : b.used == null ? '<span class="fb-dk-fig fb-dk-faint">no memory figure</span>'
+        : `<span class="fb-dk-fig${b.hot ? ' fb-dk-t-warn' : ''}">${fbGb(b.used)}/${fbGb(b.total)} GB</span>`;
+    return `<span class="fb-dk-row fb-dk-box${b.hot ? ' fb-dk-hot' : ''}"><span class="fb-dk-name">${fbEsc(b.name)}</span>${fig}`
+      + (pc != null && !b.down ? `<i class="fb-dk-meter" aria-hidden="true"><i style="width:${pc}%"></i></i>` : '') + '</span>';
+  }).join('');
+  return `<span class="fb-dk-group">${lbs}</span><span class="fb-dk-group">${boxes}</span>`;
+}
+
+/** Whether Esc inside the modal belongs to the board (its details, its picker, a placing to cancel — fbEscape) rather
+ *  than closing the modal: the board's own layer closes first, the modal on the next Esc. */
+const fbDockBusy = (ui) => !!(ui.pop || ui.picker || ui.mode === 'placing');
+
 /** The places chosen for the recipe being placed. */
 function fbPicks(B, ui) {
   const r = fbRecipe(B, ui.recipe);
@@ -827,6 +908,9 @@ const fbState = { B: null, error: null, ui: fbFreshUi(), opener: null, read: 0, 
 const fbEl = (id) => (typeof document !== 'undefined' && document && document.getElementById ? document.getElementById(id) : null);
 const fbNow = () => Date.now() / 1000;
 
+/** What else a page draws from the board's document (registered by its own script), called after every read. */
+const fbReadHooks = [];
+
 /** Read GET /lb/board — at most one at a time; a read asked for meanwhile runs after it. A refused or failed read
  *  REPLACES the picture with its reason (no last-known board). */
 function fbRefresh() {
@@ -843,14 +927,18 @@ function fbRefresh() {
     .finally(() => {
       fbState.inflight = null;
       fbRender();
+      // whatever else a page draws from the same document is drawn at once, not a status tick later (review 2026-12-05):
+      // it registers here — the board names none of them
+      fbReadHooks.forEach((f) => f());
       if (fbState.again) { fbState.again = false; fbRefresh(); }
     });
   return fbState.inflight;
 }
 
-/** gateway.js, on every status the stream hands it: the board's clock. */
+/** gateway.js, on every status the stream hands it: the board's clock. The document is read on every page that loads
+ *  this file — the board and the grid on `/`, the Recipe runner on /legacy (operator 2026-12-05: the runner moved
+ *  there, the board stayed); drawing the board is `fbRender`'s, and it draws only where the board is. */
 function renderFleetBoard() {
-  if (!fbEl('fleet-board')) return;
   if (Date.now() - fbState.read >= FB_GAP_MS) fbRefresh();
 }
 
@@ -902,8 +990,21 @@ async function fbSend(method, url, body, okText, onRefused) {
 function fbSay(text, bad) {
   fbState.ui.toast = { text, bad: !!bad };
   clearTimeout(fbState.sayTimer);
-  fbState.sayTimer = setTimeout(() => { fbState.ui.toast = null; fbRender(); }, bad ? FB_SAY_BAD_MS : FB_SAY_MS);
+  fbState.sayTimer = setTimeout(() => { fbState.ui.toast = null; fbRender(); fbSayPaint(); }, bad ? FB_SAY_BAD_MS : FB_SAY_MS);
   fbRender();
+  fbSayPaint();
+}
+
+/** THE BOARD'S WORDS OUTSIDE ITS MODAL (review 2026-12-05): the grid's writes (box_grid.js bgStart / bgAct) say their
+ *  answer through fbSay, whose bar (#fb-bar) is inside the board's modal — closed while the operator works the grid,
+ *  so a refusal expired unseen. The same toast (one source: `ui.toast`) is drawn in the dock's status line and in the
+ *  run modal's (#bg-modal-say) too; "" when nothing is said. */
+function fbSayHtml(t) {
+  return t ? `<span class="fb-dk-say${t.bad ? ' fb-dk-t-bad' : ''}">${fbEsc(t.text)}</span>` : '';
+}
+function fbSayPaint() {
+  const h = fbSayHtml(fbState.ui.toast);
+  ['fb-dock-say', 'bg-modal-say'].forEach((id) => { const el = fbEl(id); if (el && el.innerHTML !== h) el.innerHTML = h; });
 }
 
 const fbSrv = (n) => `/lb/servers/${encodeURIComponent(n)}`;
@@ -1025,8 +1126,18 @@ function fbEscape(e) {
   if (fbState.ui.pop || fbState.ui.picker) fbClose(); else if (fbState.ui.mode === 'placing') fbCancel();
 }
 
+/** A placing ended (Esc, Cancel, the modal closed): idle, nothing picked, no refusal left. */
+const fbEndPlacing = (ui) => Object.assign(ui, { mode: 'idle', recipe: null, picks: new Set(), why: null, refused: null });
+
+/** The board's modal closed — by Esc, the backdrop or its × (which fbDockBusy does not hold back): what was open on the
+ *  board closes with it and a placing ends, as Esc's would — never a "placing" left behind a closed modal. */
+function fbModalClosed(ui) {
+  if (ui.pop || ui.picker) { ui.pop = null; ui.picker = null; ui.fold = null; }
+  if (ui.mode === 'placing') fbEndPlacing(ui);
+}
+
 function fbCancel() {
-  Object.assign(fbState.ui, { mode: 'idle', recipe: null, picks: new Set(), why: null, refused: null });
+  fbEndPlacing(fbState.ui);
   fbRender();
   const add = fbEl('fb-add');
   if (add && add.focus) add.focus({ preventScroll: true });
@@ -1151,6 +1262,7 @@ function fbRender() {
     fail.hidden = false;
     fbSet(fail, fbState.error ? `<span class="fb-bad">Can't reach the gateway — ${fbEsc(fbState.error)}</span><button class="fb-btn" type="button" data-act="retryRead">Retry</button>`
       : '<span class="fb-hint">reading the board…</span>');
+    fbDockPaint();
     return;
   }
   fail.hidden = true; stage.hidden = false; bar.hidden = false;
@@ -1179,7 +1291,91 @@ function fbRender() {
     if (!fbNarrow()) fbPlace(picker, add, true);
   }
   scrim.hidden = !((ui.pop || ui.picker) && fbNarrow());
+  fbDockPaint();
   if (key) { const e = svg.querySelector(key); if (e && e !== a) e.focus({ preventScroll: true }); } else if (act) { const e = act.host.querySelector(act.sel); if (e && e !== a) e.focus({ preventScroll: true }); }
+}
+
+// ── the dock and the board's modal (the DOM half of THE DOCK, above) ─────────────────────────────────────────────
+
+/** The dock's fold, this browser's choice (its storage, key `lb.boardDock`: "pill" | "open"); every touch wrapped — a
+ *  browser that keeps nothing shows the dock open and folds it for the visit only. */
+const FB_DOCK_KEY = 'lb.boardDock';
+const fbDockStore = {
+  get() { try { return typeof localStorage !== 'undefined' ? localStorage.getItem(FB_DOCK_KEY) : null; } catch (e) { return null; } },
+  set(v) { try { localStorage.setItem(FB_DOCK_KEY, v); } catch (e) { /* this browser keeps nothing: the fold lasts the visit */ } },
+};
+
+/** THE OPEN DOCK NEVER COVERS THE GRID (review 2026-12-05: at 560–720 px it sat over the box cards, over a Fleet tile
+ *  in a narrow column too, and in the matrix the row heads scrolled under it). It is open only in the room the grid
+ *  leaves it — the row-head column (box_grid.css `.bg-heads`, drawn from 720 px of the Fleet section; `col`: its left /
+ *  right, null when not drawn) starting under the dock's left edge, and as wide as FB_DOCK_MIN_W from there — and while
+ *  no row head's words (`heads`: their top / bottom) pass under it; else the pill, until they have passed. `dk`: where
+ *  the open dock would stand (its left, top, bottom). Answers the open dock's width (it ends where the column ends, so
+ *  it never reaches the first box), or 0 for the pill. Pure. */
+const FB_DOCK_MIN_W = 140;
+const FB_DOCK_GUTTER = 40;
+function fbDockFits(dk, col, heads) {
+  if (!col || col.left > dk.left + FB_DOCK_GUTTER) return 0;
+  const w = Math.floor(col.right - dk.left);
+  if (w < FB_DOCK_MIN_W) return 0;
+  return heads.some((h) => h.bottom > dk.top && h.top < dk.bottom) ? 0 : w;
+}
+
+/** The operator's fold (`lb.boardDock`), and the room the page leaves now: the dock drawn open only with both. The
+ *  open dock's height is the last one measured (the page's reserve, 15rem, before any). */
+const fbDock = { fold: 'open', openH: 0 };
+function fbDockRoom() {
+  const dock = fbEl('fb-dock');
+  if (!dock || typeof window === 'undefined') return;
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  const r = dock.getBoundingClientRect();
+  if (dock.dataset.fold === 'open') fbDock.openH = r.height;
+  const dk = { left: r.left, top: r.bottom - (fbDock.openH || 15 * rem), bottom: r.bottom };
+  const hs = document.querySelector('#lb-backends.bg-headed > .bg-heads');
+  const col = hs && hs.getClientRects().length && getComputedStyle(hs).display !== 'none' ? hs.getBoundingClientRect() : null;
+  // a head's words: its own lines, not its grid area (a head stretches the whole row's height)
+  const heads = col ? [...hs.querySelectorAll('.bg-head > *, .bg-hcap')].map((e) => e.getBoundingClientRect()).filter((x) => x.height > 0) : [];
+  const w = fbDockFits(dk, col, heads);
+  const fold = fbDock.fold === 'pill' || !w ? 'pill' : 'open';
+  if (dock.dataset.room !== (w ? 'yes' : 'none')) dock.dataset.room = w ? 'yes' : 'none';
+  if (w) dock.style.setProperty('--fb-dock-w', `${w}px`);
+  if (dock.dataset.fold !== fold) dock.dataset.fold = fold;
+  if (dock.dataset.pref !== fbDock.fold) dock.dataset.pref = fbDock.fold;
+}
+let fbDockQueued = false;
+const fbDockSchedule = () => {
+  if (fbDockQueued || typeof requestAnimationFrame !== 'function') return;
+  fbDockQueued = true;
+  requestAnimationFrame(() => { fbDockQueued = false; fbDockRoom(); fbDockPaint(); });
+};
+
+/** Draw the dock from fbState (called by every fbRender): its pill, its lines, the fold's state. */
+function fbDockPaint() {
+  const dock = fbEl('fb-dock');
+  if (!dock) return;
+  const now = fbNow();
+  fbSet(fbEl('fb-dock-pill'), fbDockPill(fbState.B, fbState.error, now));
+  fbSet(fbEl('fb-dock-body'), fbDockHtml(fbState.B, fbState.error, now));
+  const fold = fbDock.fold === 'pill';
+  const t = fbEl('fb-dock-fold');
+  if (t) {
+    t.setAttribute('aria-expanded', String(!fold));
+    t.setAttribute('aria-label', fold ? 'Unfold' : 'Fold');
+    t.title = fold ? 'Unfold: load balancers, boxes' : 'Fold to a pill';
+  }
+  const open = fbEl('fb-dock-open');
+  // the button's name says what it opens and what the dock shows now; its lines are read as its description
+  // (index.html aria-describedby="fb-dock-body": a label replaces a button's content as its name)
+  if (open) open.setAttribute('aria-label', `Open the board, full size: ${(fbEl('fb-dock-pill') || {}).textContent || ''}`);
+  fbSayPaint();
+}
+
+/** Open the board in its modal: shown first, then drawn at its real width (a closed dialog has none). */
+function fbModalOpen() {
+  const d = fbEl('fb-modal');
+  if (!d || d.open) return;
+  d.showModal();
+  fbRender();
 }
 
 /** A popover beside its anchor, kept inside the viewport; a bottom sheet on a narrow screen. */
@@ -1280,4 +1476,45 @@ function fbDimTo(lb) {
   if (typeof ResizeObserver === 'function') new ResizeObserver(() => fbRender()).observe(fbEl('fb-stage'));
   fbRender();
   fbRefresh();
+})();
+
+// THE DOCK AND THE MODAL: the dock opens the modal; the fold is remembered; Esc and a backdrop click close the modal
+// (the board's own layer first), and the focus returns to the dock.
+(() => {
+  const dock = fbEl('fb-dock');
+  const d = fbEl('fb-modal');
+  if (!dock || !d || !d.addEventListener) return;
+  if (fbDockStore.get() === 'pill') { fbDock.fold = 'pill'; dock.dataset.fold = 'pill'; }
+  fbEl('fb-dock-open').addEventListener('click', fbModalOpen);
+  fbEl('fb-dock-fold').addEventListener('click', () => {
+    fbDock.fold = fbDock.fold === 'pill' ? 'open' : 'pill';
+    fbDockStore.set(fbDock.fold);
+    fbDockRoom();
+    fbDockPaint();
+  });
+  // the room the grid leaves the open dock changes as the page scrolls, resizes and the grid repaints
+  window.addEventListener('scroll', fbDockSchedule, { passive: true });
+  window.addEventListener('resize', fbDockSchedule);
+  const grid = fbEl('lb-backends');
+  if (grid && typeof MutationObserver === 'function') new MutationObserver(fbDockSchedule).observe(grid, { childList: true, attributes: true, attributeFilter: ['class'] });
+  fbDockRoom();
+  fbEl('fb-modal-close').addEventListener('click', () => d.close());
+  // Esc: the board's details / picker / placing close first (fbEscape, on the document, still runs) — the modal stays
+  d.addEventListener('keydown', (e) => { if (e.key === 'Escape' && fbDockBusy(fbState.ui)) e.preventDefault(); }, true);
+  d.addEventListener('cancel', (e) => { if (fbDockBusy(fbState.ui)) e.preventDefault(); });
+  // the backdrop: a press AND its release on the dialog itself (outside the card) — a drag out of the card never closes
+  let downOnSelf = false;
+  d.addEventListener('pointerdown', (e) => { downOnSelf = e.target === d || e.target.classList.contains('fb-modal-bar'); });
+  d.addEventListener('click', (e) => {
+    if (downOnSelf && (e.target === d || e.target.classList.contains('fb-modal-bar')) && !fbDockBusy(fbState.ui)) d.close();
+    downOnSelf = false;
+  });
+  d.addEventListener('close', () => {
+    // what was open on the board closes with it (no details left floating for the next open), a placing ends
+    fbModalClosed(fbState.ui);
+    fbRender();
+    const o = fbEl('fb-dock-open');
+    if (o && o.focus) o.focus({ preventScroll: true });
+  });
+  fbDockPaint();
 })();

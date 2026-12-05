@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
-"""fetch-checkpoint — fetch ONE pinned Hugging Face checkpoint, verify every file, rename it into place; or stage a
-verified copy onto a box's store; or verify a folder.
+"""fetch-checkpoint — fetch ONE pinned Hugging Face checkpoint, verify every file, rename it into place; or carry a
+verified copy onto a box's store over ssh; or verify a folder.
 
   fetch-checkpoint fetch --repo <org>/<name> --revision <40 hex> --dest <dir> --endpoint <hub url> [--gated]
                          [--jobs <n>]
   fetch-checkpoint fetch --verify-only --repo <org>/<name> --revision <40 hex> --dest <dir> --manifest <file|->
   fetch-checkpoint manifest --repo <org>/<name> --revision <40 hex> --endpoint <hub url> [--gated]
-  fetch-checkpoint stage --src <dir> --dest <dir>
+  fetch-checkpoint push --src <dir> --dest <dir on the box> --repo <org>/<name> --revision <40 hex> -- <ssh words>
+  fetch-checkpoint held --dest <dir> --repo <org>/<name> --revision <40 hex> --manifest-sha256 <hex>  (the box's side)
+  fetch-checkpoint receive --dest <dir> --repo <org>/<name> --revision <40 hex>      (the box's side, stdin = tar)
   fetch-checkpoint verify <dir> [--sizes] [--direct]
 
 WHO RUNS IT. The gateway (vllm_lb/provision.py) when a dropped recipe's model is on no box: `fetch` in the gateway's
 own container into MODELS_DIR (the download disk deploy/models-env.sh names — the slow internet download never loads
-a serving box), then `stage` ON the server's head box (its bytes sent on ssh's stdin, run by the box's python3; nothing
-is installed on a box) into the head's store, `boxes.<head>.storage.models`. deploy/stage-checkpoint.sh runs the same
-two verbs by hand. One fetcher, so the gateway and the operator write the same folder the same way.
+a serving box), then `push` in the gateway too: it dials the server's head box over the gateway's own ssh command line
+asks the box what it already holds (`held`), then streams the rest of the download's BYTES on ssh's stdin — this
+script's bytes first, then a tar stream — to `receive`, run by the box's python3 (>= 3.8; nothing is installed on a
+box), which writes them into the head's store, `boxes.<head>.storage.models`.
+The box never reads the gateway's disk: no box needs the download disk mounted. deploy/stage-checkpoint.sh runs the
+same verbs by hand. One fetcher, so the gateway and the operator write the same folder the same way.
 
 WHERE. `--dest` is the STANDARD LAYOUT, the Hugging Face cache form `<store>/hub/models--<org>--<name>/snapshots/<rev>`
 (catalog.ModelSource.hub_path): a folder found there under a store is that revision, so a box that sees the same drive
@@ -38,27 +43,31 @@ host gets no Authorization), only over https (an http endpoint with a token in h
 printed. `--gated` without a readable token fails before any download, naming
 the variable; a hub that refuses (401/403) says the same.
 
-ONE WRITER PER FOLDER. `fetch` and `stage` hold `flock` on `<dest>.lock` for their whole run and read `<dest>/.verified`
+ONE WRITER PER FOLDER. `fetch` and `receive` hold `flock` on `<dest>.lock` for their whole run and read `<dest>/.verified`
 only once they hold it: two jobs writing one item (two heads sharing one models store, two servers of one model) never
 write one `.partial` at once — the second waits, then answers `present`.
 
 OUTPUT. `progress <done bytes> <total bytes>` lines while it works, then ONE JSON line: {"ok": true, "state":
-fetched|present|verified|staged, "dest", "bytes"} or {"ok": false, "error"}; exit 0 / 1. Stdlib only: it runs on a box
+fetched|present|verified|received, "dest", "bytes"} or {"ok": false, "error"}; exit 0 / 1. Stdlib only: it runs on a box
 as it stands.
 """
 from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
 import mmap
 import os
 import re
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import urllib.error
@@ -68,6 +77,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 MANIFEST = ".hf-manifest.json"     # a dotfile: the engines and tp-rank's drafter view skip it
 VERIFIED = ".verified"
+#: What a `receive` has written AND verified so far in `<dest>.partial` (`_Record`): kept across a failed run, so a
+#: Retry sends only the rest.
+RECORD = ".received.json"
+#: Names the script writes beside a checkpoint's files: never a manifest path.
+RESERVED = (MANIFEST, VERIFIED, RECORD)
 REVISION = re.compile(r"[0-9a-f]{40}")
 REPO_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")     # never a leading dot: `.` and `..` are no part
 SEGMENT = re.compile(r"[A-Za-z0-9_.+-]+")
@@ -160,7 +174,11 @@ def _get(url: str, tok: str | None, headers: dict | None = None):
 
 def files_of(manifest: list) -> list[dict]:
     """The manifest's files, each path checked: relative segments of [A-Za-z0-9_.+-], never `.` or `..` (a path that
-    climbs out of the folder is refused, never written)."""
+    climbs out of the folder is refused, never written), never a name this script keeps beside them (RESERVED: a
+    member named `.verified` would be written over the stamp). A manifest that is not a list, or names no file, is
+    refused: a folder judged against no files has nothing to fail, and would be stamped verified EMPTY."""
+    if not isinstance(manifest, list):
+        raise Failed(f"the manifest is not a list of the tree's entries ({type(manifest).__name__})")
     out = []
     for e in manifest:
         if not isinstance(e, dict) or e.get("type") != "file":
@@ -169,10 +187,14 @@ def files_of(manifest: list) -> list[dict]:
         parts = path.split("/") if isinstance(path, str) else []
         if not parts or not all(SEGMENT.fullmatch(p) and p not in (".", "..") for p in parts):
             raise Failed(f"refusing a manifest file named {path!r}: not a relative path of plain segments")
+        if path in RESERVED:
+            raise Failed(f"refusing a manifest file named {path!r}: a name reserved for this script's own files")
         size = (e.get("lfs") or e).get("size")
         if not isinstance(size, int) or size < 0:
             raise Failed(f"manifest file {path!r} states no size")
         out.append(e)
+    if not out:
+        raise Failed("the manifest names no file: nothing to fetch, send or verify")
     return out
 
 
@@ -203,10 +225,21 @@ def _size(e: dict) -> int:
 
 # ── verification ────────────────────────────────────────────────────────────────────────────────────────────────────
 
-def _digest(path: str, algo: str, size: int, direct: bool) -> str:
-    h = hashlib.new(algo)
-    if algo == "sha1":
-        h.update(b"blob %d\0" % size)
+def _hash_of(e: dict):
+    """The hash a manifest entry is checked by, primed, and the digest it must reach: an LFS file's sha256, a plain
+    file's git blob sha1 (`blob <size>\\0` first). ONE definition: `problems` and `receive` both use it."""
+    lfs = e.get("lfs")
+    if lfs:
+        return hashlib.sha256(), lfs["oid"]
+    h = hashlib.sha1()
+    h.update(b"blob %d\0" % _size(e))
+    return h, e["oid"]
+
+
+def _digest(path: str, e: dict, direct: bool) -> tuple[str, str]:
+    """(got, want) for the file at `path` against its manifest entry `e`."""
+    h, want = _hash_of(e)
+    size = _size(e)
     if direct and size >= DIRECT_MIN and hasattr(os, "O_DIRECT"):
         fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
         buf = mmap.mmap(-1, CHUNK)          # page-aligned, as O_DIRECT requires
@@ -226,7 +259,7 @@ def _digest(path: str, algo: str, size: int, direct: bool) -> str:
                 if not b:
                     break
                 h.update(b)
-    return h.hexdigest()
+    return h.hexdigest(), want
 
 
 def problems(root: str, files: list[dict], *, sizes_only: bool = False, direct: bool = False) -> list[tuple]:
@@ -245,9 +278,8 @@ def problems(root: str, files: list[dict], *, sizes_only: bool = False, direct: 
             continue
         if sizes_only:
             continue
-        lfs = e.get("lfs")
-        got = _digest(path, "sha256" if lfs else "sha1", want, direct)
-        if got != (lfs["oid"] if lfs else e["oid"]):
+        got, oid = _digest(path, e, direct)
+        if got != oid:
             out.append(("HASH", e["path"], f"{got} is not the manifest's"))
     return out
 
@@ -268,10 +300,24 @@ def _read_manifest(root: str) -> list:
 
 
 def _stamp(root: str, repo: str, revision: str, files: list[dict]) -> None:
+    """`.verified` written and fsynced (a power cut after the rename must not leave an empty stamp, which reads as
+    "holds something else" and blocks the store until a hand removes it)."""
     with open(os.path.join(root, VERIFIED), "w", encoding="utf-8") as f:
         json.dump({"repo": repo, "revision": revision, "files": len(files),
                    "bytes": sum(_size(e) for e in files), "verified_at": int(time.time())}, f)
+        f.flush()
+        os.fsync(f.fileno())
     _open_up(root)
+
+
+def _into_place(part: str, dest: str) -> None:
+    """`part` renamed to `dest`, the rename flushed (the parent directory fsynced): the final name means whole."""
+    os.rename(part, dest)
+    fd = os.open(os.path.dirname(dest) or ".", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def stamp_problem(root: str, repo: str, revision: str) -> str:
@@ -454,64 +500,343 @@ def _fetch(a, dest: str, endpoint: str) -> dict:
         raise Failed(f"{a.repo}@{a.revision[:12]} failed verification: {_said(found)} — {part} is kept and a Retry "
                      f"fetches only those")
     _stamp(part, a.repo, a.revision, files)
-    os.rename(part, dest)
+    _into_place(part, dest)
     return {"ok": True, "state": "fetched", "dest": dest, "bytes": total}
 
 
-# ── stage ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+# ── push / receive: a verified download carried onto a box over ssh ─────────────────────────────────────────────
 
-def _copy(src: str, dst: str, size: int, prog: Progress) -> None:
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    if os.path.isfile(dst) and os.path.getsize(dst) == size:
-        prog.add(size)
-        return
-    if size >= DIRECT_MIN and shutil.which("dd"):
-        subprocess.run(["dd", f"if={src}", f"of={dst}", "bs=16M", "iflag=direct", "oflag=direct", "status=none"],
-                       check=True)
-    else:
-        shutil.copyfile(src, dst)
-    prog.add(size)
-
-
-def cmd_stage(a) -> dict:
-    src, dest = os.path.expanduser(a.src), os.path.expanduser(a.dest)
-    if not os.path.isfile(os.path.join(src, VERIFIED)):
-        raise Failed(f"{src} on {os.uname().nodename} has no {VERIFIED}: fetch it first (and check the download "
-                     f"disk is mounted here at that path)")
-    with open(os.path.join(src, VERIFIED), encoding="utf-8") as f:
-        stamp = json.load(f)
-    if os.path.realpath(src) == os.path.realpath(dest):
-        return {"ok": True, "state": "present", "dest": dest}
-    with _one_writer(dest):
-        return _stage(src, dest, stamp)
+#: How the box runs this script when stdin carries more than the script: a decimal length line, that many bytes of
+#: script, then the input the verb reads (`receive`'s tar stream; a verify's manifest, vllm_lb/provision.py).
+#: `python3 -I -` would take ALL of stdin as the script; this reads its own bytes off the front and leaves the rest on
+#: the same buffered stdin. Nothing is installed on the box. A LITERAL, so the gateway reads it from this file's
+#: source without running the script (vllm_lb/provision.py `box_with_input`).
+BOX_WITH_INPUT = ("python3 -I -c 'import sys; n = int(sys.stdin.buffer.readline()); src = sys.stdin.buffer.read(n); "
+                  "sys.argv[0] = \"fetch-checkpoint\"; "
+                  "exec(compile(src, \"fetch-checkpoint\", \"exec\"), {\"__name__\": \"__main__\"})'")
+#: The manifest is read whole into memory on the box: a tree listing, never near this; a member past it is refused.
+MANIFEST_MAX = 64 << 20
+#: How many bytes a receive writes before it flushes them and drops them from the page cache (`_write_member`).
+SYNC_EVERY = 256 << 20
 
 
-def _stage(src: str, dest: str, stamp: dict) -> dict:
+def _already(dest: str, repo: str, revision: str) -> dict | None:
+    """What a writer finds at `dest` before it writes, holding its lock: a copy stamped for `repo`@`revision` →
+    present; a stamp naming anything else, or a folder with no stamp → refused (never written over); nothing → None."""
     if os.path.isfile(os.path.join(dest, VERIFIED)):
-        wrong = stamp_problem(dest, stamp.get("repo", ""), stamp.get("revision", ""))
+        wrong = stamp_problem(dest, repo, revision)
         if wrong:
             raise Failed(f"{dest} on {os.uname().nodename} holds something else: {wrong} — move it away, then Retry")
         return {"ok": True, "state": "present", "dest": dest}
     if os.path.exists(dest):
-        raise Failed(f"{dest} is there without {VERIFIED}: check it with fetch --verify-only, or move it away")
-    manifest = _read_manifest(src)
-    files = files_of(manifest)
-    part = f"{dest}.partial"
-    os.makedirs(part, exist_ok=True)
-    with Progress(sum(_size(e) for e in files)) as prog:
-        for e in sorted(files, key=_size):
-            _copy(os.path.join(src, e["path"]), os.path.join(part, e["path"]), _size(e), prog)
-    shutil.copyfile(os.path.join(src, MANIFEST), os.path.join(part, MANIFEST))
-    found = problems(part, files, direct=True)
+        raise Failed(f"{dest} on {os.uname().nodename} is there without {VERIFIED}: check it with fetch --verify-only, "
+                     f"or move it away")
+    return None
+
+
+class _Record:
+    """`<dest>.partial/.received.json`: the manifest it belongs to (the sha256 of its bytes) and each member written
+    AND hash-checked so far, with its size. Rewritten atomically after every member, so a cut, a refusal or a full
+    disk leaves exactly the members that are whole; a Retry (`held`, then a `receive` that skips them) sends only the
+    rest. A file in the `.partial` the record does not list (a member cut mid-write, a box killed outright) is deleted
+    before the next receive writes."""
+
+    def __init__(self, part: str, digest: str):
+        self.path, self.digest = os.path.join(part, RECORD), digest
+        self.files: dict[str, int] = {}
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                said = json.load(f)
+            if isinstance(said, dict) and said.get("manifest") == digest and isinstance(said.get("files"), dict):
+                self.files = {k: v for k, v in said["files"].items() if isinstance(k, str) and isinstance(v, int)}
+        except (OSError, ValueError):
+            pass
+
+    def held(self, part: str, files: list[dict]) -> list[str]:
+        """The manifest's files this record lists and the `.partial` still holds at their size."""
+        return [e["path"] for e in files if self.files.get(e["path"]) == _size(e)
+                and os.path.isfile(os.path.join(part, e["path"]))
+                and os.path.getsize(os.path.join(part, e["path"])) == _size(e)]
+
+    def save(self) -> None:
+        tmp = f"{self.path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"manifest": self.digest, "files": self.files}, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, self.path)
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def cmd_held(a) -> dict:
+    """THE BOX'S ANSWER BEFORE A PUSH: what of `--manifest-sha256`'s checkpoint it already holds whole — present (a
+    stamped copy at `--dest`), refused (`_already`), or the members its `.partial` record lists, so push sends only the
+    rest (a stream cut at 190 of 200 GB costs 10 GB on the Retry, not 200)."""
+    _pinned(a)
+    dest = os.path.expanduser(a.dest)
+    with _one_writer(dest):
+        found = _already(dest, a.repo, a.revision)
+        if found:
+            return found
+        part = f"{dest}.partial"
+        record = _Record(part, a.manifest_sha256)
+        return {"ok": True, "state": "held", "dest": dest, "held": sorted(record.files) if os.path.isdir(part)
+                else []}
+
+
+def cmd_push(a) -> dict:
+    """THE GATEWAY'S SIDE (vllm_lb/provision.py; deploy/stage-checkpoint.sh by hand): the verified download at `--src`
+    streamed onto a box's store at `--dest` over the ssh command line after `--` (the caller's own words: its key,
+    known hosts, shared connection and target — this verb adds only the box's command as the last word).
+
+    WHY THE BYTES AND NOT A PATH: the box is never asked to read the gateway's download disk — a shared mount at the
+    same path on every box was a hidden requirement, and a box without it failed (2026-12-05). Two ssh calls, each
+    with the bootstrap's length line and this script's own bytes first on stdin (BOX_WITH_INPUT): `held` (what the box
+    already holds whole of this manifest — or present, or refused), then `receive` with a tar stream:
+    `.hf-manifest.json` first, then every file the box does not hold yet, smallest first. The box checks every member
+    against that manifest and hashes it as it writes; nothing takes the final name before all are whole.
+
+    `--dest` is handed over as written: a leading `~` is the BOX's home, expanded by the box's own python.
+
+    The download must carry a `.verified` naming `--repo`@`--revision` (it was checked against the hub's manifest when
+    fetched): anything else is refused here, before a box is dialled. The box's `progress` lines are relayed as they
+    come; its closing JSON is this verb's answer; a failure of push's own names the box (the ssh target). A SIGTERM
+    (the gateway's cancel) ends the ssh with it."""
+    _pinned(a)
+    src = os.path.expanduser(a.src)
+    if not os.path.isfile(os.path.join(src, VERIFIED)):
+        raise Failed(f"{src} has no {VERIFIED}: fetch it first")
+    wrong = stamp_problem(src, a.repo, a.revision)
+    if wrong:
+        raise Failed(f"{src} is not the download of {a.repo}@{a.revision[:12]}: {wrong}")
+    try:
+        with open(os.path.join(src, MANIFEST), "rb") as f:
+            raw = f.read()
+        files = files_of(json.loads(raw.decode("utf-8")))
+    except (OSError, ValueError) as exc:
+        raise Failed(f"{src}/{MANIFEST} cannot be read: {exc}") from None
+    dial = a.ssh[1:] if a.ssh[:1] == ["--"] else a.ssh      # argparse keeps or drops the `--` by version
+    if not dial:
+        raise Failed("push needs the ssh command line that reaches the box after `--` (ssh <options> -- <target>)")
+    box = dial[-1]
+    words = (" --dest " + shlex.quote(a.dest) + " --repo " + shlex.quote(a.repo) + " --revision "
+             + shlex.quote(a.revision))
+    script = open(os.path.abspath(__file__), "rb").read()
+    prefix = b"%d\n" % len(script) + script
+    asked = _on_box(dial, BOX_WITH_INPUT + " held" + words + " --manifest-sha256 " + _sha256(raw),
+                    lambda out: out.write(prefix), box, src)
+    if asked.get("state") == "present":
+        return asked
+    held = set(asked.get("held") or [])
+
+    def feed(out):
+        out.write(prefix)
+        _send_tar(src, files, held, out)
+    return _on_box(dial, BOX_WITH_INPUT + " receive" + words, feed, box, src)
+
+
+def _on_box(dial: list[str], command: str, feed, box: str, src: str) -> dict:
+    """`command` run on the box through `dial`, `feed(stdin)` writing its input: the box's progress relayed, its
+    closing JSON returned when ok, its error raised — or push's own failure, naming the box."""
+    holder: list = []
+
+    def end(*_):
+        if holder:
+            holder[0].terminate()
+        os._exit(143)
+    signal.signal(signal.SIGTERM, end)                      # before the Popen: a cancel never leaves an ssh behind
+    try:
+        holder.append(subprocess.Popen([*dial, command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE))
+    except OSError as exc:
+        raise Failed(f"{dial[0]} (to {box}): {exc}") from None
+    proc = holder[0]
+    said: list[dict] = []
+    err: list[str] = []
+
+    def relay():
+        for raw in proc.stdout:
+            line = raw.decode("utf-8", "replace").strip()
+            if line.startswith("progress "):
+                print(line, flush=True)
+            elif line.startswith("{"):
+                try:
+                    said.append(json.loads(line))
+                except ValueError:
+                    pass
+
+    def errors():
+        err.extend(proc.stderr.read().decode("utf-8", "replace").strip().splitlines()[-3:])
+
+    readers = [threading.Thread(target=relay, daemon=True), threading.Thread(target=errors, daemon=True)]
+    for t in readers:
+        t.start()
+    local = ""
+    try:
+        feed(proc.stdin)
+    except BrokenPipeError:
+        pass                                    # the box stopped reading: its own words say why
+    except OSError as exc:
+        local = f"reading {src} to send it to {box}: {exc}"     # the box sees a cut stream: it keeps whole members
+    try:
+        proc.stdin.close()
+    except OSError:
+        pass
+    rc = proc.wait()
+    for t in readers:
+        t.join()
+    answer = said[-1] if said else {}
+    if answer.get("ok") is True and not local:
+        return answer
+    if local:
+        raise Failed(local)
+    if answer.get("error"):
+        raise Failed(f"{box}: {answer['error']}")
+    raise Failed(f"the ssh to {box} exited {rc} before the box answered: {err[-1] if err else 'no output'}")
+
+
+def _send_tar(src: str, files: list[dict], held, out) -> None:
+    """The tar stream `receive` reads: `.hf-manifest.json`, then each file the box does not hold (`held`), smallest
+    first (the config and tokenizer whole before the shards), regular files only, mode 644 (stdlib tarfile, PAX: its
+    size in an extended header, so a shard past ustar's 8 GiB field goes whole)."""
+    with tarfile.open(fileobj=out, mode="w|", format=tarfile.PAX_FORMAT, bufsize=1 << 20) as tar:
+        for name in [MANIFEST] + [e["path"] for e in sorted(files, key=_size) if e["path"] not in held]:
+            path = os.path.join(src, name)
+            info = tarfile.TarInfo(name)
+            info.size, info.mode, info.mtime = os.path.getsize(path), 0o644, int(time.time())
+            with open(path, "rb") as f:
+                tar.addfile(info, f)
+
+
+def cmd_receive(a) -> dict:
+    """THE BOX'S SIDE of `push`: the tar stream on stdin unpacked into `<dest>.partial`, each member HASHED AS IT IS
+    WRITTEN (`_write_member`, against the manifest entry — the same `_hash_of` that `fetch` and `verify` check by; one
+    read of the bytes, progress over all of it) and recorded once whole (`_Record`); renamed to `<dest>` only once every
+    file the manifest names is held at its size; `.verified` written last, naming `--repo`@`--revision`.
+
+    SAFE BY CONSTRUCTION: no member is ever extracted by tarfile — each is a regular file whose name is EXACTLY a path
+    of the manifest (`files_of` already holds those to plain relative segments, no reserved name), with the manifest's
+    size, seen once; anything else (a link, a device, a directory, `..`, an absolute name, a name the manifest lacks,
+    the manifest not first) fails the receive. The final name is never written on a failure: a broken stream, a
+    refusal, a failed hash or a full disk deletes only the member being written and keeps the whole ones (a Retry is
+    told of them by `held` and sends the rest). A `.partial` of another manifest is started again.
+
+    Writes go through the page cache in SYNC_EVERY slices, each flushed and dropped from the cache (posix_fadvise
+    DONTNEED): a unified-memory box has a few GiB of headroom in one pool, and a checkpoint parked in its page cache is
+    pressure it does not need."""
+    _pinned(a)
+    dest = os.path.expanduser(a.dest)
+    with _one_writer(dest):
+        found = _already(dest, a.repo, a.revision)
+        if found:
+            return found
+        return _receive(a, dest, f"{dest}.partial", sys.stdin.buffer)
+
+
+def _receive(a, dest: str, part: str, stream) -> dict:
+    node = os.uname().nodename
+    try:
+        tar = tarfile.open(fileobj=stream, mode="r|", bufsize=1 << 20)
+        first = tar.next()
+        if first is None or first.name != MANIFEST or not first.isreg() or first.size > MANIFEST_MAX:
+            raise Failed(f"the stream must carry {MANIFEST} first, as a regular file: got "
+                         f"{first.name if first else 'nothing'!r}")
+        raw = tar.extractfile(first).read()
+        try:
+            manifest = json.loads(raw.decode("utf-8"))
+        except ValueError as exc:
+            raise Failed(f"the stream's {MANIFEST} is not JSON: {exc}") from None
+        files = files_of(manifest)
+        record = _Record(part, _sha256(raw))
+        if not record.files:
+            shutil.rmtree(part, ignore_errors=True)         # another manifest's, or nothing whole in it: start again
+        os.makedirs(part, exist_ok=True)
+        keep = set(record.held(part, files))
+        record.files = {k: v for k, v in record.files.items() if k in keep}
+        for d, _, names in os.walk(part):                   # what the record does not vouch for is not kept
+            for n in names:
+                rel = os.path.relpath(os.path.join(d, n), part)
+                if rel not in keep and rel not in (RECORD, MANIFEST):
+                    os.unlink(os.path.join(d, n))
+        with open(os.path.join(part, MANIFEST), "wb") as f:
+            f.write(raw)
+        record.save()
+        by_name = {e["path"]: e for e in files}
+        seen: set[str] = set()
+        with Progress(sum(map(_size, files)), sum(_size(by_name[k]) for k in keep)) as prog:
+            while (m := tar.next()) is not None:     # never `for m in tar`: it replays the members already read
+                if m.name not in by_name:
+                    raise Failed(f"the stream carries {m.name[:200]!r}, not a file of the manifest: refused")
+                if not m.isreg():
+                    raise Failed(f"the stream carries {m.name!r} as a link or a special file, not a regular file: refused")
+                if m.name in seen:
+                    raise Failed(f"the stream carries {m.name!r} twice: refused")
+                e = by_name[m.name]
+                if m.size != _size(e):
+                    raise Failed(f"the stream carries {m.name!r} as {m.size} bytes, the manifest says {_size(e)}")
+                seen.add(m.name)
+                if m.name in record.files:                  # sent again: rewritten, and recorded once whole again
+                    prog.add(-record.files.pop(m.name))
+                    record.save()
+                _write_member(tar.extractfile(m), part, e, prog)
+                record.files[m.name] = m.size
+                record.save()
+    except (tarfile.TarError, EOFError) as exc:
+        raise Failed(f"the stream to {node} broke before it was whole ({type(exc).__name__}: {exc}): the whole "
+                     f"files are kept, Retry sends the rest") from None
+    found = problems(part, files, sizes_only=True)          # every byte was hashed as it came: this is the roll call
     if found:
-        for kind, path, _ in found:
-            if kind == "HASH":
-                os.unlink(os.path.join(part, path))
-        raise Failed(f"the copy on {os.uname().nodename} failed verification: {_said(found)} — Retry copies only "
-                     f"those")
-    _stamp(part, stamp.get("repo", ""), stamp.get("revision", ""), files)
-    os.rename(part, dest)
-    return {"ok": True, "state": "staged", "dest": dest, "bytes": sum(_size(e) for e in files)}
+        raise Failed(f"the copy on {node} is not whole: {_said(found)} — the whole files are kept, Retry sends the rest")
+    os.unlink(record.path)
+    _stamp(part, a.repo, a.revision, files)
+    _into_place(part, dest)
+    return {"ok": True, "state": "received", "dest": dest, "bytes": sum(map(_size, files))}
+
+
+def _write_member(src, part: str, e: dict, prog: Progress) -> None:
+    """One member written to `<part>/<path>` and hashed on the way (`_hash_of`): a digest that is not the manifest's,
+    a cut, a full disk — the file is deleted and the receive fails at once, naming it."""
+    path, size = os.path.join(part, e["path"]), _size(e)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    h, want = _hash_of(e)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    done = 0
+    try:
+        left, synced = size, 0
+        while left:
+            b = src.read(min(CHUNK, left))
+            if not b:
+                raise Failed(f"the stream broke inside {e['path']}: the whole files are kept, Retry sends the rest")
+            h.update(b)
+            view = memoryview(b)
+            while view:
+                view = view[os.write(fd, view):]
+            left -= len(b)
+            prog.add(len(b))
+            done += len(b)
+            if size - left - synced >= SYNC_EVERY or not left:
+                os.fdatasync(fd)
+                if hasattr(os, "posix_fadvise"):
+                    os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+                synced = size - left
+        if h.hexdigest() != want:
+            raise Failed(f"the copy on {os.uname().nodename} failed verification: HASH {e['path']} "
+                         f"({h.hexdigest()} is not the manifest's) — the whole files are kept, Retry sends the rest")
+    except BaseException as exc:
+        os.close(fd)
+        fd = -1
+        os.unlink(path)
+        prog.add(-done)
+        if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+            raise Failed(f"disk full on {os.uname().nodename} at {part}: {e['path']} did not fit — free room there "
+                         f"(the whole files are kept), then Retry") from None
+        raise
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def _given_manifest(src: str, repo: str, revision: str) -> list:
@@ -566,16 +891,29 @@ def main(argv: list[str]) -> int:
     m.add_argument("--revision", required=True)
     m.add_argument("--endpoint", required=True)
     m.add_argument("--gated", action="store_true")
-    s = sub.add_parser("stage")
+    s = sub.add_parser("push")
     s.add_argument("--src", required=True)
     s.add_argument("--dest", required=True)
+    s.add_argument("--repo", required=True)
+    s.add_argument("--revision", required=True)
+    s.add_argument("ssh", nargs=argparse.REMAINDER)
+    h = sub.add_parser("held")
+    h.add_argument("--dest", required=True)
+    h.add_argument("--repo", required=True)
+    h.add_argument("--revision", required=True)
+    h.add_argument("--manifest-sha256", required=True)
+    r = sub.add_parser("receive")
+    r.add_argument("--dest", required=True)
+    r.add_argument("--repo", required=True)
+    r.add_argument("--revision", required=True)
     v = sub.add_parser("verify")
     v.add_argument("dir")
     v.add_argument("--sizes", action="store_true")
     v.add_argument("--direct", action="store_true")
     a = p.parse_args(argv)
     try:
-        say({"fetch": cmd_fetch, "stage": cmd_stage, "verify": cmd_verify, "manifest": cmd_manifest}[a.verb](a))
+        say({"fetch": cmd_fetch, "push": cmd_push, "held": cmd_held, "receive": cmd_receive, "verify": cmd_verify,
+             "manifest": cmd_manifest}[a.verb](a))
         return 0
     except Failed as exc:
         say({"ok": False, "error": str(exc)})

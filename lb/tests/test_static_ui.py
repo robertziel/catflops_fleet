@@ -132,10 +132,13 @@ def test_every_asset_the_page_links_actually_resolves(proxy):
 
 
 def test_the_page_has_a_cluster_panel(proxy):
-    """The two-box TP=2 cluster is switched from this page. Byte-level only: what it renders
-    in each state is checked in a real browser (worklog/gateway_ui_states.py)."""
+    """The two-box TP=2 cluster is switched from /legacy's panel (operator 2026-12-05: the panel moved there), and from
+    a grid cell's Settings on `/`, which borrows the editor from its hidden home. Byte-level only: what it renders in
+    each state is checked in a real browser (worklog/gateway_ui_states.py)."""
+    _, _, page = get(proxy, "/legacy")
+    assert b'id="cluster-panel"' in page and b'id="server-editor"' in page
     _, _, page = get(proxy, "/")
-    assert b'id="cluster-panel"' in page
+    assert b'id="server-editor"' in page and b'/server_editor.js' in page
 
 
 def test_the_script_drives_the_cluster_switch(proxy):

@@ -11,7 +11,8 @@ const fs = require('fs');
 const path = require('path');
 
 const src = fs.readFileSync(path.join(__dirname, '..', 'vllm_lb', 'static', 'gateway.js'), 'utf8');
-const html = fs.readFileSync(path.join(__dirname, '..', 'vllm_lb', 'static', 'index.html'), 'utf8');
+// The editor's markup is server_editor.js's (one definition for `/` and /legacy, operator 2026-12-05): pinned there.
+const html = fs.readFileSync(path.join(__dirname, '..', 'vllm_lb', 'static', 'server_editor.js'), 'utf8');
 assert.ok(/id="cluster-estimated-row"[^>]*hidden/.test(html), 'the control ships hidden');
 assert.ok(/id="cluster-estimated" type="checkbox"/.test(html), 'the control is a checkbox');
 

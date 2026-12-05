@@ -45,13 +45,15 @@ def test_the_page_is_two_sections_the_selected_server_and_the_cluster_of_boxes()
     assert tablist and 'aria-label="servers"' in tablist.group(0)
     assert "tab-btn-fleet" not in html and "tab-btn-clusters" not in html and 'id="tab-clusters"' not in html, "no Fleet or Clusters tab"
     assert "clusters-panel" not in html and "cluster-pick" not in html, "the Clusters cards and the card's chips are gone: the tabs select"
-    # Since 2026-10-30 WHERE the parts stand is the browser's layout (layout.js): a server tab controls the selected
-    # server's card, and the card, its engine, its requests and its saturation are four tiles of the registry — the
-    # machines a fifth, never the server's. The `default` template keeps the card beside the three (tests/test_layouts.py).
-    assert re.search(r'<section id="cluster-panel" data-ly="server"[^>]*role="tabpanel"', html), "a tab controls the server's card"
+    # Since 2026-12-05 the selected server's card, its engine, its requests and its saturation are /legacy's
+    # (legacy.html; operator: "anything below this part move to separate `/legacy` view"), where the same tabs select
+    # them; on `/` a tab marks the server's boxes and is the server the Settings editor edits.
+    legacy = (STATIC / "legacy.html").read_text()
+    assert re.search(r'<section id="cluster-panel"[^>]*role="tabpanel"', legacy), "a tab controls the server's card, on /legacy"
+    assert re.search(r'<div id="tablist" role="tablist" aria-label="servers">', legacy), "/legacy has the tabs too"
     assert "tab-server" not in html and 'aria-controls="cluster-panel"' in (STATIC / "clusters.js").read_text()
-    for own, ly in (("cluster-panel", "server"), ("lb-servers", "engine"), ("lb-requests-cols", "requests"), ("sat-section", "saturation")):
-        assert re.search(rf'id="{own}" data-ly="{ly}"', html), f"{own} is the selected server's tile {ly}"
+    for own in ("cluster-panel", "lb-servers", "lb-requests-cols", "sat-section"):
+        assert f'id="{own}"' in legacy and f'id="{own}"' not in html, f"{own} is the selected server's, on /legacy"
     assert re.search(r'id="lb-backends"(?! data-ly)', html) and 'id="cluster-section" data-ly="cluster"' in html, \
         "the machines are the Fleet tile, not the server's"
     # Operator's naming (2026-12-04): the FLEET is every box; a CLUSTER is a smaller group of boxes in it (a box_group).
@@ -68,12 +70,14 @@ def test_the_page_is_two_sections_the_selected_server_and_the_cluster_of_boxes()
         'no "+" beside the tabs: the Fleet board\'s "+ Add recipe" is where a server is started (test_fleet_board_page.py)'
     assert "tab-btn-add" not in html and 'id="tab-add"' not in html, "no + tab and no + page"
     assert "add-panel" not in html and "no server declared" not in html, "the declared-servers list is gone"
-    assert "Start server" in html and "Start cluster" not in html
-    server = html[html.index('id="cluster-panel"'):html.index('id="lb-servers"')]
+    editor = (STATIC / "server_editor.js").read_text()      # the editor's one definition, on both pages
+    assert "Start server" in editor and "Start cluster" not in editor and "Start cluster" not in html
+    server = legacy[legacy.index('id="cluster-panel"'):legacy.index('id="lb-servers"')]
     assert 'id="cluster-links"' in server, "the server's own pages: performance, sessions, connect"
-    top = html.split('<header class="top">')[1].split("</header>")[0]
-    assert "connect-open" not in top and "/benchmarks" not in top and "/sessions" not in top, "nothing fleet-wide has a page: no header links"
-    assert "<summary>Boxes</summary>" not in html and "Planner &middot; per rank" in html, \
+    for page in (html, legacy):
+        top = page.split('<header class="top">')[1].split("</header>")[0]
+        assert "connect-open" not in top and "/benchmarks" not in top and "/sessions" not in top, "nothing fleet-wide has a page: no header links"
+    assert "<summary>Boxes</summary>" not in html + legacy and "Planner &middot; per rank" in legacy, \
         "the card's disclosure is the planner's per-rank reading, the Fleet section the hardware — named apart"
 
 
@@ -84,8 +88,18 @@ def test_the_operator_reads_server_never_cluster_in_the_panel_words():
     body = re.sub(r"<!--.*?-->", "", html, flags=re.S)
     shown = re.findall(r'>([^<]*?)<|(?:aria-label|title|placeholder)="([^"]*)"', body)
     said = [a or b for a, b in shown if re.search(r"cluster", a or b, re.I)]
-    assert said == ["Cluster", "Cluster", "Cluster network"], \
-        f"the only visible 'cluster' is the board's name (its label, title and network): {said}"
+    # the board's name: the dock (its landmark "Cluster summary" and its head — operator 2026-12-05: the board opens from
+    # a dock at the bottom-left), the board's title (which also names its modal: aria-labelledby, one landmark name,
+    # not three) and its network
+    assert said == ["Cluster summary", "Cluster", "Cluster", "Cluster network"], \
+        f"the only visible 'cluster' is the board's name (the dock, its title, its network): {said}"
+    # what moved to /legacy (its page, and the editor's one definition both pages carry) shows none at all
+    editor = (STATIC / "server_editor.js").read_text()
+    editor = editor[editor.index("const SERVER_EDITOR_HTML = `"):editor.index("\n`;")]
+    for name, markup in (("legacy.html", (STATIC / "legacy.html").read_text()), ("server_editor.js", editor)):
+        moved = re.sub(r"<!--.*?-->", "", markup, flags=re.S)
+        seen = re.findall(r'>([^<]*?)<|(?:aria-label|title|placeholder)="([^"]*)"', moved)
+        assert not [a or b for a, b in seen if re.search(r"cluster", a or b, re.I)], f"{name} shows 'cluster'"
     js = (STATIC / "gateway.js").read_text()
     for label in ("'Stop cluster'", "'Start cluster'", "'Stop node'", "'Start node'", "cluster on'", "rank of cluster"):
         assert label not in js, label

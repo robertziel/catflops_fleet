@@ -1,7 +1,8 @@
 """lb/cluster/fetch-checkpoint — a pinned Hugging Face checkpoint fetched, verified file by file and renamed into place.
 
 The script is the ONE fetcher of the fleet: the gateway runs it when a dropped recipe's model is on no box
-(vllm_lb/provision.py), deploy/stage-checkpoint.sh runs it by hand. These tests run it for real against a tiny fake
+(vllm_lb/provision.py), deploy/stage-checkpoint.sh runs it by hand; `push` / `receive` carry a verified download onto a
+box over ssh, no disk shared. These tests run it for real against a tiny fake
 hub on loopback (lb/tests/demo/fake_hub.py: the two routes the script uses — the tree API and `resolve` — with Range, a
 gated mode and a corrupted-file mode), so no test touches the network. Stdlib only, like the rest of this suite.
 """
@@ -394,8 +395,105 @@ class FetchCheckpoint(unittest.TestCase):
                     self.assertEqual((self.dest / path).read_bytes(), data, path)
 
 
-class StageCheckpoint(unittest.TestCase):
-    """`stage`: the verified download copied onto a box's store (the script runs ON that box), verified again there."""
+#: An ssh that is not a network (what sshd does with a plain key): the LAST word is handed to a local `bash -c` under
+#: the box's own home, stdin passed through; every command line is logged. The box's filesystem is this machine's, so
+#: a test that must prove the box never reads the gateway's download moves that download out of reach first.
+FAKE_SSH = r'''#!/usr/bin/env python3
+import json, os, subprocess, sys
+from pathlib import Path
+root = Path(__file__).resolve().parent
+with (root / "ssh-calls.jsonl").open("a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\n")
+home = root / "box-home"
+home.mkdir(exist_ok=True)
+sys.exit(subprocess.run(["bash", "-c", sys.argv[-1]], env={"PATH": os.environ["PATH"], "HOME": str(home)}).returncode)
+'''
+
+
+#: FAKE_SSH, but its stdin trickles to the box (16 KiB every 50 ms) and it records its pid: a push is mid-stream
+#: long enough to be cancelled.
+SLOW_SSH = r'''#!/usr/bin/env python3
+import os, subprocess, sys, time
+from pathlib import Path
+root = Path(__file__).resolve().parent
+with (root / "pids").open("a") as f:
+    f.write(f"{os.getpid()}\n")
+home = root / "box-home"
+home.mkdir(exist_ok=True)
+p = subprocess.Popen(["bash", "-c", sys.argv[-1]], stdin=subprocess.PIPE,
+                     env={"PATH": os.environ["PATH"], "HOME": str(home)})
+try:
+    while True:
+        b = sys.stdin.buffer.read1(16384)
+        if not b:
+            break
+        p.stdin.write(b)
+        p.stdin.flush()
+        time.sleep(0.05)
+    p.stdin.close()
+except BrokenPipeError:
+    pass
+sys.exit(p.wait())
+'''
+
+
+def script_module():
+    """lb/cluster/fetch-checkpoint loaded in-process, for what a subprocess cannot reach (a full disk, an fsync)."""
+    import importlib.util
+    from importlib.machinery import SourceFileLoader
+    loader = SourceFileLoader("fetch_checkpoint_under_test", str(SCRIPT))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def run_in_process(mod, args: list, stdin: bytes) -> tuple[int, dict]:
+    import contextlib
+    import io
+
+    class In:
+        buffer = io.BytesIO(stdin)
+    out = io.StringIO()
+    real = mod.sys.stdin
+    mod.sys.stdin = In
+    try:
+        with contextlib.redirect_stdout(out):
+            rc = mod.main(args)
+    finally:
+        mod.sys.stdin = real
+    lines = [ln for ln in out.getvalue().splitlines() if ln.startswith("{")]
+    return rc, json.loads(lines[-1]) if lines else {}
+
+
+def tar_of(entries: list[tuple]) -> bytes:
+    """A tar stream as `push` writes one: `entries` are (name, bytes) for a regular file, or a ready TarInfo."""
+    import io
+    import tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w|", format=tarfile.PAX_FORMAT) as tar:
+        for e in entries:
+            if isinstance(e, tarfile.TarInfo):
+                tar.addfile(e)
+                continue
+            name, data = e
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(data), 0o644
+            tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def receive(dest, stream: bytes, *, env=None, repo="org/Model"):
+    """`receive` on the box, the tar stream on its stdin (what the bootstrap leaves there after the script's bytes)."""
+    base = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), **(env or {})}
+    proc = subprocess.run([sys.executable, "-I", str(SCRIPT), "receive", "--dest", str(dest), "--repo", repo,
+                           "--revision", REV], input=stream, capture_output=True, env=base, timeout=60)
+    return subprocess.CompletedProcess(proc.args, proc.returncode, proc.stdout.decode(), proc.stderr.decode())
+
+
+class SendCheckpoint(unittest.TestCase):
+    """`push` (the gateway's side: the verified download streamed over the ssh it is handed) and `receive` (the box's
+    side: the stream unpacked into `<dest>.partial`, every file checked against the manifest, renamed into place). No
+    disk is shared: the box is sent the bytes, never a path to read."""
 
     def setUp(self):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -407,67 +505,436 @@ class StageCheckpoint(unittest.TestCase):
                     "--endpoint", hub.url])
         assert proc.returncode == 0, proc.stdout + proc.stderr
         self.dest = self.tmp / "store" / "hub" / "models--org--Model" / "snapshots" / REV
+        self.ssh = self.tmp / "ssh"
+        self.ssh.mkdir()
+        (self.ssh / "ssh").write_text(FAKE_SSH)
 
-    def test_stage_copies_verifies_and_renames(self):
-        proc = run(["stage", "--src", str(self.src), "--dest", str(self.dest)])
+    def push(self, dest=None, *, src=None, repo="org/Model"):
+        return run(["push", "--src", str(src or self.src), "--dest", str(dest or self.dest), "--repo", repo,
+                    "--revision", REV, "--", sys.executable, str(self.ssh / "ssh"), "-o", "BatchMode=yes", "--",
+                    "box-1"])
+
+    def calls(self) -> list:
+        log = self.ssh / "ssh-calls.jsonl"
+        return [json.loads(ln) for ln in log.read_text().splitlines()] if log.exists() else []
+
+    def stream(self, **change) -> bytes:
+        """The download as `push` streams it: the manifest first, then every file; `change` replaces a file's bytes."""
+        manifest = (self.src / ".hf-manifest.json").read_bytes()
+        return tar_of([(".hf-manifest.json", manifest)]
+                      + [(p, change.get(p, d)) for p, d in sorted(self.files.items())])
+
+    def test_push_streams_the_bytes_over_ssh_and_the_box_never_reads_the_download(self):
+        """The box's command line names no path of the download (it is sent the bytes, never told where they lie), and
+        its copy is whole, stamped and renamed into place, with the box's own progress relayed."""
+        proc = self.push()
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertEqual(last_json(proc)["state"], "staged")
+        self.assertEqual(last_json(proc)["state"], "received")
         for path, data in self.files.items():
             self.assertEqual((self.dest / path).read_bytes(), data)
-        self.assertTrue((self.dest / ".verified").is_file())
+        self.assertEqual(json.loads((self.dest / ".verified").read_text())["revision"], REV)
         self.assertFalse(Path(f"{self.dest}.partial").exists())
-        self.assertTrue(any(ln.startswith("progress ") for ln in proc.stdout.splitlines()))
+        progress = [ln.split() for ln in proc.stdout.splitlines() if ln.startswith("progress ")]
+        self.assertTrue(progress, "the box's progress is relayed")
+        total = sum(len(d) for d in self.files.values())
+        self.assertEqual(progress[-1][1:], [str(total), str(total)])
+        held, call = self.calls()
+        self.assertIn(" held --dest ", held[-1], "the box is asked first what it already holds")
+        self.assertIn(" receive --dest ", call[-1])
+        for c in (held, call):
+            self.assertEqual(c[:4], ["-o", "BatchMode=yes", "--", "box-1"], "the ssh words as given, then the command")
+            self.assertNotIn(str(self.src), c[-1], "the box is never pointed at the gateway's download")
+            self.assertNotIn(str(self.tmp / "download"), c[-1])
 
-    def test_stage_onto_the_download_itself_copies_nothing(self):
-        proc = run(["stage", "--src", str(self.src), "--dest", str(self.src)])
+    def test_push_to_a_home_relative_store_lands_in_the_boxs_home(self):
+        proc = self.push("~/models/x")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue((self.ssh / "box-home" / "models" / "x" / ".verified").is_file())
+
+    def test_push_from_an_unverified_download_is_refused_before_dialling(self):
+        (self.src / ".verified").unlink()
+        proc = self.push()
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn(f"{self.src} has no .verified: fetch it first", last_json(proc)["error"])
+        self.assertEqual(self.calls(), [], "no box is dialled")
+
+    def test_push_of_a_download_stamped_for_another_checkpoint_is_refused_before_dialling(self):
+        proc = self.push(repo="org/Other")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("org/Other", last_json(proc)["error"])
+        self.assertEqual(self.calls(), [])
+
+    def test_push_onto_a_copy_already_there_answers_present(self):
+        shutil.copytree(self.src, self.dest)
+        proc = self.push()
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(last_json(proc)["state"], "present")
 
-    def test_stage_onto_a_copy_stamped_for_another_checkpoint_is_refused(self):
+    def test_push_onto_a_copy_stamped_for_another_checkpoint_is_refused_in_the_boxs_words(self):
         self.dest.mkdir(parents=True)
         (self.dest / ".verified").write_text(json.dumps({"repo": "other/Model", "revision": REV}))
-        proc = run(["stage", "--src", str(self.src), "--dest", str(self.dest)])
+        proc = self.push()
         self.assertNotEqual(proc.returncode, 0)
         error = last_json(proc)["error"]
         self.assertIn("other/Model", error)
         self.assertIn(str(self.dest), error)
+        self.assertEqual(json.loads((self.dest / ".verified").read_text())["repo"], "other/Model", "left as it was")
 
-    def test_stage_from_an_unverified_source_is_refused(self):
-        (self.src / ".verified").unlink()
-        proc = run(["stage", "--src", str(self.src), "--dest", str(self.dest)])
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn(f"{self.src} on ", last_json(proc)["error"])
-        self.assertIn("has no .verified: fetch it first", last_json(proc)["error"])
-        self.assertFalse(self.dest.exists())
-        self.assertFalse(Path(f"{self.dest}.partial").exists(), "nothing copied")
-
-    def test_a_copy_whose_bytes_differ_from_the_manifest_fails_verification_on_the_box(self):
-        """The source rotted after it was verified (same size, other bytes): the copy on the box is hashed against
-        the manifest and fails — never renamed into place, the bad file deleted so a Retry copies only it."""
+    def test_a_rotted_download_fails_verification_on_the_box_and_a_retry_sends_only_what_is_missing(self):
+        """The download rotted after it was verified (same size, other bytes): the box hashes each member AS IT
+        WRITES it and refuses that one at once — never renamed into place, the bad file deleted, the members verified
+        before it KEPT (old `stage`: "Retry copies only those"). Once the download is whole again a second push is told
+        what the box holds and sends only the rest."""
         shard = self.src / "model-00001.safetensors"
-        data = bytearray(shard.read_bytes())
+        good = shard.read_bytes()
+        data = bytearray(good)
         data[0] ^= 0xFF
         shard.write_bytes(bytes(data))
-        proc = run(["stage", "--src", str(self.src), "--dest", str(self.dest)])
+        proc = self.push()
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("failed verification: HASH model-00001.safetensors", last_json(proc)["error"])
+        self.assertIn("box-1", last_json(proc)["error"], "the error names the box")
+        self.assertFalse(self.dest.exists())
+        part = Path(f"{self.dest}.partial")
+        self.assertFalse((part / "model-00001.safetensors").exists(), "the bad member is deleted")
+        kept = [p for p in sorted(self.files, key=lambda p: len(self.files[p])) if p != "model-00001.safetensors"
+                and len(self.files[p]) < len(good)]
+        self.assertTrue(kept and all((part / p).read_bytes() == self.files[p] for p in kept), "the smaller ones kept")
+        shard.write_bytes(good)
+        proc = self.push()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        first = next(ln.split() for ln in proc.stdout.splitlines() if ln.startswith("progress "))
+        self.assertEqual(int(first[1]), sum(len(self.files[p]) for p in kept), "it starts at what the box held")
+        for path, data in self.files.items():
+            self.assertEqual((self.dest / path).read_bytes(), data)
+        self.assertFalse(part.exists())
+
+    def test_an_unreachable_box_fails_naming_ssh_the_box_and_its_words(self):
+        (self.ssh / "ssh").write_text("#!/usr/bin/env python3\nimport sys\nsys.stdin.close()\n"
+                                      "sys.stderr.write('box-1: Connection refused\\n')\nsys.exit(255)\n")
+        proc = self.push()
+        self.assertNotEqual(proc.returncode, 0)
+        error = last_json(proc)["error"]
+        self.assertIn("255", error)
+        self.assertIn("Connection refused", error)
+        self.assertIn("the ssh to box-1", error, "push names the box itself, not only ssh's own words")
+
+    def test_receive_of_a_whole_stream_lands_verified(self):
+        proc = receive(self.dest, self.stream())
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(last_json(proc)["state"], "received")
+        self.assertEqual(sorted(str(p.relative_to(self.dest)) for p in self.dest.rglob("*") if p.is_file()),
+                         sorted([".hf-manifest.json", ".verified", *self.files]))
+
+    def test_receive_of_a_corrupt_byte_is_refused_and_keeps_no_bad_byte(self):
+        data = bytearray(self.files["model-00001.safetensors"])
+        data[-1] ^= 0x01
+        proc = receive(self.dest, self.stream(**{"model-00001.safetensors": bytes(data)}))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("HASH model-00001.safetensors", last_json(proc)["error"])
         self.assertFalse(self.dest.exists())
         self.assertFalse(Path(f"{self.dest}.partial/model-00001.safetensors").exists())
 
-    def test_a_stage_waits_on_the_folders_lock_and_then_finds_it_present(self):
-        """ONE WRITER PER FOLDER: while another job holds `<dest>.lock` a stage writes nothing; once that job has
-        renamed its copy into place and let go, the stage reads `.verified` again and answers present."""
-        proc = held_by_another(self, self.dest, ["stage", "--src", str(self.src), "--dest", str(self.dest)],
-                                     lambda: shutil.copytree(self.src, self.dest))
+    def test_receive_refuses_a_member_that_climbs_out_or_is_not_in_the_manifest(self):
+        manifest = (self.src / ".hf-manifest.json").read_bytes()
+        for name in ("../escape", "/abs/escape", "sub/../../escape", "not-in-manifest.bin"):
+            with self.subTest(name=name):
+                proc = receive(self.dest, tar_of([(".hf-manifest.json", manifest), (name, b"x")]))
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("not a file of the manifest", last_json(proc)["error"])
+                self.assertFalse((self.dest.parent / "escape").exists())
+                self.assertFalse(Path("/abs/escape").exists())
+                self.assertFalse(self.dest.exists())
+
+    def test_receive_refuses_a_link_or_a_device_even_under_a_manifest_name(self):
+        import tarfile
+        manifest = (self.src / ".hf-manifest.json").read_bytes()
+        name = sorted(self.files)[0]
+        for kind in (tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.CHRTYPE):
+            with self.subTest(kind=kind):
+                info = tarfile.TarInfo(name)
+                info.type, info.linkname = kind, "/etc/passwd"
+                proc = receive(self.dest, tar_of([(".hf-manifest.json", manifest), info]))
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("not a regular file", last_json(proc)["error"])
+                self.assertFalse(self.dest.exists())
+
+    def test_receive_refuses_a_stream_not_led_by_its_manifest(self):
+        proc = receive(self.dest, tar_of(sorted(self.files.items())))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn(".hf-manifest.json first", last_json(proc)["error"])
+        self.assertFalse(self.dest.exists())
+
+    def test_receive_of_a_stream_missing_a_file_is_refused(self):
+        manifest = (self.src / ".hf-manifest.json").read_bytes()
+        proc = receive(self.dest, tar_of([(".hf-manifest.json", manifest)]))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("MISSING", last_json(proc)["error"])
+        self.assertFalse(self.dest.exists())
+
+    def test_a_broken_stream_leaves_no_dest_keeps_whole_members_and_drops_the_cut_one(self):
+        whole = self.stream()
+        big = "model-00001.safetensors"
+        cut = whole.index(self.files[big]) + 1000          # inside the biggest member
+        proc = receive(self.dest, whole[:cut])
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("the stream", last_json(proc)["error"])
+        self.assertFalse(self.dest.exists())
+        part = Path(f"{self.dest}.partial")
+        self.assertFalse((part / big).exists(), "the member cut mid-way is not kept")
+        self.assertEqual((part / "config.json").read_bytes(), self.files["config.json"], "a whole one before it is")
+
+    def test_receive_onto_a_copy_stamped_for_another_checkpoint_is_refused(self):
+        self.dest.mkdir(parents=True)
+        (self.dest / ".verified").write_text(json.dumps({"repo": "other/Model", "revision": REV}))
+        proc = receive(self.dest, self.stream())
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("other/Model", last_json(proc)["error"])
+
+    def test_receive_onto_a_folder_there_without_a_stamp_is_refused(self):
+        self.dest.mkdir(parents=True)
+        proc = receive(self.dest, self.stream())
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("is there without .verified", last_json(proc)["error"])
+
+    def test_a_receive_waits_on_the_folders_lock_and_then_finds_it_present(self):
+        """ONE WRITER PER FOLDER: while another job holds `<dest>.lock` a receive writes nothing; once that job has
+        renamed its copy into place and let go, the receive reads `.verified` again and answers present."""
+        import fcntl
+        self.dest.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(f"{self.dest}.lock", os.O_RDWR | os.O_CREAT, 0o644)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            p = subprocess.Popen([sys.executable, "-I", str(SCRIPT), "receive", "--dest", str(self.dest), "--repo",
+                                  "org/Model", "--revision", REV], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+            time.sleep(1.0)
+            self.assertIsNone(p.poll(), "it waits while another job holds the folder")
+            self.assertFalse(Path(f"{self.dest}.partial").exists(), "and writes nothing meanwhile")
+            shutil.copytree(self.src, self.dest)
+        finally:
+            os.close(fd)
+        try:
+            out, _ = p.communicate(self.stream(), timeout=60)
+        except BrokenPipeError:
+            out, _ = p.communicate(timeout=60)
+        self.assertEqual(p.returncode, 0)
+        self.assertEqual(json.loads(out.decode().splitlines()[-1])["state"], "present")
+
+    def test_a_manifest_that_is_not_a_list_or_names_no_file_is_refused_never_an_empty_copy(self):
+        """A manifest of no files would verify an EMPTY folder (nothing to check fails) and stamp it — a silent
+        substitute for the checkpoint. Refused on the box and before a push dials."""
+        for manifest in (b"[]", b'{"a": 1}', b'[{"type": "directory", "path": "sub"}]'):
+            with self.subTest(manifest=manifest):
+                proc = receive(self.dest, tar_of([(".hf-manifest.json", manifest)]))
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertRegex(last_json(proc)["error"], "not a list|names no file")
+                self.assertFalse(self.dest.exists())
+        (self.src / ".hf-manifest.json").write_text("[]")
+        proc = self.push()
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("names no file", last_json(proc)["error"])
+        self.assertEqual(self.calls(), [], "no box is dialled")
+
+    def test_a_manifest_naming_a_reserved_file_is_refused(self):
+        for name in (".verified", ".hf-manifest.json", ".received.json"):
+            with self.subTest(name=name):
+                manifest = json.dumps([{"type": "file", "path": name, "size": 1, "oid": "0" * 40}]).encode()
+                proc = receive(self.dest, tar_of([(".hf-manifest.json", manifest), (name, b"x")]))
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("reserved", last_json(proc)["error"])
+                self.assertFalse(self.dest.exists())
+
+    def test_a_member_sent_twice_is_refused(self):
+        manifest = (self.src / ".hf-manifest.json").read_bytes()
+        name = "config.json"
+        proc = receive(self.dest, tar_of([(".hf-manifest.json", manifest), (name, self.files[name]),
+                                          (name, self.files[name])]))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("twice", last_json(proc)["error"])
+        self.assertFalse(self.dest.exists())
+
+    def test_a_member_of_another_size_than_the_manifest_is_refused_before_a_byte_is_written(self):
+        manifest = (self.src / ".hf-manifest.json").read_bytes()
+        name = "config.json"
+        proc = receive(self.dest, tar_of([(".hf-manifest.json", manifest), (name, self.files[name] + b"!")]))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("the manifest says", last_json(proc)["error"])
+        self.assertFalse(Path(f"{self.dest}.partial/{name}").exists())
+
+    def test_the_box_answering_early_while_push_has_more_than_a_pipe_buffer_to_send_is_its_answer(self):
+        """Another job finishes the copy between push's `held` question and its `receive`: the box answers present
+        before it reads the stream, push still has more than a pipe buffer (64 KiB) to write, gets EPIPE, and says the
+        box's answer — never a broken-pipe error of its own."""
+        self.assertGreater(len(self.files["model-00001.safetensors"]), 1 << 16)
+        (self.ssh / "ssh").write_text(FAKE_SSH.replace(
+            "sys.exit(subprocess.run(",
+            f"rc = subprocess.run(").replace(
+            ".returncode)\n", ".returncode\n"
+            f"if ' held ' in sys.argv[-1]:\n"
+            f"    import shutil; shutil.copytree({str(self.src)!r}, {str(self.dest)!r})\n"
+            "sys.exit(rc)\n"))
+        proc = self.push()
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(last_json(proc)["state"], "present")
+        self.assertEqual(len(self.calls()), 2, "held, then receive")
+        self.assertNotIn("Broken pipe", proc.stdout + proc.stderr)
 
-    def test_a_home_relative_destination_is_the_boxs_home(self):
-        home = self.tmp / "home"
-        home.mkdir()
-        proc = run(["stage", "--src", str(self.src), "--dest", "~/models/x"], env={"HOME": str(home)})
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertTrue((home / "models" / "x" / ".verified").is_file())
+    def test_a_sigterm_ends_push_its_ssh_and_the_boxs_cut_member(self):
+        """The gateway's cancel is a SIGTERM to push: the ssh it started ends with it (no ssh left), and the box,
+        seeing its stream end, drops the member it was writing (whole ones are kept for the Retry)."""
+        import fcntl
+        import signal
+        (self.ssh / "ssh").write_text(SLOW_SSH)
+        p = subprocess.Popen([sys.executable, "-I", str(SCRIPT), "push", "--src", str(self.src), "--dest",
+                              str(self.dest), "--repo", "org/Model", "--revision", REV, "--", sys.executable,
+                              str(self.ssh / "ssh"), "box-1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+        for raw in p.stdout:
+            if raw.startswith(b"progress "):
+                break
+        p.send_signal(signal.SIGTERM)
+        p.wait(timeout=10)
+        self.assertNotEqual(p.returncode, 0)
+        pids = [int(x) for x in (self.ssh / "pids").read_text().split()]
+        end = time.monotonic() + 10
+        while time.monotonic() < end and any(Path(f"/proc/{pid}").exists() and "Z" not in
+                                             Path(f"/proc/{pid}/stat").read_text().split()[2] for pid in pids):
+            time.sleep(0.1)
+        for pid in pids:
+            alive = Path(f"/proc/{pid}").exists() and "Z" not in Path(f"/proc/{pid}/stat").read_text().split()[2]
+            self.assertFalse(alive, f"ssh {pid} left running")
+        fd = os.open(f"{self.dest}.lock", os.O_RDWR)
+        end = time.monotonic() + 10
+        while True:                                         # the box's receive has let go: it is done
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                self.assertLess(time.monotonic(), end, "the box's receive never ended")
+                time.sleep(0.1)
+        os.close(fd)
+        self.assertFalse(self.dest.exists())
+        part = Path(f"{self.dest}.partial")
+        record = json.loads((part / ".received.json").read_text())["files"] if (part / ".received.json").exists() \
+            else {}
+        for f in part.rglob("*") if part.exists() else []:
+            if f.is_file() and f.name not in (".received.json", ".hf-manifest.json"):
+                rel = str(f.relative_to(part))
+                self.assertIn(rel, record, f"{rel} is kept but was never verified")
+                self.assertEqual(f.read_bytes(), self.files[rel])
+
+    def test_stage_is_gone_no_second_path_for_one_job(self):
+        proc = run(["stage", "--src", str(self.src), "--dest", str(self.dest)])
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("invalid choice", proc.stderr)
+
+
+class SendCheckpointInProcess(unittest.TestCase):
+    """What the box's `receive` does where a subprocess cannot be made to fail: a full disk, the fsyncs, a member past
+    8 GiB; and the gateway reading the bootstrap without running the script."""
+
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.mod = script_module()
+        self.data = {"config.json": b"{}", "model.safetensors": os.urandom(200_000)}
+        import hashlib
+        self.manifest = [{"type": "file", "path": "config.json", "size": 2,
+                          "oid": hashlib.sha1(b"blob 2\0{}").hexdigest()},
+                         {"type": "file", "path": "model.safetensors", "size": 200_000,
+                          "lfs": {"size": 200_000, "oid": hashlib.sha256(self.data["model.safetensors"]).hexdigest()}}]
+        self.stream = tar_of([(".hf-manifest.json", json.dumps(self.manifest).encode())]
+                             + sorted(self.data.items(), key=lambda kv: len(kv[1])))
+        self.dest = self.tmp / "store" / "snap"
+        self.args = ["receive", "--dest", str(self.dest), "--repo", "org/Model", "--revision", REV]
+
+    def test_a_full_disk_on_the_box_says_so_naming_the_box_and_the_path_and_keeps_whole_members(self):
+        import errno
+        from unittest import mock
+        real = os.write
+
+        def write(fd, b):
+            if os.readlink(f"/proc/self/fd/{fd}").endswith("model.safetensors"):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real(fd, b)
+        with mock.patch.object(self.mod.os, "write", write):
+            rc, said = run_in_process(self.mod, self.args, self.stream)
+        self.assertEqual(rc, 1)
+        self.assertIn(f"disk full on {os.uname().nodename} at {self.dest}.partial", said["error"])
+        self.assertFalse(self.dest.exists())
+        part = Path(f"{self.dest}.partial")
+        self.assertFalse((part / "model.safetensors").exists(), "the member being written is dropped")
+        self.assertEqual((part / "config.json").read_bytes(), b"{}", "a whole one is kept")
+
+    def test_the_stamp_and_the_rename_are_flushed_to_disk(self):
+        """A power cut after the rename must not leave an empty `.verified` (read later as "holds something else"):
+        the stamp is fsynced before the rename and the parent dir after it."""
+        from unittest import mock
+        synced = []
+        real = os.fsync
+
+        def fsync(fd):
+            synced.append(os.readlink(f"/proc/self/fd/{fd}"))
+            return real(fd)
+        with mock.patch.object(self.mod.os, "fsync", fsync):
+            rc, said = run_in_process(self.mod, self.args, self.stream)
+        self.assertEqual((rc, said.get("state")), (0, "received"), said)
+        self.assertIn(f"{self.dest}.partial/.verified", synced)
+        self.assertIn(str(self.dest.parent), synced)
+        self.assertLess(synced.index(f"{self.dest}.partial/.verified"), synced.index(str(self.dest.parent)))
+
+    def test_a_member_past_8_gib_is_sent_with_a_pax_size_and_read_back_whole_by_receive(self):
+        """A shard past ustar's 8 GiB size field: push writes PAX (its size in an extended header) and receive reads
+        that size — checked on a sparse file, its header only (the bytes are never moved)."""
+        import tarfile
+        import threading
+        big = (8 << 30) + 1
+        src = self.tmp / "src"
+        src.mkdir()
+        with open(src / "huge.safetensors", "wb") as f:
+            f.truncate(big)
+        manifest = [{"type": "file", "path": "huge.safetensors", "size": big, "lfs": {"size": big, "oid": "0" * 64}}]
+        (src / ".hf-manifest.json").write_text(json.dumps(manifest))
+        r, w = os.pipe()
+        writer = threading.Thread(target=lambda: self._send(src, manifest, w), daemon=True)
+        writer.start()
+        with os.fdopen(r, "rb") as rf:
+            tar = tarfile.open(fileobj=rf, mode="r|")
+            self.assertEqual(tar.next().name, ".hf-manifest.json")
+            m = tar.next()
+            self.assertEqual((m.name, m.size), ("huge.safetensors", big))
+            self.assertEqual(m.pax_headers.get("size"), str(big))
+        writer.join(10)
+        # receive reads that header: the size matches the manifest, so it fails only where the stream ends
+        info = tarfile.TarInfo("huge.safetensors")
+        info.size = big
+        raw = json.dumps(manifest).encode()
+        first = tarfile.TarInfo(".hf-manifest.json")
+        first.size = len(raw)
+        stream = (first.tobuf(tarfile.PAX_FORMAT) + raw + b"\0" * (-len(raw) % 512)
+                  + info.tobuf(tarfile.PAX_FORMAT) + b"\1" * 4096)      # its header, then a few bytes, then the end
+        rc, said = run_in_process(self.mod, self.args, stream)
+        self.assertEqual(rc, 1)
+        self.assertRegex(said["error"], "the stream( to .*)? broke")
+
+    def _send(self, src, manifest, w):
+        try:
+            with os.fdopen(w, "wb") as out:
+                self.mod._send_tar(str(src), self.mod.files_of(manifest), [], out)
+        except (BrokenPipeError, ValueError, OSError):
+            pass
+
+    def test_the_bootstrap_is_a_literal_the_gateway_reads_without_running_the_script(self):
+        import ast
+        import shlex
+        tree = ast.parse(SCRIPT.read_text())
+        node = next(n for n in tree.body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") ==
+                    "BOX_WITH_INPUT")
+        value = ast.literal_eval(node.value)
+        words = shlex.split(value)
+        self.assertEqual(words[:3], ["python3", "-I", "-c"])
+        compile(words[3], "bootstrap", "exec")
+        self.assertEqual(value, self.mod.BOX_WITH_INPUT)
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ const path = require('path');
 
 // palette.js first: the colours this script computes are read from the style's tokens (tests/palette_env.js).
 const src = require('./palette_env').withPalette(fs.readFileSync(path.join(__dirname, '..', 'vllm_lb', 'static', 'gateway.js'), 'utf8'));
-const html = fs.readFileSync(path.join(__dirname, '..', 'vllm_lb', 'static', 'index.html'), 'utf8');
+// the live head row is gateway.js `LIVE_HEAD` (the slim card that carried it moved to /legacy, 2026-12-05)
 const el = () => ({ addEventListener() {}, removeAttribute() {}, setAttribute() {}, append() {},
   classList: { toggle() {}, add() {}, remove() {} }, style: {}, hidden: false, innerHTML: '',
   textContent: '', value: '', dataset: {}, children: [], querySelectorAll: () => [], querySelector: () => null,
@@ -33,7 +33,7 @@ const window = { addEventListener() {}, innerWidth: 1280, innerHeight: 800, matc
   matches: false, addEventListener() {} }), localStorage: { getItem: () => null, setItem() {} } };
 const api = new Function('document', 'window', 'fetch', 'location', 'setInterval', 'setTimeout',
   'getComputedStyle', 'ResizeObserver', 'localStorage', 'navigator',
-  `${src}\n;return { setTimeAxis, requestRow, recentRow, requestCounts, queueTile, RECENT_HEAD };`)(
+  `${src}\n;return { setTimeAxis, requestRow, recentRow, requestCounts, queueTile, RECENT_HEAD, LIVE_HEAD };`)(
   document, window, () => new Promise(() => {}), { search: '', href: '' }, () => 0, () => 0,
   () => ({}), undefined, window.localStorage, { userAgent: 'node' });
 // these fixtures' probes are 5 s apart: 90 s of them is 18 columns (gateway.js setTimeAxis)
@@ -85,7 +85,7 @@ const STREAMING = { ...BASE, state: 'streaming', inferred: null, phase_s: 4, pre
     assert.ok(r && r.text === '', `${st}: admitted — the wait cell is empty, never "—": ${JSON.stringify(r)}`);
   }
   assert.ok(!api.recentRow({ ...BASE, outcome: 'done', duration_s: 9 }).includes('rq-wait'), 'a finished row has none');
-  const liveHead = html.match(/<div id="requests-live"[\s\S]*?<div class="rq-row rq-head"[^>]*>([\s\S]*?)<\/div>/)[1];
+  const liveHead = api.LIVE_HEAD.match(/<div class="rq-row rq-head"[^>]*>([\s\S]*?)<\/div>/)[1];
   const heads = liveHead.match(/<span[^>]*>[^<]*<\/span>/g).map(strip);
   assert.deepStrictEqual(heads.slice(0, 2), ['state', 'wait'], `the live head: ${heads}`);
   const liveCells = (api.requestRow(QUEUED, KV).match(/<span class="rq-(?!phase|sess)[^"]*"/g) || []).length;
@@ -97,7 +97,7 @@ const STREAMING = { ...BASE, state: 'streaming', inferred: null, phase_s: 4, pre
 
 // ── 2. TTFT, NOT "PREFILL": send → first byte, the queue included; no prompt ÷ it ───────────────────────
 {
-  const liveHead = html.match(/<div id="requests-live"[\s\S]*?<div class="rq-row rq-head"[^>]*>([\s\S]*?)<\/div>/)[1];
+  const liveHead = api.LIVE_HEAD.match(/<div class="rq-row rq-head"[^>]*>([\s\S]*?)<\/div>/)[1];
   assert.ok(/>ttft</.test(liveHead) && !/>prefill</.test(liveHead), `the live head says ttft: ${liveHead}`);
   assert.ok(/>ttft</.test(api.RECENT_HEAD) && !/>prefill</.test(api.RECENT_HEAD), 'the finished head too');
   const r = api.requestRow({ ...STREAMING, prompt_tokens: 48213, cached_share: 0.9, prefill_tok_s: 290 }, KV);

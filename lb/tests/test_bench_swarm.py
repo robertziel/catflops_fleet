@@ -392,10 +392,11 @@ def test_the_control_takes_no_other_method(tmp_path, backend):
 
 
 def page_text() -> str:
-    """Everything the gateway page can put in front of a person: its markup and its script."""
+    """Everything the gateway page can put in front of a person: its markup and its script — the swarm row's markup is
+    the server panel's, /legacy's since 2026-12-05."""
     import pathlib
     static = pathlib.Path(__file__).resolve().parent.parent / "vllm_lb" / "static"
-    return ((static / "index.html").read_text() + (static / "gateway.js").read_text()).lower()
+    return ((static / "legacy.html").read_text() + (static / "gateway.js").read_text()).lower()
 
 
 def test_the_page_says_what_the_control_does_and_does_not_do():
@@ -421,11 +422,12 @@ def test_the_swarm_control_names_no_box_of_its_own_and_has_words_for_an_unsealed
     sealed runner's refusal — its egress check failed, so claude was not started — has its own words."""
     section = _swarm_section()
     import pathlib
-    html = (pathlib.Path(__file__).resolve().parent.parent / "vllm_lb" / "static" / "index.html").read_text()
+    # the swarm row is the server panel's: legacy.html's since 2026-12-05
+    html = (pathlib.Path(__file__).resolve().parent.parent / "vllm_lb" / "static" / "legacy.html").read_text()
     block = html[html.index("THE TEST SWARM"):html.index('id="swarm-error"')]
     for word in ("box-c", "box-a", "site-b"):
         assert word not in section.lower(), f"gateway.js's swarm section names {word}"
-        assert word not in block.lower(), f"index.html's swarm block names {word}"
+        assert word not in block.lower(), f"legacy.html's swarm block names {word}"
     assert "runner.box" in section or "(q.runner || {}).box" in section
     assert "unsealed" in section
 

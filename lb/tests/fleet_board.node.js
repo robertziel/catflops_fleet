@@ -41,7 +41,8 @@ const document = { getElementById: () => null, querySelector: () => null };
 const tabs = [];
 const fb = new Function('document', 'fetch', 'selectTab', 'setTimeout', 'clearTimeout', `${src}
 ;return { fbPhase, fbLayout, fbSvg, fbBarHtml, fbPopHtml, fbPickerHtml, fbStartBody, fbNewLbName, fbSummary, fbVerdicts,
-  fbFreshUi, fbAct, fbChange, fbGo, fbRefresh, fbState, fbKey, fbSpans, fbEscape, fbPick, fbFit, FB_RH };`)(
+  fbFreshUi, fbAct, fbChange, fbGo, fbRefresh, fbState, fbKey, fbSpans, fbEscape, fbPick, fbFit, FB_RH,
+  fbDockFacts, fbDockHtml, fbDockPill, fbDockBusy, fbLive, fbSayHtml, fbSay, fbSayPaint, fbModalClosed, fbDockFits };`)(
   document, fetchImpl, (n, f) => tabs.push([n, f]), () => 0, () => {});
 
 let checks = 0;
@@ -238,8 +239,13 @@ const doc = () => ({
   const page = fs.readFileSync(path.join(__dirname, '..', 'vllm_lb', 'static', 'index.html'), 'utf8');
   const section = page.slice(page.indexOf('<details id="cluster-section"'), page.indexOf('</details>', page.indexOf('<details id="cluster-section"')));
   ok(section.includes('<summary><h2>Fleet</h2></summary>') && !section.includes('fleet-board'), 'the boxes\' section: Fleet, the board not in it');
-  ok(page.indexOf('<nav class="tabs">') < page.indexOf('id="fleet-board"') && page.includes('<header class="fb-head"><h2>Cluster</h2>'),
-    'the board: its own tile under the server tabs, titled Cluster');
+  // Re-pointed (operator 2026-12-05: "make it small … position fixed bottom left, allow click to open full size modal"):
+  // the board is no longer a tile under the server tabs — it lives in its modal, opened from the dock; still titled Cluster.
+  const modal = page.slice(page.indexOf('<dialog id="fb-modal"'), page.indexOf('</dialog>', page.indexOf('<dialog id="fb-modal"')));
+  ok(modal.includes('id="fleet-board"') && page.includes('<header class="fb-head"><h2 id="fb-title">Cluster</h2>'),
+    'the board: in its modal, titled Cluster');
+  ok(page.indexOf('</main>') < page.indexOf('<dialog id="fb-modal"') && page.indexOf('</main>') < page.indexOf('id="fb-dock"'),
+    'the dock and the modal are the page\'s, outside every layout tile');
   ok(svg.includes('fb-st-busy') && svg.includes('class="fb-prog"'), 'a counted start fills its pill');
   ok(svg.includes('>34%</text>'), 'and shows its percent');
   ok(svg.includes('fb-unused') === false, 's2 is starting, not serving: no "not used" yet');
@@ -669,6 +675,96 @@ const doc = () => ({
     fb.fbPick('small');
     eq(fb.fbState.ui.lb, 'chat', 'one load balancer of its task: it');
     Object.assign(fb.fbState.ui, fb.fbFreshUi());
+  }
+  // ── 12. THE DOCK (operator 2026-12-05: "make it small size in left column (load balancer, port details one) but
+  // position fixed bottom left, allow click to open full size modal"): the board's facts in a few legible lines — each
+  // load balancer with its port and how many of its servers are on, each box with its memory used of total, and the
+  // failed / loading counts with a mark each (never colour alone); a pill when collapsed; nothing stood in
+  {
+    const B = doc();
+    B.load_balancers[0].endpoint = { port: 8020 };
+    const f = fb.fbDockFacts(B, NOW);
+    eq(f.lbs.map((l) => [l.name, l.port, l.on, l.of, l.col]), [['chat', 8020, 1, 3, 'var(--lb-0)'], ['transcription', null, 0, 0, 'var(--lb-1)']],
+      'load balancers: port (null when it has none), servers on of those answering on it, the board\'s colour');
+    eq(f.boxes.map((b) => [b.name, b.used, b.total, b.hot, b.down]),
+      [['box-a', 40, 100, false, false], ['box-b', 90, 100, true, false], ['gw', null, null, false, true]],
+      'boxes: memory used of total (null when the document has none), above 85 % hot, not answering said');
+    eq([f.on, f.of, f.bad, f.busy], [1, 5, 0, 1], 'servers on of all; failed; loading (s2 starting)');
+    const bad = doc(); bad.servers[0].phase = { name: 'failed', reason: 'oom' }; bad.servers.push(srv('j', ['box-a'], null, { name: 'downloading', done: 1, total: 4 }));
+    bad.servers.push(srv('w', ['box-b'], null, { name: 'waiting' }));
+    const fb2 = fb.fbDockFacts(bad, NOW);
+    eq([fb2.bad, fb2.busy], [1, 3], 'a failed one; a provisioning job and a waiting one count as loading');
+    const gone = doc(); gone.servers[1].removing_at = NOW + 5;
+    eq(fb.fbDockFacts(gone, NOW).on, 0, 'one being removed is not on');
+    const h = fb.fbDockHtml(B, null, NOW);
+    ok(/chat/.test(h) && /:8020/.test(h) && /1\/3/.test(h), 'the dock: chat · :8020 · 1/3 on');
+    ok(/transcription/.test(h) && /no port/.test(h), 'a load balancer with no port of its own: said');
+    ok(/box-a/.test(h) && /40\/100 GB/.test(h) && /fb-dk-hot/.test(h), 'a box: used/total GB, a hot one marked');
+    ok(/gw/.test(h) && /not answering/.test(h), 'a box not answering: said, no number');
+    // the failed / loading counts are the head's (the pill, shown above the lines too): said once, not twice
+    ok(!/failed|loading/.test(h), 'the lines: load balancers and boxes only');
+    const p0 = fb.fbDockPill(B, null, NOW);
+    ok(/fb-dk-mk fb-dk-spin/.test(p0) && /1 loading/.test(p0) && !/failed/.test(p0), 'loading: a mark and its count; nothing failed: no failed word');
+    const pill = fb.fbDockPill(bad, null, NOW);
+    ok(/fb-dk-mk fb-dk-bad/.test(pill) && /1 failed/.test(pill), 'failed: the bad mark and its count');
+    ok(/1\/7 on/.test(pill) && /fb-dk-bad/.test(pill) && /fb-dk-spin/.test(pill), 'the pill: on of all, the failed and loading marks with counts');
+    ok(!/fb-dk-bad/.test(fb.fbDockPill(B, null, NOW)), 'the pill: no failed mark while nothing failed');
+    ok(/reading/.test(fb.fbDockPill(null, null, NOW)) && fb.fbDockHtml(null, null, NOW) === '', 'not read yet: said, no picture');
+    const err = fb.fbDockPill(null, 'HTTP 502', NOW);
+    ok(/fb-dk-bad/.test(err) && /can't reach the gateway/.test(err) && !/\d+\/\d+ on/.test(err), 'a refused read: the reason, never a last-known count');
+    const ev = doc(); ev.load_balancers[0].name = '<img src=x>'; ev.groups[0].boxes[0].name = '"><b>';
+    const he = fb.fbDockHtml(ev, null, NOW);
+    ok(!he.includes('<img') && !he.includes('"><b>'), 'the dock\'s words are escaped');
+    ok(!/cluster/i.test(h + pill), 'the dock\'s own words never call a server a cluster');
+    // THE BOARD'S WORDS OUTSIDE ITS MODAL (review 2026-12-05: a grid write's refusal went to #fb-bar inside the closed
+    // modal and expired unseen): the toast is drawn in the dock and in the run modal's line too — one source, ui.toast
+    eq(fb.fbSayHtml(null), '', 'nothing said: nothing drawn');
+    ok(/class="fb-dk-say fb-dk-t-bad"/.test(fb.fbSayHtml({ text: 'no room', bad: true })) && /no room/.test(fb.fbSayHtml({ text: 'no room', bad: true })), 'a refusal: red');
+    ok(!/fb-dk-t-bad/.test(fb.fbSayHtml({ text: 'Starting x', bad: false })), 'a plain answer: not red');
+    ok(!fb.fbSayHtml({ text: '<img src=x>', bad: false }).includes('<img'), 'escaped');
+    {
+      const els = { 'fb-dock-say': { innerHTML: '' }, 'bg-modal-say': { innerHTML: '' } };
+      const was = document.getElementById;
+      document.getElementById = (id) => els[id] || null;
+      fb.fbSay('gpt has no place on box-a now', true);
+      ok(/no place on box-a/.test(els['fb-dock-say'].innerHTML) && /no place on box-a/.test(els['bg-modal-say'].innerHTML),
+        'fbSay draws in the dock and in the run modal\'s line');
+      fb.fbState.ui.toast = null;
+      fb.fbSayPaint();
+      ok(els['fb-dock-say'].innerHTML === '' && els['bg-modal-say'].innerHTML === '', 'expired: both cleared');
+      document.getElementById = was;
+    }
+    // ON OR ON ITS WAY (review: a row whose only server sat on a powered-off box read "Scale"): the pill's own mark —
+    // ok, spin, wait — is live; off, bad, unknown, a pending removal are not. The dock counts with the same marks.
+    const lv = (phase, extra) => fb.fbLive(srv('x', ['box-a'], null, phase, extra), NOW);
+    eq([lv({ name: 'serving' }), lv({ name: 'starting' }), lv({ name: 'waiting' }), lv({ name: 'downloading', done: 1, total: 4 })],
+      [true, true, true, true], 'serving, starting, waiting, a job: live');
+    eq([lv({ name: 'failed' }), lv({ name: 'stopped' }), lv({ name: 'unknown' }), lv({ name: 'box_off' }), lv({ name: 'serving' }, { removing_at: NOW + 5 })],
+      [false, false, false, false, false], 'failed, stopped, unknown, a word the board does not know, one being removed: not live');
+    // the modal's × (or any close) ends a placing too, as Esc does: no "placing" left behind a closed modal
+    {
+      const u = fb.fbFreshUi();
+      Object.assign(u, { mode: 'placing', recipe: 'r', picks: new Set(['k']), pop: { kind: 'box', id: 'a' }, refused: { kind: 'x' } });
+      fb.fbModalClosed(u);
+      eq([u.mode, u.recipe, u.picks.size, u.pop, u.refused], ['idle', null, 0, null, null], 'closed: idle, nothing picked, nothing open');
+    }
+    // THE OPEN DOCK NEVER COVERS THE GRID (review 2026-12-05: 560–720 px it sat over the box cards, in a narrow Fleet
+    // tile too, and the row heads scrolled under it): open only over the grid's row-head column — drawn, starting under
+    // the dock, wide enough — ending where the column ends, and while no row head's words pass under it; else the pill
+    {
+      const dk = { left: 8, top: 700, bottom: 992 };
+      const col = { left: 24, right: 232 };
+      eq(fb.fbDockFits(dk, null, []), 0, 'no head column (a narrow fleet, no grid): the pill');
+      eq(fb.fbDockFits(dk, { left: 24, right: 120 }, []), 0, 'a head column too narrow for the dock\'s lines: the pill');
+      eq(fb.fbDockFits(dk, { left: 300, right: 520 }, []), 0, 'a column not under the dock (the Fleet tile elsewhere): the pill');
+      eq(fb.fbDockFits(dk, col, [{ top: 100, bottom: 250 }, { top: 993, bottom: 1100 }]), 224, 'room, no head under it: open, as wide as the column reaches');
+      eq(fb.fbDockFits(dk, col, [{ top: 650, bottom: 760 }]), 0, 'a row head passing under it: the pill until it has passed');
+    }
+    // Esc inside the modal closes the board's own details / picker / placing first, the modal only after
+    eq(fb.fbDockBusy({ pop: { kind: 'box', id: 'box-a' }, picker: null, mode: 'idle' }), true, 'details open: Esc is the board\'s');
+    eq(fb.fbDockBusy({ pop: null, picker: {}, mode: 'idle' }), true, 'picker open: Esc is the board\'s');
+    eq(fb.fbDockBusy({ pop: null, picker: null, mode: 'placing' }), true, 'placing: Esc cancels it first');
+    eq(fb.fbDockBusy({ pop: null, picker: null, mode: 'idle' }), false, 'nothing open: Esc closes the modal');
   }
   console.log(`fleet_board.node.js: ${checks} checks ok`);
 })().catch((e) => { console.error(e); process.exit(1); });

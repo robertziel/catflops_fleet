@@ -261,6 +261,38 @@ def test_a_model_on_no_box_is_downloaded_copied_to_the_head_and_then_started(gat
     assert "flash-next" not in g.run.preparing
 
 
+def test_the_copy_streams_the_bytes_over_ssh_and_never_points_the_box_at_the_download(gateway, tmp_path, monkeypatch):
+    """No disk is shared (2026-12-05: a box without the download disk mounted at MODELS_DIR's path failed the copy):
+    the gateway streams the download's bytes over its own ssh to fetch-checkpoint `receive` on the head, so the box's
+    command line names no gateway path; the board's copy phase carries done/total bytes up to the whole checkpoint."""
+    from vllm_lb import provision
+    phases = []
+    g = gateway()
+    real = provision.Job.say
+
+    def say(job, name, text, done=None, total=None, unit=None, **kw):
+        phases.append((name, text, done, total, unit))
+        return real(job, name, text, done, total, unit, **kw)
+    monkeypatch.setattr(provision.Job, "say", say)
+    assert drop(g)[0] == 201
+    assert g.wait()["state"] == "done"
+    copies = [c for c in g.ssh_calls() if " receive --dest " in c[-1]]
+    assert len(copies) == 1, g.ssh_calls()
+    assert len([c for c in g.ssh_calls() if " held --dest " in c[-1]]) == 1, "asked first what the head holds"
+    head_ssh = g.api.provisioner.fleet().boxes["node-1"].ssh
+    assert copies[0][:-1] == g.api.provisioner.remote.argv(head_ssh, "")[1:-1], "the gateway's own ssh words, unchanged"
+    for c in g.ssh_calls():
+        assert str(tmp_path / "download") not in c[-1], f"the box is never pointed at the gateway's download: {c}"
+        assert " stage " not in c[-1], c
+    copying = [p for p in phases if p[0] == "copying"]
+    assert copying[0][1].startswith("copying weights") and copying[0][1].endswith("to node-1 0%"), copying
+    total = sum(len(d) for d in g.hubsrv.files.values())
+    sized = [p for p in copying if p[3] is not None]
+    assert sized and all(p[4] == "bytes" for p in sized), copying
+    assert sized[-1][2] == sized[-1][3] == total, sized[-1]
+    assert sized[-1][1].endswith("to node-1 100%"), sized[-1]
+
+
 def test_a_second_drop_of_a_model_provisioning_already_fetched_plans_no_download(gateway, tmp_path):
     """The job records what it saw whole in the head's store (Provisioner.record); the next drop of the same model
     (servers_api `_plan` → placement.provision `seen=`) plans no `download` step for it."""
@@ -361,6 +393,30 @@ def test_a_box_that_does_not_see_the_heads_store_fails_naming_the_box_and_the_pa
     status, board = g.call("GET", "/lb/board")
     phase = next(s for s in board["servers"] if s["name"] == "flash-next")["phase"]
     assert phase["name"] == "failed" and "node-2" in phase["reason"]
+
+
+def test_a_member_box_is_asked_once_never_waited_on(gateway, tmp_path, monkeypatch):
+    """The member's probe does not depend on a shared mount's cache (inventory `_fresh`), so there is nothing to wait
+    out: an absent member fails at the first ask — no window, no mount option restated in code."""
+    from vllm_lb import provision
+    asked = []
+    real = provision.ModelStep._present
+
+    def count(self, job, box, path, item):
+        if box == "node-2":
+            asked.append(path)
+            return False
+        return real(self, job, box, path, item)
+    g = gateway()
+    status, body = drop(g)
+    assert status == 201
+    g.wait()
+    monkeypatch.setattr(provision.ModelStep, "_present", count)
+    asked.clear()
+    job = provision.Job(g.api.provisioner, "flash-next", {**g.job(), "state": "running"})
+    with pytest.raises(provision.StepFailed, match="node-2 cannot read"):
+        provision.ModelStep().run(job)
+    assert len(asked) == 1, asked
 
 
 def test_an_unreachable_box_fails_naming_it_never_absent(gateway, tmp_path):
@@ -1001,11 +1057,14 @@ def test_the_demo_ssh_runs_the_verify_command_as_a_store_question():
     """The demo's ssh (tests/demo/ssh-stand-in) runs store questions in its own container: the verify's command form
     (provision.BOX_WITH_INPUT) is one of them, so a demo verify in place runs instead of reaching for a host."""
     import ast
-    from vllm_lb.provision import BOX_WITH_INPUT
+    from vllm_lb.provision import FETCH_SCRIPT, box_with_input
+    BOX_WITH_INPUT = box_with_input(FETCH_SCRIPT)
     text = (Path(__file__).parent / "demo" / "ssh-stand-in").read_text()
     node = next(n for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Assign)
                 and getattr(n.targets[0], "id", "") == "STORE_COMMANDS")
     assert BOX_WITH_INPUT.startswith(tuple(ast.literal_eval(node.value))), BOX_WITH_INPUT
+    from vllm_lb.inventory import _fresh
+    assert _fresh("/x/y").startswith(tuple(ast.literal_eval(node.value))), "the presence probes and stamps too"
 
 
 # ── a ONE-BOX node of a HAND-STAGED model: the folder it mounts is fetched INTO when it is missing (live run,
@@ -1039,3 +1098,85 @@ def test_a_staged_one_box_models_missing_weights_are_fetched_into_the_folder_it_
         assert (staged / path).read_bytes() == data
     assert not (tmp_path / "drive" / "Qwen3.8-27B-DFlash2" / ".verified").exists(), "a staged folder there is left as is"
     assert not (tmp_path / "drive" / w.hub_path).exists(), "never the store's standard layout for a staged model"
+
+
+def test_dial_is_the_one_ssh_command_line_without_its_command():
+    """fetch-checkpoint `push` is handed `Remote.dial` and adds the box's command itself: the very words `argv` uses."""
+    r = Remote(key_path="/k", known_hosts="/kh", ssh_bin="ssh", control_dir="/c")
+    assert r.dial("user@box") + ["true"] == r.argv("user@box", "true")
+    assert r.dial("user@box")[-2:] == ["--", "user@box"]
+
+
+#: A stand-in for an NFS client's LOOKUP CACHE, in the box's shell: every path under one of $STALE_NEG (a name the
+#: client looked up before it existed — a cached negative dentry) reads as absent to `test` and `ls`, UNTIL that name's
+#: parent directory has been OPENED in this shell (`ls` of it). That is the kernel's rule being modelled: an open(2) of
+#: a directory is close-to-open revalidated (a GETATTR, fs/nfs/dir.c nfs_lookup_verify_inode: S_IFDIR + LOOKUP_OPEN →
+#: out_force), its fresh change attribute no longer matches the negative child's verifier, and the next lookup of the
+#: child goes to the server.
+NFS_PRELUDE = r'''
+FRESH=" "
+stale() { local s; for s in $STALE_NEG; do case "$1/" in "$s"/*) case "$FRESH" in *" $(dirname "$s") "*) ;; *) return 0;; esac;; esac; done; return 1; }
+ls() { local d="${@: -1}"; stale "$d" && return 2; FRESH="$FRESH$d "; command ls "$@"; }
+test() { case "$1" in -e|-f|-d) stale "$2" && return 1;; esac; builtin test "$@"; }
+'''
+
+
+def _nfs_remote(tmp_path, stale: Path) -> Remote:
+    d = tmp_path / "nfs-ssh"
+    d.mkdir()
+    (d / "ssh").write_text("#!/usr/bin/env python3\nimport os, subprocess, sys\n"
+                           f"prelude = {NFS_PRELUDE!r}\n"
+                           "sys.exit(subprocess.run(['bash', '-c', prelude + sys.argv[-1]],"
+                           f" env={{**os.environ, 'STALE_NEG': {str(stale)!r}}}).returncode)\n")
+    (d / "ssh").chmod(0o755)
+    return Remote(key_path="k", known_hosts="kh", ssh_bin=str(d / "ssh"), control_dir=str(tmp_path))
+
+
+def test_a_stamp_behind_a_cached_negative_lookup_is_still_seen(tmp_path):
+    """2026-12-05: a member box looked for a `.verified` the head wrote seconds before, through an NFS view of the
+    head's drive, and read it as absent (a Retry minutes later passed). The store questions open every ancestor
+    directory of what they ask about, top down, before the lookup — each open forces its revalidation — so a name the
+    client cached as absent is looked up again. The fake models that cache; the plain `test -f` is shown to miss."""
+    snap = tmp_path / "drive" / REL
+    stamp(snap)
+    stale = tmp_path / "drive" / REL.split("/")[0] / REL.split("/")[1]      # hub/models--org--name: looked up when absent
+    remote = _nfs_remote(tmp_path, stale)
+    plain = subprocess_out(remote, f"if test -f {snap}/.verified; then echo 1; else echo 0; fi")
+    assert plain == "0", "the model bites: a plain lookup misses the fresh stamp"
+    said = remote.markers("node-2", "u@node-2", [str(snap)])
+    assert said[str(snap)] is not None, "markers sees it"
+    assert remote.probe("node-2", "u@node-2", [str(snap)]) == {str(snap): True}, "probe sees it"
+
+
+def test_a_home_relative_stamp_is_freshened_under_the_boxs_home(tmp_path):
+    """`~/…` is the box's home: the ancestors opened are "$HOME"/…, quoted for the box's shell like the path itself."""
+    from vllm_lb.inventory import _fresh
+    words = _fresh("~/models/hub/x")
+    assert words == ('ls -a -- "$HOME" >/dev/null 2>&1; ls -a -- "$HOME"/models >/dev/null 2>&1; '
+                     'ls -a -- "$HOME"/models/hub >/dev/null 2>&1; ls -a -- "$HOME"/models/hub/x >/dev/null 2>&1; ')
+    assert _fresh("/a b/c").startswith("ls -a -- / >/dev/null 2>&1; ls -a -- '/a b' >/dev/null 2>&1; ")
+
+
+def subprocess_out(remote: Remote, command: str) -> str:
+    import subprocess
+    return subprocess.run(remote.argv("u@node-2", command), capture_output=True, text=True).stdout.strip()
+
+
+def test_the_bootstrap_is_read_from_the_script_without_running_it_and_a_broken_one_fails_the_job(tmp_path):
+    """provision reads fetch-checkpoint's BOX_WITH_INPUT from its SOURCE (an ast literal), when a job needs it: the
+    script is never run inside the gateway, and a broken one fails the job that needs it naming why — never the
+    gateway's import."""
+    from vllm_lb import provision
+    ran = tmp_path / "ran"
+    ok = tmp_path / "ok-script"
+    ok.write_text(f"open({str(ran)!r}, 'w').write('x')\nBOX_WITH_INPUT = 'python3 -I -c pass'\n")
+    assert provision.box_with_input(ok) == "python3 -I -c pass"
+    assert not ran.exists(), "nothing of the script ran"
+    for text, said in (("def broken(:\n", "SyntaxError"), ("X = 1\n", "no BOX_WITH_INPUT"),
+                       ("BOX_WITH_INPUT = 'a' + B\n", "not a literal")):
+        bad = tmp_path / "bad-script"
+        bad.write_text(text)
+        with pytest.raises(provision.StepFailed, match=said):
+            provision.box_with_input(bad)
+    with pytest.raises(provision.StepFailed, match="cannot be read"):
+        provision.box_with_input(tmp_path / "missing")

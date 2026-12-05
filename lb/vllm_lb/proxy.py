@@ -2311,6 +2311,11 @@ class Proxy:
             path = "/sessions.html"
         if path in ("/benchmarks", "/benchmarks/") and h.command in ("GET", "HEAD"):
             path = "/benchmarks.html"
+        # THE LEGACY VIEW (operator, 2026-12-05: "anything below this part move to separate `/legacy` view, where we
+        # store legacy components for now"): the selected server's panel, its engine, its requests and its saturation,
+        # as the static legacy.html — read like `/` (roles.MEMBER_READS), drawn from the same /lb/status stream.
+        if path in ("/legacy", "/legacy/") and h.command in ("GET", "HEAD"):
+            path = "/legacy.html"
         if path == "/v1/models" and h.command in ("GET", "HEAD"):
             now = self.hub.snapshot()
             listed = models_payload(now, self.cfg, self.catalog, lb=getattr(h, "via_lb", None))

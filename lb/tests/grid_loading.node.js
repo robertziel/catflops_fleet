@@ -29,7 +29,7 @@ const api = new Function('document', 'window', 'fetch', 'location', 'setInterval
   'getComputedStyle', 'ResizeObserver', 'localStorage', 'navigator', 'addEventListener',
   `${read('fleet_board.js')}\n${read('box_grid.js')}\n${read('gateway.js')}
   ;return { gridLoadingHtml, watch: (c, s) => { startupNow = watchStartup(c, s); return startupNow; },
-     panelNow: () => startupNow, startupTrail, applierLine };`)(
+     panelNow: () => startupNow, startupTrail, applierLine, gridSetupItems };`)(
   document, window, () => new Promise(() => {}), { search: '', href: '' }, () => 0, () => 0,
   () => ({}), undefined, window.localStorage, { userAgent: 'node' }, () => {});
 
@@ -111,5 +111,51 @@ const behind = html(status([view('b', 'off', { detail: 'intent #7 (down) applied
   board('b', { name: 'starting', step: 'loading' }));
 ok(!behind.includes('intent #7') && !/class="steps"/.test(behind), `a view a state behind is not drawn (${behind})`);
 ok(/data-bg="stop"/.test(behind), 'the board half (Unload) still is');
+
+// 9. THE SETUP ITEMS: the wish's values in the panel's own words (`localText`), the recipe target's tested settings as
+//    the default, and what a running engine runs with where that differs
+const RB = { groups: [], load_balancers: [], servers: [], recipes: [{ id: 'r', targets: { t1: { span: 1,
+  settings: { max_num_seqs: 8, max_model_len: 131072, kv_cache_memory: 42949672960, max_num_batched_tokens: null } } } }] };
+const sv = view('k', 'running', { desired: { mode: 'cluster', model: 'm', max_num_seqs: 4, max_model_len: 131072, kv_cache_memory: 42949672960 },
+  effective: { max_num_seqs: 4, max_model_len: 65536 } });
+const it = api.gridSetupItems(status([sv]), board('k', { name: 'running' }, { recipe: 'r', target: 't1' }), RB);
+const by = Object.fromEntries(it.map((x) => [x.key, x]));
+ok(by.max_num_seqs.text === '4' && by.max_num_seqs.dflt === '8' && by.max_num_seqs.differ, `seats 4, recipe 8 (${JSON.stringify(by.max_num_seqs)})`);
+ok(by.max_model_len.text === '131,072' && !by.max_model_len.differ && by.max_model_len.runs === '65,536', 'context at its default, runs 65,536');
+ok(by.kv_cache_memory.text === '40.00 GiB' && !by.kv_cache_memory.differ, 'the KV pool in GiB, the panel\'s words');
+ok(by.max_num_batched_tokens.text === 'vLLM default' && !by.max_num_batched_tokens.differ, 'unset on both sides: the engine\'s own, no difference');
+ok(!('model' in by) && !('model_choice' in by), 'the model is the badge\'s, not a setup item');
+ok(api.gridSetupItems(status([]), board('x', { name: 'running' }), RB) === null, 'no view (a broker lane): no setup');
+const pv = view('p', 'off', { topology: { tp: 2, boxes: ['box-a', 'box-b'], control: 'ssh', steps: [] },
+  desired: { mode: 'classic', max_num_seqs: 6, max_model_len: 131072, num_speculative_tokens: null } });
+const pit = api.gridSetupItems(status([pv]), board('p', { name: 'off' }, { boxes: ['box-a', 'box-b'] }), RB);
+ok(pit.some((x) => x.key === 'max_num_seqs' && x.text === '6' && x.dflt == null), "a pair: the pair's fields, no recipe stated");
+
+// 10. THE PRESET BOXES FOLLOW THE SERVER SHOWN (found by this card's audit, 2026-12-05): picking a local node after the
+//     pair left the radio boxes on the pair's options and checked value (6 seats, 131,072) over a select holding the
+//     node's (8, 262,144) — the editor in a cell read wrong. Each renderer that refills the selects resyncs the boxes.
+const gw = read('gateway.js');
+const body = (name) => { const i = gw.indexOf(`function ${name}(`); const j = gw.indexOf('\n}\n', i); return gw.slice(i, j); };
+['renderClusterSettings', 'renderLocalSettings', 'renderObservedSettings'].forEach((f) =>
+  ok(/syncSegments\(\)/.test(body(f)), `${f} resyncs the preset boxes with its selects`));
+
+// 11. AN UNSENT EDIT BELONGS TO ITS SERVER (found by this card's audit, 2026-12-05): seats picked for one server, then
+//     another server's Settings opened, showed "1 change: seats 4 → 1" — the first server's edit on the second's Apply.
+//     Drawing the editor for another server drops the edits not sent (the fields' `dirty`, the confirm).
+const els = new Map();
+const pel = (id) => { if (!els.has(id)) els.set(id, Object.assign(el(), { id, dataset: {}, hidden: true, contains: () => false })); return els.get(id); };
+const pdoc = Object.assign({}, document, { getElementById: pel, querySelectorAll: () => [] });
+const papi = new Function('document', 'window', 'fetch', 'location', 'setInterval', 'setTimeout',
+  'getComputedStyle', 'ResizeObserver', 'localStorage', 'navigator', 'addEventListener',
+  `${read('gateway.js')}\n;return { forgetEditsOnSwitch };`)(
+  pdoc, window, () => new Promise(() => {}), { search: '', href: '' }, () => 0, () => 0,
+  () => ({}), undefined, window.localStorage, { userAgent: 'node' }, () => {});
+ok(papi.forgetEditsOnSwitch({ name: 'a' }) === false, 'the first server drawn: nothing to forget');
+pel('cluster-seqs').dataset.dirty = '1';
+ok(papi.forgetEditsOnSwitch({ name: 'a' }) === false && pel('cluster-seqs').dataset.dirty === '1', 'the same server again: its edit stays');
+pel('cluster-util').dataset.dirty = '1';
+ok(papi.forgetEditsOnSwitch({ name: 'b' }) === true, 'another server: forgotten');
+ok(!pel('cluster-seqs').dataset.dirty && !pel('cluster-util').dataset.dirty, "the pair's and a node's fields alike");
+ok(/forgetEditsOnSwitch\(c\)/.test(body('renderCluster')), 'renderCluster asks before it draws the editor');
 
 console.log(`ok — ${checks} checks`);
