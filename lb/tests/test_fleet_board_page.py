@@ -100,8 +100,9 @@ def test_the_phone_layout_at_every_width_in_the_panels_tokens():
     body = css.split("*/", 1)[1]
     assert not re.search(r"#[0-9a-fA-F]{3,8}\b", body), "no colour literal: tokens only"
     tokens = (STATIC / "gateway.css").read_text()
-    for i, tag in enumerate(("--tag-sglang", "--tag-drafter", "--tag-tensorfold", "--step-current-rgb")):
+    for i, tag in enumerate(("--tag-sglang", "--tag-drafter", "--tag-tensorfold")):
         assert f"--lb-{i}: rgb(var({tag}));" in tokens
+    assert "--lb-3: var(--vivid-orange);" in tokens       # the skin's ochre (skins.py TOKENS)
     js = (STATIC / "fleet_board.js").read_text()
     assert "FB_MAX_W = 420" in js
 

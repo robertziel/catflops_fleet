@@ -1,0 +1,23 @@
+# the Aurora skin — THE DEFAULT (a gateway where nobody chose shows it: vllm_lb/appearance.py DEFAULT). A folder skin:
+# skin.yml + backgrounds/ (its wallpaper, 1-aurora.png), over base dark, with frosted surfaces that let
+# the wallpaper through and a rounder, Inter look.
+# contrast on --panel (#101a2e): --ink 15.3:1 · --ink-dim 10.2:1 · --ink-faint 6.8:1 (all ≥ 4.5:1)
+label: Aurora
+base: dark
+style: { font: inter, radius: round, glass: true }
+tokens:
+  "--bg": "#070b18"
+  "--panel": "#101a2e"
+  "--panel-2": "#16223a"
+  "--surface-3": "#1f2c47"
+  "--line": "#1f2c47"
+  "--line-strong": "#2c3d60"
+  "--ink": "#e8f1ff"
+  "--ink-dim": "#b8c7e6"
+  "--ink-faint": "#8fa3c9"
+  "--mat-bar": "rgba(7, 11, 24, 0.62)"
+  "--mat-card": "rgba(16, 26, 46, 0.72)"
+  "--accent": "#3ddbb0"
+  "--button-fill": "#127a61" # white label 5.3:1
+  "--ok": "#5fe08a"   # healthy: a green, never the teal accent (clickable)
+  "--working": "#8b7cff"

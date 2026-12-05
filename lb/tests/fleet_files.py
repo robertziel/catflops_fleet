@@ -10,8 +10,6 @@ from __future__ import annotations
 from pathlib import Path
 
 PAIR = """
-panel:
-  style: vibe
 gateway: {box: gateway}
 memory_free: {ram_gib: 5, vram_gib: 0.5}
 boxes:
@@ -69,8 +67,6 @@ ENV_OF_PAIR = {
 }
 
 ONE_HOST = """
-panel:
-  style: vibe
 gateway: {box: solo}
 memory_free: {ram_gib: 5, vram_gib: 0.5}
 box_groups:
@@ -189,8 +185,6 @@ def one_box(url: str) -> str:
     temporary directory — what a test that boots the LB on one fake server needs; its path, as LB_FLEET takes it."""
     import tempfile
     return write(Path(tempfile.mkdtemp()), f"""
-panel:
-  style: vibe
 gateway: {{box: box-a}}
 memory_free: {{ram_gib: 5, vram_gib: 0.5}}
 boxes:
@@ -211,8 +205,6 @@ def gb10_pair(a: str = "box-a", b: str = "box-b"):
     from vllm_lb.fleet import parse_fleet
     card = "[{index: 0, type: gb10, serves: true}]"
     return parse_fleet(f"""
-panel:
-  style: vibe
 gateway: {{box: {a}}}
 memory_free: {{ram_gib: 5, vram_gib: 0.5}}
 boxes:

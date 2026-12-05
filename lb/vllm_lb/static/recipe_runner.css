@@ -1,6 +1,6 @@
 /* THE RECIPE RUNNER (recipe_runner.js): the top of the server panel — load balancer tabs, each with its servers, and the
    three-step "Run recipe". Every colour, size and corner is one of the panel's tokens (gateway.css; each style re-values
-   them, test_style_tokens.py), so it follows every style. Roles as the board's: --accent "you can act here", --ok serving,
+   them, test_style_tokens.py), so it follows every skin. Roles as the board's: --accent "you can act here", --ok serving,
    --warn in progress, --bad failed / refused / Remove. Every class is rr-prefixed. Compact at a phone's width; the
    wizard's three steps stand side by side once the tile is wide (a container query, not the viewport: the layout
    decides how wide the tile is). */
@@ -50,7 +50,7 @@
 .rr select, .rr input[type="text"], .rr input[type="search"] { border: 1px solid var(--line-strong); background: var(--panel);
   border-radius: var(--radius-box); padding: .3rem .5rem; min-height: 32px; max-width: 100%; }
 .rr :is(button, input, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-/* the inline links ("why", "hide", "change") carry the app's focus ring in every style — the id outranks a style's own
+/* the inline links ("why", "hide", "change") carry the app's focus ring in every skin — the id outranks a skin's own
    button rule, whose half-alpha ring vanished on a link with no fill of its own (Glass light, 2026-12-04) */
 #recipe-runner .rr-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-band); }
 .rr-newlb { display: flex; flex-wrap: wrap; align-items: end; gap: .4rem; margin: 0 0 .5rem; }
@@ -75,7 +75,7 @@
 .rr-rlist.rr-fade { mask-image: linear-gradient(to bottom, var(--ink) calc(100% - 3rem), transparent); }
 .rr-recipe { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 .5rem; width: 100%; text-align: left; border: 0;
   background: transparent; border-radius: var(--radius-band); padding: .35rem .45rem; cursor: pointer; min-height: 44px; }
-button.rr-recipe:hover { background: var(--panel-2); }
+button.rr-recipe:hover { background: var(--row-hover); }
 .rr-recipe b { font-weight: 600; overflow-wrap: anywhere; }
 .rr-recipe .rr-sub { grid-column: 1 / 3; }
 .rr-sz { color: var(--ink-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -90,7 +90,7 @@ button.rr-recipe:hover { background: var(--panel-2); }
 .rr-options { display: grid; gap: .2rem; }
 .rr-opt { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 0 .5rem; padding: .3rem .35rem;
   border-radius: var(--radius-band); cursor: pointer; }
-.rr-opt:hover { background: var(--panel-2); }
+.rr-opt:hover { background: var(--row-hover); }
 .rr-opt input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 .rr-oname { font-weight: 600; overflow-wrap: anywhere; }
 .rr-osay, .rr-opt .rr-bad { grid-column: 2; color: var(--ink-dim); font-size: var(--fs-82); overflow-wrap: anywhere; margin: 0; }

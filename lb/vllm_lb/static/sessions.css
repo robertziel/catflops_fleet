@@ -95,7 +95,7 @@ body.sessions .page { max-width: 1500px; }
 .s-table td { text-align: right; font-family: var(--mono); color: var(--ink); }
 .s-table td.name { font-family: inherit; color: var(--ink); max-width: 20ch;
   overflow: hidden; text-overflow: ellipsis; }
-.s-table tbody tr:hover { background: var(--panel-2); }
+.s-table tbody tr:hover { background: var(--row-hover); }
 /* A session that never served is dimmed, not hidden: it happened, and the history is the record of
    what happened. A start that did not end `serving` is marked in the status colour it IS. */
 .s-row-idle td { color: var(--ink-faint); }

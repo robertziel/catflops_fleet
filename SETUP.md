@@ -78,7 +78,7 @@ The sections (`questions.yml` `sections`, in asking order):
 | `telemetry` | hardware senders: port, shared secret, which machines, GPU kind, bridged network | 13 |
 | `bench` | the sealed swarm runner and its networks | 8 |
 | `extras` | usage-mcp (build / register, the recipes root it reads), the Crawl4AI service, the legacy dashboard | 9 |
-| `panel` | the gateway panel's default style (`lb/fleet/fleet.yml` `panel.style`: one of `lb/vllm_lb/static/styles/index.json`; docs/guides/panel-styles.md) | 2 |
+| `panel` | the gateway panel: how many fleet-file backups to keep (`LB_FLEET_BACKUPS_KEEP`). Its look is no setup answer — the panel's Customize switch picks it at run time (docs/guides/panel-skins.md) | 1 |
 | `health` | opt-in health findings (`lb/fleet/fleet.yml` `health:`: hold, temperature margin, RAM floor, busy/idle-draw, counter window, server-down hold) and the alert channels (`LB_ALERT_*`: ntfy, Gotify, webhook, Slack, Discord) | 16 |
 | `tuning` | any gateway knob changed from what `lb/.env.example` documents | 1 |
 | `clients` | which clients connect and from where (sets up the smoke test) | 2 |

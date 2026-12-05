@@ -59,8 +59,6 @@ from tests.test_cluster_local import Local, post  # noqa: E402
 from tests.test_cluster_one_host import DOWN, NODE  # noqa: E402
 
 TF_FLEET = f"""
-panel:
-  style: vibe
 gateway: {{box: node-a}}
 memory_free: {{ram_gib: 5, vram_gib: 0.5}}
 box_groups:

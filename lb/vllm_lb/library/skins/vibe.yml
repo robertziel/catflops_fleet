@@ -1,0 +1,38 @@
+# the Vibe coded skin: close to the panel's original look (operator, 2026-10-30: "current is 'Vibe coded'"), kept as a skin when
+# the skins replaced the old styles — a cool dark ground, a blue accent, flat (no glass), square-ish
+# corners in the system face. Base dark: every token not set here is dark's.
+# contrast on --panel (#161b22): --ink 14.6:1 · --ink-dim 5.6:1 · --ink-faint 4.9:1 (all ≥ 4.5:1)
+label: Vibe coded
+base: dark
+style: { font: system, radius: soft, text: medium, glass: false }
+tokens:
+  "--bg": "#0d1117"
+  "--panel": "#161b22"
+  "--panel-2": "#1b2129"
+  "--surface-3": "#1b2129"
+  "--line": "#2b313c"
+  "--line-strong": "#2b313c"
+  "--ink": "#e6edf3"
+  "--ink-dim": "#8b949e"
+  "--ink-faint": "#818a94"
+  "--track": "#2b313c"
+  "--row-rule": "#1f242c"
+  "--row-hover": "#1b2129"
+  "--mat-bar": "#161b22"
+  "--mat-card": "#161b22"
+  "--mat-thumb": "#30363d"
+  "--vivid-blue": "#58a6ff"
+  "--vivid-green": "#7ee787"
+  "--vivid-orange": "#ffa657"
+  "--vivid-red": "#ffa198"
+  "--vivid-yellow": "#e3b341"
+  "--vivid-purple": "#bc8cff"
+  "--vivid-teal": "#39c5bb"
+  "--vivid-pink": "#ec84c7"
+  "--button-fill": "#1f6feb" # white label 4.6:1
+  "--ok": "#3fb950"
+  "--warn": "#d29922"
+  "--bad": "#f85149"
+  "--accent": "#58a6ff"
+  "--working": "#e3b341"
+  "--scrim": "rgba(1, 4, 9, 0.72)"

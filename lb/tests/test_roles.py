@@ -235,12 +235,12 @@ def test_an_unknown_role_is_403_on_every_route(lb):
 
 
 # ── the LB's member check is an ALLOWLIST on the raw path; the view is built from allowed keys ────────
-STATIC_FILES = {"/gateway.js", "/gateway.css", "/access.js", "/styles/glass.css"}
+STATIC_FILES = {"/gateway.js", "/gateway.css", "/access.js", "/skins.css"}
 is_static = STATIC_FILES.__contains__
 
 
 @pytest.mark.parametrize("method,path", [
-    ("GET", "/"), ("GET", "/index.html"), ("HEAD", "/"), ("GET", "/gateway.js"), ("GET", "/styles/glass.css"),
+    ("GET", "/"), ("GET", "/index.html"), ("HEAD", "/"), ("GET", "/gateway.js"), ("GET", "/skins.css"),
     ("GET", "/lb/status"), ("GET", "/v1/models"), ("POST", "/v1/messages"), ("POST", "/v1/chat/completions"),
     ("POST", "/v1/messages/count_tokens"), ("POST", "/v1/completions"), ("POST", "/v1/responses"),
     ("POST", "/v1/audio/transcriptions"), ("POST", "/v1/audio/translations"),

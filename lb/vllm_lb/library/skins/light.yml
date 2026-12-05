@@ -1,0 +1,39 @@
+# the Light skin: a base — it sets every token of vllm_lb/skins.py TOKENS and every style key; a skin on base light
+# starts from these. Warm paper ground, white cards, ink near black; the accents darkened until they read on white.
+# contrast on --panel (#ffffff): --ink 17.8:1 · --ink-dim 10.9:1 · --ink-faint 6.3:1 (all ≥ 4.5:1)
+label: Light
+base: light
+style: { font: system, radius: soft, text: medium, glass: true }
+tokens:
+  "--bg": "#f4f3ee"
+  "--panel": "#ffffff"
+  "--panel-2": "#f8f7f3"
+  "--surface-3": "#ebe9e2"
+  "--line": "#e6e3dc"
+  "--line-strong": "#cdc9bf"
+  "--ink": "#16181d"
+  "--ink-dim": "#3a3d45"
+  "--ink-faint": "#5c6068"
+  "--track": "#e6e3dc"
+  "--row-rule": "#edebe5"
+  "--row-hover": "#f8f7f3"
+  "--mat-bar": "rgba(250, 250, 246, 0.8)"
+  "--mat-card": "rgba(255, 255, 255, 0.86)"
+  "--mat-fill": "rgba(120, 114, 100, 0.12)"
+  "--mat-fill-2": "rgba(120, 114, 100, 0.08)"
+  "--mat-thumb": "#ffffff"
+  "--vivid-blue": "#2f6fdb"
+  "--vivid-green": "#34c759"
+  "--vivid-orange": "#e89a10"
+  "--vivid-red": "#ff3b30"
+  "--vivid-yellow": "#ffcc00"
+  "--vivid-purple": "#9440c4"
+  "--vivid-teal": "#30b0c7"
+  "--vivid-pink": "#ff2d55"
+  "--button-fill": "#c2410c" # white label 5.2:1
+  "--ok": "#176a2d"
+  "--warn": "#855900"
+  "--bad": "#9f1239"
+  "--accent": "#a8380a"
+  "--working": "#2f6fdb" # a step in progress: the startup strip, its spinner and bar
+  "--scrim": "rgba(22, 24, 29, 0.32)" # behind a modal dialog

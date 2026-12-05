@@ -1,6 +1,6 @@
 /* BOX HEALTH (hwextra.js): RoCE ports, disk bars, models folders — in the open flight recorder
-   under each machine card, after its containers, in the recorder's own type size. The style's own tokens
-   only (styles/*.css), so every style — light and dark — draws it in its own colours. */
+   under each machine card, after its containers, in the recorder's own type size. The skin's tokens only
+   (library/skins, vllm_lb/skins.py), so every skin — light and dark — draws it in its own colours. */
 .hx { display: grid; gap: .45rem; min-width: 0; font-variant-numeric: tabular-nums; }
 .hx-sec { display: grid; gap: .2rem; min-width: 0; border-top: 1px solid var(--line); padding-top: .35rem; }
 .hx-h { font-size: var(--small); text-transform: uppercase; letter-spacing: .06em; color: var(--ink-faint); }

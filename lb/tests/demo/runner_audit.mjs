@@ -32,7 +32,9 @@ const browser = await chromium.launch();
 for (const [width, scheme] of [[1440, 'light'], [1440, 'dark'], [390, 'light'], [390, 'dark']]) {
   const tag = `${width}-${scheme}`;
   const ctx = await browser.newContext({ viewport: { width, height: 1100 }, colorScheme: scheme, hasTouch: width < 600 });
-  await ctx.addInitScript(() => localStorage.setItem('lb.style', JSON.stringify({ key: 'glass', href: '/styles/glass.css' })));
+  // the Auto skin follows the context's colour scheme (the light or dark base), previewed — the gateway's saved skin is
+  // never changed by an audit
+  await ctx.addInitScript(() => document.addEventListener('DOMContentLoaded', () => window.fleetSkin.preview({ skin: 'auto' })));
   const page = await ctx.newPage();
   const errs = [];
   page.on('console', (m) => { if (m.type() === 'error' && !/status of 409 \(Conflict\)/.test(m.text())) errs.push(m.text()); });

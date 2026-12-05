@@ -1,5 +1,5 @@
 /* HEALTH AND ACTIVITY (health.js): the findings band under the header and the Activity tile. Colours are
-   the style's tokens only (tests/test_style_tokens.py), so every style — light or dark — draws them in its own. */
+   the skin's tokens only (tests/test_style_tokens.py), so every skin — light or dark — draws them in its own. */
 
 /* THE BAND: a chip per box that wraps; a chip never wider than the page (390 px phone) and never cut — a long box's
    chip wraps inside itself rather than hide a figure behind a "…". A box's chip is a button (a tap jumps to its card). */

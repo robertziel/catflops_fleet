@@ -15,7 +15,7 @@
  *              day's pooled tok/s drew nearly the shape of its tokens (the UX audit) — the peak is the figure
  *              that says something the bars do not. A day with no tokens has no bar (an empty slot, not a 0).
  *
- * The dialog is the connect dialog's frame (gateway.css `.cn`), so every style re-values it with the panel's tokens,
+ * The dialog is the connect dialog's frame (gateway.css `.cn`), so every skin re-values it with the panel's tokens,
  * light or dark. The server's words are always escaped (`esc`). Figures, not sentences: labels carry numbers.
  *
  * Loaded after gateway.js (it uses `esc`, `isNum`); gateway.js `renderMachines` calls `observePaint(card, box)` per

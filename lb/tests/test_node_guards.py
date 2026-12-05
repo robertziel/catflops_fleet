@@ -25,8 +25,6 @@ from vllm_lb.hardware.profiles import types
 DIGEST = "rocm/vllm@sha256:" + "2" * 64
 LIMITS = "    node_limits: {memory_gib: 24, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}\n"
 APU = f"""
-panel:
-  style: vibe
 gateway: {{box: apu}}
 memory_free: {{ram_gib: 5, vram_gib: 0.5}}
 box_groups:

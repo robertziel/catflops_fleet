@@ -1,0 +1,39 @@
+# the Dark skin: a base — it sets every token of vllm_lb/skins.py TOKENS and every style key; a skin on base dark
+# starts from these. Neutral graphite ground, an orange accent; rose for faults (never a second orange beside --accent).
+# contrast on --panel (#171a20): --ink 15.0:1 · --ink-dim 10.6:1 · --ink-faint 7.3:1 (all ≥ 4.5:1)
+label: Dark
+base: dark
+style: { font: system, radius: soft, text: medium, glass: true }
+tokens:
+  "--bg": "#0f1115"
+  "--panel": "#171a20"
+  "--panel-2": "#1e2128"
+  "--surface-3": "#2a2e36"
+  "--line": "#272b32"
+  "--line-strong": "#363b44"
+  "--ink": "#eceef2"
+  "--ink-dim": "#c7cad2"
+  "--ink-faint": "#a3a8b2"
+  "--track": "#2a2e36"
+  "--row-rule": "#1e2128"
+  "--row-hover": "#1b1e24"
+  "--mat-bar": "rgba(15, 17, 21, 0.74)"
+  "--mat-card": "rgba(23, 26, 32, 0.88)"
+  "--mat-fill": "rgba(140, 146, 160, 0.2)"
+  "--mat-fill-2": "rgba(140, 146, 160, 0.12)"
+  "--mat-thumb": "#3a3f49"
+  "--vivid-blue": "#5b9bff"
+  "--vivid-green": "#30d158"
+  "--vivid-orange": "#ff8a3d"
+  "--vivid-red": "#ff453a"
+  "--vivid-yellow": "#ffd60a"
+  "--vivid-purple": "#c96cf5" # an engine tag's ink: 4.9:1 on its own tint (the panel's AA rule)
+  "--vivid-teal": "#40c8e0"
+  "--vivid-pink": "#ff4f72" # an engine tag's ink: 4.8:1 on its own tint
+  "--button-fill": "#c4480f" # white label 4.9:1
+  "--ok": "#30d158"
+  "--warn": "#f2c14e"
+  "--bad": "#ff6b7a"
+  "--accent": "#ff8a3d"
+  "--working": "#5b9bff" # a step in progress: the startup strip, its spinner and bar
+  "--scrim": "rgba(0, 0, 0, 0.5)" # behind a modal dialog

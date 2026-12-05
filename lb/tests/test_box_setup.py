@@ -470,8 +470,6 @@ def test_unwanted_is_the_one_rule(world):
 # ── a box removed from the fleet file ─────────────────────────────────────────────────────────
 
 WITHOUT_NODE_2 = """
-panel:
-  style: vibe
 gateway: {box: gateway}
 memory_free: {ram_gib: 5, vram_gib: 0.5}
 boxes:

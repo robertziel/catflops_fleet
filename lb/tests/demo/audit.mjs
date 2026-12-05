@@ -1,8 +1,8 @@
 /* THE PANEL UX AUDIT (Playwright, run by audit.sh inside the pinned Playwright image, in
  * demo-lb's network namespace).
  *
- * For every screen — desktop 1440×1000 and mobile 390×844, in the dark default style (vibe) and one light style
- * (clean) — it opens the panel, shoots the whole page (ux-page-<screen>.png), finds each change, screenshots it as
+ * For every screen — desktop 1440×1000 and mobile 390×844, in the original dark skin (vibe) and the light base skin
+ * (light) — it opens the panel, shoots the whole page (ux-page-<screen>.png), finds each change, screenshots it as
  * ux-<n>-<desktop|mobile>-<style>.png and asserts:
  *   console     no console error and no uncaught page error (each listed with its URL when it is a failed load)
  *   overflow    no horizontal page overflow (scrollWidth ≤ the viewport)
@@ -42,7 +42,7 @@ const DATA = process.env.AUDIT_DATA || '/data';
 /** The fleet file the demo LB runs (audit.sh mounts lb/tests/demo at /demo): the policy the page is judged against. */
 const FLEET = process.env.AUDIT_FLEET || '/demo/fleet.demo.yml';
 const SCREENS = [['desktop', { width: 1440, height: 1000 }], ['mobile', { width: 390, height: 844 }]];
-const STYLES = ['vibe', 'clean'];
+const STYLES = ['vibe', 'light'];   // skins (vllm_lb/library/skins): the original dark, and the light base
 const TAP_MIN = 44;
 /** Ports the sender makes RISE every send (sender.py: box-a mlx5_0/1's out_of_buffer +3, local_ack_timeout_err +1,
  *  rx_discards_phy +2 per send) or that a firing RoCE finding names (box-b mlx5_1/1 link_downed, every 10th send):
@@ -251,9 +251,8 @@ for (const [scr, viewport] of SCREENS) {
     const screen = `${scr}-${style}`;
     const mobile = scr === 'mobile';
     const ctx = await browser.newContext({ viewport, deviceScaleFactor: 2 });
-    // styles.js's stored choice is JSON {key, href} (href null for the base): a bare key is refused with a notice and
-    // the page opens in the default — the style under audit would not be the one shot.
-    await ctx.addInitScript((s) => { try { localStorage.setItem('lb.style', JSON.stringify({ key: s, href: s === 'vibe' ? null : `/styles/${s}.css` })); } catch (e) { /* recorded by the page */ } }, style);
+    // the skin under audit, previewed once the page is parsed (skin.js) — the gateway's saved skin is never changed
+    await ctx.addInitScript((s) => document.addEventListener('DOMContentLoaded', () => window.fleetSkin.preview({ skin: s })), style);
     const page = await ctx.newPage();
     const errors = [];
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
@@ -690,11 +689,11 @@ for (const [scr, viewport] of SCREENS) {
       const [sw, iw] = await page.evaluate(() => [document.documentElement.scrollWidth, innerWidth]);
       const { fails, gated } = splitGate(errors);
       record('page', screen, gated.map((e) => `pre-existing, not under audit: ${e}`));
-      // the style under audit is the one applied, with no notice (a refused stored choice opens the default)
-      const [applied, notice] = await page.evaluate(() => [document.documentElement.getAttribute('data-style'),
-        document.getElementById('style-notice').hidden ? '' : document.getElementById('style-notice').innerText.trim()]);
+      // the skin under audit is the one applied, with no notice (a saved skin no file has raises one)
+      const [applied, notice] = await page.evaluate(() => [document.documentElement.getAttribute('data-skin-key'),
+        document.getElementById('skin-notice').hidden ? '' : document.getElementById('skin-notice').innerText.trim()]);
       const page_issues = [...(sw > iw ? [`page overflows ${sw} > ${iw}`] : []), ...fails.map((e) => `console: ${e}`),
-        ...(applied !== style ? [`style "${applied}" applied, not "${style}"`] : []), ...(notice ? [`style notice: ${notice}`] : [])];
+        ...(applied !== style ? [`skin "${applied}" applied, not "${style}"`] : []), ...(notice ? [`skin notice: ${notice}`] : [])];
       for (const n of [1, 2, 3, 5, 7, 8, 9, 10, 11, 12, 13]) {
         const r = results[n].find((x) => x.screen === screen);
         r.issues.push(...page_issues); r.pass = !r.issues.length;

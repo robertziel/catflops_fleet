@@ -39,7 +39,7 @@
   --grid: #212731;
   --axis: #2b313c;
   /* The card every block of this page is — gateway.css `.card`'s own radius and inset. */
-  --card-r: 14px;
+  --card-r: var(--radius-card);
   --card-pad: .85rem .9rem;
 
   /* THE VALUE RAMP for the run table: one hue, four tiers, strongest = best. The hue is the
@@ -92,11 +92,10 @@
   --cmp-3: #3987e5;
 
   /* THIS PAGE'S OWN SURFACES (beside gateway.css's): a pressed segment, a selected row and the open run's column, the
-     chart tooltip's ground, a table's row rule. */
+     chart tooltip's ground (a table's row rule is the skin's --row-rule). */
   --chip-on: #2d3440;
   --row-sel: #1d2530;
   --tip: #10151c;
-  --row-rule: #1f242c;
 }
 
 /* ── the header's own line back to the gateway ───────────────────────────── */
@@ -521,7 +520,7 @@ table.runs-t th.num { text-align: right; }
 table.runs-t td { padding: .42rem .65rem; border-bottom: 1px solid var(--row-rule); white-space: nowrap; font-variant-numeric: tabular-nums; }
 table.runs-t tbody tr:last-child > * { border-bottom: 0; }
 table.runs-t tbody tr { cursor: pointer; }
-table.runs-t tbody tr:hover { background: var(--panel-2); }
+table.runs-t tbody tr:hover { background: var(--row-hover); }
 table.runs-t tbody tr[aria-selected="true"] { background: var(--row-sel); }
 table.runs-t tbody tr[aria-selected="true"] td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 table.runs-t td.name { font-family: var(--mono); color: var(--ink); white-space: normal; min-width: 11rem; }

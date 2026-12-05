@@ -58,9 +58,8 @@ auto-detection: a value the file does not state is never filled in.
              Until 2026-12-02 a fleet stated `clusters:` (one of a task's saying `default: true`) and `backends:`;
              both are refused naming their replacement (`RETIRED_FLEET_KEYS`), and
              `python -m vllm_lb.fleet migrate <file>` prints such a file rewritten (fleet_migrate.py).
-  panel:     style — the style the gateway panel opens in for a browser that chose none (operator, 2026-10-31), a key
-             of static/styles/index.json (`panel_styles`); a browser's own choice still wins. Required: a fleet that
-             names none is refused with the line to add.
+  (panel:    retired 2026-12-05 — the panel's look is the gateway's Appearance, runtime state chosen with the
+             Customize switch (vllm_lb/appearance.py), never a deployment fact; refused naming that, RETIRED_FLEET_KEYS.)
 
 A one-host node (control local or none) is started by its own host's deployment, not by tp-rank, so the LB cannot
 read its launch off a launch record of its own — the fleet names it, once:
@@ -102,7 +101,7 @@ from typing import Any, Mapping
 
 import sys
 
-from vllm_lb import kv_dtype, panel_styles, protocols, recipes, yamlfile
+from vllm_lb import kv_dtype, protocols, recipes, yamlfile
 from vllm_lb.cluster import KvOffload
 from vllm_lb.kv_engines import kv_cache
 from vllm_lb.kv_scope import IDLE_MIN_MAX
@@ -496,8 +495,6 @@ class Fleet:
     boxes: Mapping[str, Box]
     servers: Mapping[str, Server]
     backends: Mapping[str, Backend]
-    #: The style the gateway panel opens in for a browser that chose none (`panel.style`; panel_styles.py).
-    panel_style: str
     #: THE GATEWAY'S ROUTES (`load_balancers:`, vllm_lb/load_balancers.py), by name, in the file's order.
     load_balancers: Mapping[str, LoadBalancer] = MappingProxyType({})
     #: THE HEALTH POLICY (`health:`, vllm_lb/health.py): opt-in — None when the file has no block, and the
@@ -596,7 +593,13 @@ RETIRED_FLEET_KEYS = {"blueprints": (BLUEPRINTS_MOVED, "2026-10-30"),
                                   "Fleet board (\"+ Add recipe\" → its boxes → Start, POST /lb/servers {recipe, "
                                   "placements}); each model's tested settings are its recipe's "
                                   "(lb/vllm_lb/library/recipes/<model-id>/recipe.yml) — delete the `presets:` block",
-                                  "2026-12-03")}
+                                  "2026-12-03"),
+                      # THE SKINS REPLACED THE STYLES (2026-12-05): which look every page shows is the gateway's
+                      # Appearance — runtime state an admin changes with the Customize switch, not a deployment fact.
+                      "panel": ("the panel's look is the gateway's Appearance: chosen with the Customize switch in the "
+                                "panel's header (POST /lb/appearance), kept in lb/state/appearance.json, Aurora until "
+                                "someone chooses (lb/vllm_lb/appearance.py) — delete the `panel:` block (`python -m "
+                                "vllm_lb.fleet migrate <file>` prints the file without it)", "2026-12-05")}
 RETIRED_CLUSTER_KEYS = {"blueprint": (BLUEPRINTS_MOVED, "2026-10-30"),
                         # STOP AND REMOVE ARE TWO ACTIONS (operator, 2026-12-03, the accepted board): no third state,
                         # on any server — said here, before a server's kind is read, so every kind says it alike.
@@ -646,19 +649,13 @@ def _unretired(source: str, raw: Any) -> Any:
 
 
 #: The fleet file's top-level keys: what every fleet states, and what it may.
-FLEET_KEYS = ("boxes", "box_groups", "gateway", "servers", "load_balancers", "panel", "memory_free")
+FLEET_KEYS = ("boxes", "box_groups", "gateway", "servers", "load_balancers", "memory_free")
 FLEET_OPTIONAL = ("checkpoints", "health")
 
 
-def _top(source: str, raw: Any) -> str:
-    """The fleet document's top level checked — retired keys refused, the panel's default style named first (every fleet
-    written before 2026-10-31 lacks it, so its refusal carries the line to add), then every key required or known — and
-    the panel's default style returned (`_panel`)."""
+def _top(source: str, raw: Any) -> None:
+    """The fleet document's top level checked — retired keys refused first, then every key required or known."""
     _unretired(source, raw)
-    if isinstance(raw, dict) and "panel" not in raw:
-        raise ValueError(f"{source} names no panel.style — one of {panel_styles.known()}: the style the gateway panel "
-                         f"opens in for a browser that chose none (each browser may still pick its own; vibe keeps the original look). "
-                         f"Add:\npanel:\n  style: glass")
     if isinstance(raw, dict) and "box_groups" not in raw:
         raise ValueError(f"{source} {GROUPS_MISSING}")
     if isinstance(raw, dict) and "memory_free" not in raw:
@@ -669,15 +666,6 @@ def _top(source: str, raw: Any) -> str:
         raise ValueError(f"{source} names no gateway: the box the load balancers run on, one of its boxes — add "
                          f"`gateway: {{box: <name>}}` (its group is the root cluster on the board)")
     _keys(f"{source}: the fleet", raw, FLEET_KEYS, FLEET_OPTIONAL)
-    return _panel(source, raw["panel"])
-
-
-def _panel(source: str, raw: Any) -> str:
-    """THE PANEL BLOCK: `style`, the gateway panel's default style — a key of static/styles/index.json."""
-    if not isinstance(raw, dict):
-        raise ValueError(f"{source}: panel must be a mapping (panel: {{style: <key>}}), got {raw!r}")
-    _keys(f"{source}: panel", raw, ("style",))
-    return panel_styles.check(f"{source}: panel.style", raw["style"])
 
 
 def _text(where: str, v: Any, pattern: re.Pattern | None = None, shape: str = "") -> str:
@@ -2589,7 +2577,7 @@ def parse_fleet(text: str, source: str, library: Mapping[str, HardwareProfile] |
         return loaded[0]
 
     raw = yamlfile.parse(text, source)
-    panel_style = _top(source, raw)
+    _top(source, raw)
     boxes_raw = _named(f"{source}: boxes", raw["boxes"])
     if not boxes_raw:
         raise ValueError(f"{source}: boxes must name at least one box")
@@ -2650,7 +2638,7 @@ def parse_fleet(text: str, source: str, library: Mapping[str, HardwareProfile] |
             raise ValueError(f"{source}: boxes.{b.name} serves, so it needs a label (its GPU lane: what its servers "
                              f"are called)")
     return Fleet(source=source, boxes=MappingProxyType(boxes), servers=MappingProxyType(clusters),
-                 backends=MappingProxyType(backends), panel_style=panel_style,
+                 backends=MappingProxyType(backends),
                  load_balancers=MappingProxyType(load_balancers),
                  health=parse_policy(f"{source}: health", raw["health"]) if "health" in raw else None,
                  box_groups=MappingProxyType(groups), gateway=gateway)
@@ -3097,6 +3085,10 @@ def main(argv: list[str]) -> int:
             print(f"fleet: stated {key}: none — every load balancer states its own endpoint since 2026-12-04; set a "
                   f"port inside lb/.env LB_ENDPOINT_PORTS (or on the board) to give it one", file=sys.stderr)
         for key in done.dropped:
+            if key in RETIRED_FLEET_KEYS:          # a top-level block (step 5): the boot's own words, said once
+                why, since = RETIRED_FLEET_KEYS[key]
+                print(f"fleet: dropped {key}: retired ({since}) — {why.split(' — delete the')[0]}", file=sys.stderr)
+                continue
             print(f"fleet: dropped {key}: retired (2026-12-03) — {RUN_AT_BOOT_RETIRED.split('; ' + MIGRATE)[0]}",
                   file=sys.stderr)
         if done.needs_protocols:

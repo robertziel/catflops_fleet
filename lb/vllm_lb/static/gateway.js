@@ -100,7 +100,7 @@ const scaleColor = (t) => palette.css(palette.hsl('--scale-load', t));
  *  the rate over its target (the best minute recorded at this cluster setup,
  *  `/lb/status.throughput_target`; a ceiling's peak for a share) or, with none, over the graph's own
  *  peak. Grey under 40 % of the target, blue around 40 %, a glowing bright blue from 80 % up — the eye finds the
- *  minutes that reached the target and ignores the rest. The style's `--scale-rate` token. */
+ *  minutes that reached the target and ignores the rest. The skin's `--scale-rate` token. */
 const rateColor = (t) => palette.css(palette.hsl('--scale-rate', t));
 
 /** A rate at this share of its target or better GLOWS: its figure and line get a halo of their colour — in a style
@@ -110,7 +110,7 @@ const styleGlows = () => Number(palette.token('--glow')) > 0;
 
 /** THE SCALE FOR A QUEUE, against the engine's CONCURRENCY (max_num_seqs): red when nearly empty (the
  *  pair is starved), green when about as deep as the concurrency, red again at three times it (work
- *  piles up in the waiting line). Without a concurrency to read against, a queue is a load. The style's
+ *  piles up in the waiting line). Without a concurrency to read against, a queue is a load. The skin's
  *  `--scale-queue` token, its t in multiples of the concurrency. */
 const queueColor = (depth, concurrency) => palette.css(palette.hsl('--scale-queue', depth / concurrency));
 
@@ -5369,7 +5369,7 @@ function renderBusy() {
 // control back when a card is ADDED to #lb-backends. So each card is built once and kept — only its
 // insides are repainted — and the control, with any keyboard focus on it, survives every poll.
 
-/** An idle core is grey (the style's --core-idle), not the scale's blue: under 10 % it reads as "not in use",
+/** An idle core is grey (the skin's --core-idle), not the scale's blue: under 10 % it reads as "not in use",
  *  and only a core doing real work takes a colour (the app's `CoreMatrix.color`). */
 const CORE_IDLE = 10;
 const coreColour = (pct) => (pct < CORE_IDLE
@@ -8162,9 +8162,9 @@ if ($('swarm-cap')) {
     if (el.value === CUSTOM && custom) custom.focus();
   });
 }
-// A STYLE SWITCH (styles.js) changes the tokens every computed colour reads (palette.js): the page is drawn again
+// A SKIN CHANGE (skin.js: a pick in the Customize switch, a save, the system's light/dark under Auto) changes the tokens every computed colour reads (palette.js): the page is drawn again
 // from the status it has, not three seconds later from the next poll.
-document.addEventListener('fleet:style', () => { if (lastStatus) renderStatus(lastStatus); });
+document.addEventListener('fleet:skin', () => { if (lastStatus) renderStatus(lastStatus); });
 // A graph's reference label is placed in the graph's own pixels, so a new width places it again.
 window.addEventListener('resize', () => placeMarks());
 // No EventSource (the node harnesses that load this file, tests/*.node.js): the page cannot follow the gateway, and

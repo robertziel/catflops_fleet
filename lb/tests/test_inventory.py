@@ -47,7 +47,6 @@ else:
 
 def fleet_text(a_images: str, b_images: str, a_models: str = "/srv/models", b_models: str = "/srv/models") -> str:
     return f"""
-panel: {{style: vibe}}
 gateway: {{box: gateway}}
 memory_free: {{ram_gib: 5, vram_gib: 0.5}}
 boxes:

@@ -1,13 +1,14 @@
-"""EVERY LOOK OF THE PANEL IS A TOKEN (operator, 2026-10-30: "Add switch between styles"): a style re-values tokens, so a
-literal written into a rule is a part of the panel no style can reach — the default ("Vibe coded") would be the only
-look it has.
+"""EVERY LOOK OF THE PANEL IS A TOKEN (operator, 2026-10-30: "Add switch between styles"; 2026-12-05: the skins): a skin
+re-values tokens, so a literal written into a rule is a part of the panel no skin can reach.
 
-  COLOURS         no hex, rgb()/rgba()/hsl()/hsla() of numbers, or bare "r, g, b" triplet outside a `:root` token
-                  block, in any of the panel's stylesheets. (A triplet is how a hue is tinted: rgba(var(--ok-rgb), .15).)
+  COLOURS         no hex, rgb()/rgba()/hsl()/hsla() of numbers, or bare "r, g, b" triplet outside a token block — a
+                  `:root` block, or skins.css's light base block (`:root[data-skin="light"]`) — in any of the panel's
+                  stylesheets. (A triplet is how a hue is tinted: rgba(var(--ok-rgb), .15).)
   TYPE AND SHAPE  in the gateway page's sheets (gateway.css, layout.css, recorder.css) a font family, a font size and
                   a border radius are tokens too: var(), or `inherit`, an em ratio, 0 or 50 % — geometry, not style.
-  WHAT JS READS   the default style defines every token palette.js reads; tests/palette.node.js proves its scales are
-                  the colours gateway.js computed before styles existed.
+  WHAT JS READS   gateway.css's block defines every token palette.js reads (or derives it from a skin's colour);
+                  tests/palette.node.js proves a dark skin's scales are the colours gateway.js computed before styles.
+  EVERY SHEET     the guard reads every stylesheet the static dir ships (a new sheet is guarded without being listed).
 """
 from __future__ import annotations
 
@@ -17,11 +18,14 @@ import re
 import pytest
 
 from tests.palette_tokens import root_tokens, rules_flat, strip_comments
+from vllm_lb import skins
 
 STATIC = pathlib.Path(__file__).resolve().parent.parent / "vllm_lb" / "static"
-COLOUR_SHEETS = ("gateway.css", "layout.css", "recorder.css", "benchmarks.css", "sessions.css", "health.css",
-                 "fleet_board.css", "recipe_runner.css")
-TYPE_SHEETS = ("gateway.css", "layout.css", "recorder.css", "health.css", "fleet_board.css", "recipe_runner.css")
+COLOUR_SHEETS = tuple(sorted(p.name for p in STATIC.glob("*.css")))
+TYPE_SHEETS = ("gateway.css", "layout.css", "recorder.css", "health.css", "fleet_board.css", "recipe_runner.css",
+               "skins.css", "customize.css")
+#: The selectors whose declarations ARE tokens: the panel's own block, and the light base's.
+TOKEN_BLOCKS = (":root", ':root[data-skin="light"]')
 
 HEX = re.compile(r"#[0-9a-fA-F]{3,8}\b")
 COLOUR_FN = re.compile(r"\b(?:rgba?|hsla?|hwb|oklch|lab|lch)\(\s*[\d.]")
@@ -30,7 +34,7 @@ TRIPLET = re.compile(r"(?<![\w.#-])\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?=\s*(?:[
 
 def outside_tokens(name: str):
     for selector, decls in rules_flat((STATIC / name).read_text()):
-        if selector == ":root":
+        if selector in TOKEN_BLOCKS or selector == "@font-face":   # a face's declaration names it: no style
             continue
         for prop, value in decls:
             yield selector, prop, value
@@ -65,10 +69,11 @@ def test_type_and_radius_are_tokens(name):
     assert not bad, f"{name}: a type size, family or radius written as a literal: {bad[:6]}"
 
 
-def test_the_default_style_defines_what_palette_js_reads():
+def test_the_token_block_defines_what_palette_js_reads():
     t = root_tokens((STATIC / "gateway.css").read_text())
-    for name in ("--scale-space", "--scale-load", "--scale-rate", "--scale-queue", "--core-idle", "--panel-2"):
+    for name in ("--scale-space", "--scale-load", "--scale-rate", "--scale-queue", "--core-idle"):
         assert name in t, f"gateway.css :root does not define {name} (palette.js reads it)"
+    assert "--panel-2" in skins.TOKENS, "--panel-2 (palette.js reads it) is a skin's: every base sets it"
     assert t["--scale-space"] == "hsb"
     js = strip_comments((STATIC / "palette.js").read_text())
     assert not HEX.search(js) and not re.search(r"\bhsla?\(\s*\d", js), "palette.js holds no colour of its own"

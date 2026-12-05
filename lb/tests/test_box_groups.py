@@ -14,7 +14,6 @@ from tests import fleet_files
 from vllm_lb.fleet import Roce, parse_fleet
 
 GROUPED = """
-panel: {style: vibe}
 gateway: {box: gw}
 memory_free: {ram_gib: 5, vram_gib: 0.5}
 boxes:

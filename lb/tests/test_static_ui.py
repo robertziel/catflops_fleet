@@ -50,8 +50,8 @@ def test_the_root_serves_the_gateway_page(proxy):
 
 def test_the_mark_is_silver_on_the_dark_panel(proxy):
     # Operator 2026-10-28: "Use silver logo on dark mode", "similar colors to CPU svg icon IDLE with little sparks on
-    # some CPUs" -- in the default ("Vibe coded") style, whose tokens are gateway.css's :root (a light style re-values
-    # them, styles/*.css).
+    # some CPUs" -- in a dark skin, whose mark tokens are gateway.css's :root (a light skin re-values them,
+    # skins.css's light block).
     css = get(proxy, "/gateway.css")[2]
     assert b"--brand-mark: #B1B8C0;" in css and b"--brand-mark-idle: #8B949E;" in css
     assert b".mark-cat { fill: var(--brand-mark); }" in css

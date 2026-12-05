@@ -115,7 +115,7 @@ ok(api.columnHeads(status(A, view('node-b', 'off'))).map((b) => b.server).join()
   ok(/\.conn #status-text \{ min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/.test(css), 'the status words shrink');
   const phone = css.slice(css.indexOf('@media (max-width: 480px) { .conn #status-text'));
   ok(/clip: rect\(0 0 0 0\)/.test(phone.slice(0, 200)) && /\.lb-stale:not\(\[hidden\]\) \{ display: block; \}/.test(phone.slice(0, 260)), 'on a phone they step aside, and a stale page still says why');
-  ok(/:is\(\.ly-open, \.st-open, \.page-link\) \{ max-width: 36vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/.test(phone.slice(0, 600)), 'the header buttons shrink on a phone');
+  ok(/:is\(\.ly-open, \.page-link\) \{ max-width: 36vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/.test(phone.slice(0, 600)), 'the header buttons shrink on a phone');
 }
 console.log(`ok · ${checks} checks`);
 
