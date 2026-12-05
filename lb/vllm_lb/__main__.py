@@ -176,7 +176,20 @@ def main() -> int:
         from vllm_lb import inventory as inv
         store_remote = inv.Remote(key_path=cfg.cluster_ssh_key, known_hosts=cfg.cluster_known_hosts)
         # THE STORE SURVEY (Phase A F2): each box's models store asked at the standard paths on every contact
+        # A BOX SWITCHED OFF, AND ITS RETURN (box_power.py): the power panel's executed poweroff marks it off; a boot
+        # seen at a contact starts its servers still wished up (the servers API, once the proxy exists: `booted`)
+        from vllm_lb.box_power import BoxPower
+        box_power = BoxPower(os.path.join(state_dir(cfg), "power.json"))
+        events.subscribe(box_power.hear)
+        booted: list = []
+
+        def contact(box: str, boot_id: str) -> None:
+            if box_power.contact(box, boot_id):
+                log.info("[boxes] %s booted (boot id %s): its servers still wished up start again", box, boot_id or "?")
+                for fn in booted:
+                    fn(box)
         box_setup = BoxSetup(cfg.fleet, Ledger(state_dir(cfg)), key_path=cfg.cluster_ssh_key,
+                             contact=contact,
                              known_hosts=cfg.cluster_known_hosts,
                              heard=lambda box: telemetry_heard(hw.snapshot(), box),
                              survey=lambda fleet, box: inv.survey_models(store_remote, inv.inventory_of(cfg), fleet,
@@ -199,6 +212,9 @@ def main() -> int:
     # The parts built from the fleet here that read it again after a live fleet swap (POST /lb/fleet/reload).
     proxy.fleet_followers += [hw.follow, monitor.follow]
     proxy.box_setup = box_setup
+    if box_setup is not None:
+        proxy.box_power = box_power
+        booted.append(proxy.servers_api.box_booted)
     if box_setup is not None:
         proxy.fleet_followers.append(box_setup.follow)
     # THE GATEWAY'S APPLIER for its one-box recipe servers (node_remote.py): the node applier's one pass, run on each

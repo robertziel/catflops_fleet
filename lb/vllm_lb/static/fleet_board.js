@@ -856,11 +856,12 @@ function renderFleetBoard() {
 
 /** One write through the API: its answer, or the refusal in the API's own words in the bar (red, FB_SAY_BAD_MS).
  *  The board is read again either way. */
-/** A refusal the operator may override (`overridable`, its `warnings`): asked once — true to send it again anyway. */
-function overridableAsk(err) {
-  if (!err || err.overridable !== true) return false;
-  const warn = (err.warnings || []).filter((w) => w && w !== err.message);
-  return window.confirm(`${err.message}${warn.length ? `\n\n${warn.join('\n')}` : ''}\n\nStart anyway?`);
+/** What a refusal the operator may override (`overridable`) is sent again with — NO dialog (operator 2026-12-05:
+ *  "just info, not alert"; the warning is a hover title on the place and its button): a drop waits for its place to be
+ *  free (inform.WAIT), a switch starts anyway. null: not overridable, said as a refusal. */
+function overridableRetry(err, isDrop) {
+  if (!err || err.overridable !== true) return null;
+  return isDrop ? 'wait' : 'anyway';
 }
 
 /** The warnings a Start went past, said after its own words. */
@@ -878,10 +879,16 @@ async function fbSend(method, url, body, okText, onRefused) {
     const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body == null ? undefined : JSON.stringify(body) });
     try { j = await r.json(); } catch (e) { /* no body */ }
     ok = r.ok;
-    // INFORM, NEVER REFUSE (lb inform.py): a guard's refusal the operator may override is asked once, and sent again
-    // with `anyway: true` on yes — the warnings then travel in the answer
-    if (!ok && method === 'POST' && body && !body.anyway && overridableAsk(j && j.error)) {
-      return fbSend(method, url, Object.assign({}, body, { anyway: true }), okText, onRefused);
+    // INFORM, NEVER REFUSE (lb inform.py): a guard's refusal the operator may override is sent again at once — a drop
+    // (POST /lb/servers) waits for its place, a switch starts anyway; the warnings travel in the answer
+    if (!ok && method === 'POST' && body && !body.anyway && !body.wait) {
+      const choice = overridableRetry(j && j.error, url === '/lb/servers');
+      if (choice) return fbSend(method, url, Object.assign({}, body, { [choice]: true }), okText, onRefused);
+    }
+    if (ok && j && j.waiting) {
+      fbSay('Queued — starts once the box is free');
+      fbRefresh();
+      return j;
     }
     if (!ok) refused(Object.assign({}, (j && j.error) || {}, { message: (j && j.error && j.error.message) || `${method} ${url} answered HTTP ${r.status}` }));
     else if (okText) fbSay((typeof okText === 'function' ? okText(j) : okText) + warnedText(j), !!(j && j.warnings && j.warnings.length));

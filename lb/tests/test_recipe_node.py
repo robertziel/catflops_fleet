@@ -188,6 +188,31 @@ def test_a_box_that_cannot_be_reached_refuses_the_intent_naming_it(fleet, box, m
     assert plan.state == "failed" and "node-1" in plan.detail, plan
 
 
+def test_an_intent_refused_because_its_box_was_unreachable_is_applied_once_the_box_answers(fleet, box, monkeypatch):
+    """A box switched off refuses the intent it could not hear (above) — but that is not the intent APPLIED: the next
+    pass after the box answers applies it (operator 2026-12-05: a server removed while its box was off stayed `failed`
+    for ever, its removal waiting on an `off` that never came)."""
+    write_intent(box, state=nc.DOWN)
+    monkeypatch.setenv("FAKE_SSH_DOWN", "1")
+    a = applier(box, fleet)
+    assert a.pass_one("tf")["applied"]["refused"]
+    monkeypatch.delenv("FAKE_SSH_DOWN")
+    report = a.pass_one("tf")
+    assert report["applied"]["refused"] == "" and report["applied"]["exit"] == 0, report["applied"]
+    [stop] = composes(box)
+    assert stop[-2:] == ["stop", "node"], stop
+
+
+def test_an_intent_the_box_refused_itself_is_never_applied_again(fleet, box, monkeypatch):
+    """Only an UNREACHED box is asked again: a refusal the box gave (here an unsafe render) stands until a new intent."""
+    from vllm_lb import fleet as fleet_mod
+    write_intent(box)
+    monkeypatch.setattr(fleet_mod, "node_env", lambda *a, **k: ["EDGE_NODE_MAX_MODEL_LEN=$(reboot)"])
+    a = applier(box, fleet)
+    first = a.pass_one("tf")["applied"]
+    assert first["refused"] and a.pass_one("tf")["applied"]["done_at"] == first["done_at"]
+
+
 def test_a_box_box_setup_has_not_passed_runs_nothing(fleet, box):
     write_intent(box)
     why = "box node-1 has not been set up yet (its first contact is pending)"

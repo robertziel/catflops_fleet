@@ -233,8 +233,12 @@ def apply(intent: dict, *, host, render, name: str, publish: str, state_dir: Pat
     try:
         lines = render(intent["launch"])
         running = (container_state(name, host) or {}).get("status") in ("running", "restarting")
-    except (ValueError, Unreachable) as exc:
+    except ValueError as exc:
         out.update(refused=str(exc), done_at=time.time())
+        return out
+    except Unreachable as exc:
+        # UNREACHED, not refused by the box: the intent was never heard, so the next pass asks again (`pass_on`)
+        out.update(refused=str(exc), done_at=time.time(), unreached=True)
         return out
     if running and not intent["force"]:
         count, how = in_flight(publish, fetch)
@@ -260,7 +264,7 @@ def apply(intent: dict, *, host, render, name: str, publish: str, state_dir: Pat
         out.update(exit=None, stderr=f"up.sh {target} did not finish in {nc.UP_TIMEOUT_S} s: "
                                      f"{tail[-nc.STDERR_TAIL_CHARS:]}")
     except Unreachable as exc:
-        out.update(exit=None, stderr=str(exc)[-nc.STDERR_TAIL_CHARS:])
+        out.update(exit=None, stderr=str(exc)[-nc.STDERR_TAIL_CHARS:], unreached=True)
     # The container's RestartCount right after the command: a node that crash-loops after its intent reads `running`
     # between attempts, and only this count, grown, says so (cluster.plan_local).
     try:
@@ -355,7 +359,10 @@ def pass_on(host, render, *, name: str, publish: str, state_dir: Path, now: floa
         intent = None
         applied = {"id": None, "at": None, "state": None, "force": None, "done_at": now, "exit": None,
                    "stderr": "", "refused": f"{nc.INTENT}: {exc}"}
-    if intent is not None and not nc.same_intent(intent, applied):
+    # AN INTENT ITS BOX NEVER HEARD (`unreached`: off, partitioned, box setup pending) is not applied: every pass —
+    # the heartbeat's pace — asks again, so a stop sent while the box was off lands once it answers (operator
+    # 2026-12-05: a removed server stayed `failed` for ever). A refusal the box itself gave stands until a new intent.
+    if intent is not None and (not nc.same_intent(intent, applied) or (applied or {}).get("unreached")):
         applied = apply(intent, host=host, render=render, name=name, publish=publish, state_dir=state_dir,
                         previous=applied, fetch=fetch)
     unreachable, log_why = "", ""

@@ -618,13 +618,15 @@ class ImageStep:
                 self._build_sh(job, "storing", f"storing the image in {head}'s images store", engine, build, accelerator,
                                "store", fleet.boxes[head].ssh, images)
             elif s["phase"] == placement.STORE:
-                self._build_sh(job, "storing", f"storing the image in {head}'s images store", engine, build, accelerator,
-                               "store", fleet.boxes[head].ssh, images)
+                # on the head, or on the fleet box the image is sent from (placement `_fleet_source`)
+                at = s["box"]
+                self._build_sh(job, "storing", f"storing the image in {at}'s images store", engine, build, accelerator,
+                               "store", fleet.boxes[at].ssh, store_dir(fleet, at, "images"))
             elif s["phase"] == placement.LOAD:
                 self._load(job, head, s["path"])
             else:
                 for one in [x for x in steps if x["phase"] == placement.SEND]:
-                    self._send(job, head, one["box"], one["path"], one["bytes"])
+                    self._send(job, one.get("from", head), one["box"], one["path"], one["bytes"])
                     done.add((placement.SEND, one["box"]))
         raise StepFailed(f"the image still does not reach every box of {', '.join(boxes)} after building, storing "
                          f"and sending it")

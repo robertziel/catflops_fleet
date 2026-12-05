@@ -270,7 +270,7 @@ class ServersApi:
                                                          f"read at GET /lb/board")
         body = self._body(h, "a drop (POST /lb/servers)", ("recipe",), ("group", "box", "target", "load_balancer",
                                                                          "placements"),
-                          nullable=("load_balancer",), lists=("placements",), flags=(inform.ANYWAY,))
+                          nullable=("load_balancer",), lists=("placements",), flags=(inform.ANYWAY, inform.WAIT))
         if body is None:
             return None
         places = self._places(h, body)
@@ -284,16 +284,98 @@ class ServersApi:
         if why:
             return h.send_json(503, {"error": {"type": "box_unreachable", "kind": kind_of(why),
                                                "box": getattr(why, "box", None), "message": why}})
+        if body.get(inform.ANYWAY) and body.get(inform.WAIT):
+            return _refuse(h, 400, "invalid_request", f"`{inform.ANYWAY}` starts it now, `{inform.WAIT}` once the box is "
+                                                      f"free: not both")
         with self.run.lock:
-            if "placements" in body:
-                status, answer = self._start_many(h, body["recipe"], places, body.get("load_balancer", BY_RULE),
-                                                  anyway=body.get(inform.ANYWAY, False))
-            else:
-                status, answer = self._start_from_recipe(h, body["recipe"], places[0]["group"], places[0].get("box"),
-                                                         load_balancer=body.get("load_balancer", BY_RULE),
-                                                         target=places[0].get("target"),
-                                                         anyway=body.get(inform.ANYWAY, False))
+            status, answer = self._start_asked(h, body, places)
+            if body.get(inform.WAIT) and status == 409 and answer.get("error", {}).get("overridable"):
+                status, answer = self._queue(body, places, answer["error"])
         return h.send_json(status, answer)
+
+    def _start_asked(self, h, body: dict, places: list[dict]) -> tuple[int, dict]:
+        """A drop's places started (see the module) — under the run's lock; `h` None for the tick's own start of a
+        waiting one."""
+        if "placements" in body:
+            return self._start_many(h, body["recipe"], places, body.get("load_balancer", BY_RULE),
+                                    anyway=body.get(inform.ANYWAY, False))
+        return self._start_from_recipe(h, body["recipe"], places[0]["group"], places[0].get("box"),
+                                       load_balancer=body.get("load_balancer", BY_RULE),
+                                       target=places[0].get("target"), anyway=body.get(inform.ANYWAY, False))
+
+    # ── waiting starts (inform.WAIT) ──────────────────────────────────────────────────────────────
+
+    def _waiting_dir(self) -> str:
+        return os.path.join(os.path.dirname(self._servers_dir()), "waiting_starts")
+
+    def _queue(self, body: dict, places: list[dict], error: dict) -> tuple[int, dict]:
+        """A Start a guard warns about, queued until its place is free (202): the request as asked (without `wait`),
+        and the warning it waits on."""
+        from vllm_lb.atomic import write_json
+        os.makedirs(self._waiting_dir(), exist_ok=True)
+        wid = f"{int(self.clock() * 1000)}-{body['recipe']}"
+        asked = {k: v for k, v in body.items() if k != inform.WAIT}
+        item = {"id": wid, "recipe": body["recipe"], "body": asked, "places": places, "asked_at": self.clock(),
+                "waits_on": error.get("warnings") or [error.get("message", "")], "error": ""}
+        write_json(os.path.join(self._waiting_dir(), wid + ".json"), item)
+        log.info("[servers] start of %s queued until its place is free: %s", body["recipe"], "; ".join(item["waits_on"]))
+        self.proxy.hub.notify_change()
+        return 202, {"waiting": item}
+
+    def waiting(self) -> list[dict]:
+        """Every queued Start, oldest first — the board's `waiting` (one that cannot be read is said as `error`)."""
+        out = []
+        d = self._waiting_dir() if self.run is not None else None
+        if d is None or not os.path.isdir(d):
+            return out
+        for f in sorted(os.listdir(d)):
+            if not f.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(d, f), encoding="utf-8") as fh:
+                    out.append(json.load(fh))
+            except (OSError, ValueError) as exc:
+                out.append({"id": f[:-5], "recipe": None, "error": f"{f} cannot be read ({exc})", "waits_on": []})
+        return out
+
+    def cancel_waiting(self, h, wid: str) -> None:
+        """DELETE /lb/waiting-starts/<id>: a queued Start dropped — 404 when there is none."""
+        h.read_body()
+        if h.command != "DELETE":
+            return _refuse(h, 405, "method_not_allowed", f"{h.command} /lb/waiting-starts/{wid}: only DELETE drops a "
+                                                         f"queued start")
+        path = os.path.join(self._waiting_dir(), os.path.basename(wid) + ".json")
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            return _refuse(h, 404, "not_found", f"no queued start {wid!r}")
+        log.info("[servers] queued start %s dropped", wid)
+        self.proxy.hub.notify_change()
+        return h.send_json(200, {"dropped": wid})
+
+    def _start_waiting(self) -> None:
+        """The tick's turn for every queued Start: tried as asked; started → dropped from the queue; a guard still
+        warning → kept, its warning refreshed; any other refusal → kept with its `error`, never retried blindly."""
+        from vllm_lb.atomic import write_json
+        for item in self.waiting():
+            if item.get("recipe") is None or item.get("error"):
+                continue
+            path = os.path.join(self._waiting_dir(), item["id"] + ".json")
+            with self.run.lock:
+                status, answer = self._start_asked(None, item["body"], item["places"])
+            err = answer.get("error", {}) if isinstance(answer, dict) else {}
+            if status in (200, 201, 202) and not err:
+                os.unlink(path)
+                log.info("[servers] queued start %s started: its place is free", item["id"])
+            elif err.get("overridable"):
+                waits = err.get("warnings") or [err.get("message", "")]
+                if waits != item.get("waits_on"):
+                    write_json(path, {**item, "waits_on": waits})
+                continue
+            else:
+                write_json(path, {**item, "error": err.get("message") or f"HTTP {status}"})
+                log.error("[servers] queued start %s refused: %s", item["id"], err.get("message"))
+            self.proxy.hub.notify_change()
 
     #: The keys of one place in `placements`.
     PLACE_KEYS = ("group", "box", "target")
@@ -379,6 +461,10 @@ class ServersApi:
             record.record(report)
             if report.why:
                 unanswered.append((b, report.why))
+        # THE FLEET'S OTHER BOXES OF THIS CARD TYPE, asked too (placement.source_boxes): one holding the image is where
+        # it is sent from, never built. One that does not answer is no source — it refuses nothing here.
+        for b in (placement.source_boxes(self.run.cfg.fleet, target, boxes) if tag is not None else ()):
+            record.record(self.prober.probe(self.run.cfg.fleet, b, [item] if item else [], docker_tags=[tag]))
         # a causes.Why of kind unreachable, about the first box that did not answer (the board names it in one line)
         return (Why("; ".join(w for _, w in unanswered) + " — what it holds is not known, so nothing was written or "
                     "started", "unreachable", unanswered[0][0]) if unanswered else "")
@@ -815,6 +901,32 @@ class ServersApi:
                                                         f"failed or stalled server is retried")
         return self.proxy._switch_body(h, {"enabled": True, "restart": True}, name)
 
+    def box_booted(self, box: str) -> list[str]:
+        """BOX `box` BOOTED (box_power.py: a new boot id, or back after the panel switched it off): every server on it
+        whose stored wish is still up is asked up again — the switch's own restart, as a retry is — so a server the
+        shutdown killed comes back with no Start. One being provisioned is its job's; one whose restart is refused
+        says so in the log. The servers asked."""
+        from vllm_lb.cluster_run import _box_names
+        asked = []
+        if self.run is None:
+            return asked
+        for c in list(self.run.cfg.clusters):
+            name = c.name
+            server = self.run.cfg.fleet.servers.get(name) if self.run.cfg.fleet is not None else None
+            if server is None or box not in _box_names(server) or not self.run.wants_up(name):
+                continue
+            if self.provisioner.phase(name) is not None:
+                continue
+            kept = _Kept(None)
+            self.proxy._switch_body(kept, {"enabled": True, "restart": True}, name)
+            if kept.status in (200, 202):
+                asked.append(name)
+                log.info("[servers] %s started again: %s booted", name, box)
+            else:
+                log.warning("[servers] %s not started again after %s booted: %s", name, box,
+                            (kept.body or {}).get("error", {}).get("message", kept.body))
+        return asked
+
     def label(self, h, name: str) -> None:
         """POST /lb/servers/<n>/label {label} — its board name, saved to the fleet file; in place, no restart."""
         body = self._body(h, f"a label (POST /lb/servers/{name}/label)", ("label",))
@@ -868,6 +980,7 @@ class ServersApi:
         if self.run is None or self.proxy.fleet_store is None:
             return
         self.provisioner.tick()
+        self._start_waiting()
         now = self.clock() if now is None else now
         for name in [c.name for c in self.run.cfg.clusters]:
             p = self.pending(name)

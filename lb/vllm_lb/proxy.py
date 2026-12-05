@@ -42,7 +42,7 @@ import urllib.parse
 from dataclasses import asdict, dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from vllm_lb import (events, health, inform, messages_via_chat, multipart, panel_styles, prompt_count, protocols, roles, router,
+from vllm_lb import (affinity, events, health, inform, messages_via_chat, multipart, panel_styles, prompt_count, protocols, roles, router,
                      status_delta, topology, websearch)
 from vllm_lb.bench import BenchStore
 from vllm_lb.benchswarm import CAP_MIN_RANGE, BenchSwarm, SwarmRefused
@@ -268,7 +268,7 @@ class _Turn:
     `kill_answered`, set where the relay or a hold acted on it (the client told, the engine's connection closed). A
     kill that lands after the turn ended on its own leaves `kill_answered` False: its outcome stays its own."""
     __slots__ = ("method", "path", "client", "started", "backend", "sent", "holding",
-                 "id", "started_at", "client_kind", "client_detail", "session", "facts", "box", "sent_at",
+                 "id", "started_at", "client_kind", "client_detail", "session", "conversation", "facts", "box", "sent_at",
                  "first_at", "last_at", "keepalives", "tap", "status", "error", "client_gone", "ended",
                  "anthropic_sse", "killed", "kill_answered", "counted", "priority", "requeue", "committed",
                  "_upstream", "_lock")
@@ -286,6 +286,8 @@ class _Turn:
         self.client_kind, self.client_detail = request_queue.client_of(
             headers.get("User-Agent") if headers is not None else None)
         self.session = request_queue.session_of(headers, body)
+        #: the conversation it belongs to (affinity.key_of): its next turn is preferred onto the box this one used
+        self.conversation = affinity.key_of(self.session, body)
         self.facts = request_queue.request_facts(body)
         self.box: str | None = None
         self.sent_at: float | None = None
@@ -1100,6 +1102,8 @@ class Proxy:
         self.fleet_followers: list = []
         #: THE GATEWAY'S BOX SETUP (box_setup.BoxSetup) — /lb/status `box_setup`; None without a fleet file.
         self.box_setup = None
+        #: what the gateway knows of each box's power (box_power.py; main sets it with box setup) — None without
+        self.box_power = None
         #: How many requests each load balancer routed and refused in this run (`/lb/status.load_balancers`).
         self._lb_routed: collections.Counter = collections.Counter()
         self._lb_refused: collections.Counter = collections.Counter()
@@ -1113,6 +1117,8 @@ class Proxy:
         #: THE FLEET BOARD'S SERVER WRITES (vllm_lb/servers_api.py): a recipe dropped on a lane, a bin with its Undo,
         #: retry, label, move — and the removal deadline it keeps after every cluster tick (`run.loops.followers`).
         self.servers_api = ServersApi(self)
+        #: which backend last served each conversation (affinity.py): the router prefers it while it has room
+        self.affinity = affinity.Affinity()
         if run is not None:
             run.loops.followers.append(self.servers_api.tick)
         #: The LAN hardware listener (`hw.HwCollector`), or None when it never started. The
@@ -2237,6 +2243,9 @@ class Proxy:
         # THE FLEET BOARD (servers_api.py, board.py): a server started from a recipe, and the board's one document.
         if path == "/lb/servers":
             return self.servers_api.create(h)
+        # A QUEUED START (inform.WAIT): dropped before its place is free
+        if path.startswith("/lb/waiting-starts/"):
+            return self.servers_api.cancel_waiting(h, path[len("/lb/waiting-starts/"):])
         if path == "/lb/board":
             return board.request(self, h)
         # A BOX'S FOLDERS (box_storage.py): the board's box drawer writes where models and images are kept on it.
@@ -3722,7 +3731,8 @@ class Proxy:
         while (left := deadline - time.monotonic()) > 0 and turn.killed is None:
             time.sleep(min(_CLAIM_POLL_S, left))
             snap, backend = self.hub.route(turn, lambda s: router.choose(
-                s, self.cfg, exclude=frozenset(excluded), **route.asks(), catalog=self.catalog))
+                s, self.cfg, exclude=frozenset(excluded), **route.asks(), catalog=self.catalog,
+                prefer=self.affinity.prefer(turn.conversation)))
             if backend is not None or not snap.db_ok:
                 return backend
         return None
@@ -3843,7 +3853,8 @@ class Proxy:
                 if self._draining:
                     return None, _DRAINING        # still holding: the drain does not wait for it
                 _, backend = self.hub.route(turn, lambda s: router.choose(
-                    s, cfg, exclude=frozenset(excluded), **route.asks(), catalog=self.catalog))
+                    s, cfg, exclude=frozenset(excluded), **route.asks(), catalog=self.catalog,
+                    prefer=self.affinity.prefer(turn.conversation)))
                 if backend is not None:
                     turn.holding = False          # in flight from here on: a drain waits for it
             if backend is not None:
@@ -3959,7 +3970,8 @@ class Proxy:
             if turn.killed is not None:
                 return self._answer_killed(h, turn)
             snap, backend = self.hub.route(turn, lambda s: router.choose(
-                s, self.cfg, exclude=frozenset(excluded), **route.asks(), catalog=self.catalog))
+                s, self.cfg, exclude=frozenset(excluded), **route.asks(), catalog=self.catalog,
+                prefer=self.affinity.prefer(turn.conversation)))
             if inference and not tried:
                 # STARVED ADMISSION, decided on the first choice for this request: nothing
                 # leased (shape 1), or settling for a demoted vLLM while the broker reports a box
@@ -4012,6 +4024,8 @@ class Proxy:
                     return h.send_json(400, _anthropic_error("invalid_request_error",
                                                              "/v1/messages takes a JSON object"))
             turn.backend = backend.url
+            if inference:
+                self.affinity.served(turn.conversation, backend.url)
             turn.box = backend.box or self._cluster_boxes(backend)
             turn.sent_at = time.monotonic()
             out_body = body

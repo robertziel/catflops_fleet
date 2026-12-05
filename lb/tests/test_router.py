@@ -132,3 +132,25 @@ def test_a_vllm_with_unknown_served_models_leaves_the_model_alone():
     b = vllm("box-a-gpu", "http://a:8000", served=())
     body = {"model": "x"}
     assert rewrite_model(body, b, cfg()) is body
+
+
+# ── THE CACHE STAYS WITH ITS CONVERSATION (operator 2026-12-05: "send each conversation's next turn back to the box
+# that already holds its cache, and use the other box only when that one is full") ──────────────────────────────────
+
+def test_a_preferred_backend_with_room_takes_the_turn_over_a_less_loaded_one():
+    s = snap([vllm("box-a-gpu", "http://a:8000", inflight=1), vllm("box-b-gpu", "http://b:8000", inflight=0)])
+    assert choose(s, cfg()).url == "http://b:8000"
+    assert choose(s, cfg(), prefer="http://a:8000").url == "http://a:8000"
+
+
+def test_a_full_preferred_backend_gives_the_turn_to_one_with_room():
+    s = snap([vllm("box-a-gpu", "http://a:8000", inflight=3), vllm("box-b-gpu", "http://b:8000", inflight=1)])
+    assert choose(s, cfg(), prefer="http://a:8000").url == "http://b:8000"
+
+
+def test_a_preferred_backend_that_is_gone_tried_or_not_offered_is_no_preference():
+    s = snap([vllm("box-a-gpu", "http://a:8000", inflight=1), vllm("box-b-gpu", "http://b:8000", inflight=0)])
+    assert choose(s, cfg(), prefer="http://gone:8000").url == "http://b:8000"
+    assert choose(s, cfg(), prefer="http://a:8000", exclude=frozenset({"http://a:8000"})).url == "http://b:8000"
+    down = snap([vllm("box-a-gpu", "http://a:8000", live=False), vllm("box-b-gpu", "http://b:8000")])
+    assert choose(down, cfg(), prefer="http://a:8000").url == "http://b:8000"

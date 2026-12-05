@@ -264,11 +264,12 @@ def image_steps(recipe, target, boxes, *, fleet, inventory: inv.Inventory, pins_
         return [{"what": "image", "phase": BUILD, "box": head, "image": None, "item": None, "path": None,
                  "bytes": None, "why": str(exc), "refused": str(exc), "refused_kind": "no_image"}]
 
-    def step(phase: str, box: str, bytes_=None, path=None, why="", refused="") -> dict:
-        # `refused_kind`: the refusal's machine kind (causes.py), stated beside its sentence for the board's label
+    def step(phase: str, box: str, bytes_=None, path=None, why="", refused="", source=None) -> dict:
+        # `refused_kind`: the refusal's machine kind (causes.py), stated beside its sentence for the board's label;
+        # `from`: the box whose images store a send reads (absent: the head's)
         refused = no_pin or refused
         return {"what": "image", "phase": phase, "box": box, "image": tag, "item": item.key if item else None,
-                "path": path, "bytes": bytes_, "why": why,
+                "path": path, "bytes": bytes_, "why": why, **({"from": source} if source else {}),
                 **({"refused": refused, "refused_kind": kind_of(refused)} if refused else {})}
 
     def docker_root(b: str):
@@ -306,11 +307,34 @@ def image_steps(recipe, target, boxes, *, fleet, inventory: inv.Inventory, pins_
                         _disk_refusal(fleet, inventory, head, docker_root(head),
                                       f"loading {tag} into {head}'s docker ({_gib(size)})")))
     else:
+        source = _fleet_source(fleet, inventory, target, boxes, tag, item)
+        if source is not None:
+            # THE IMAGE COMES FROM THE FLEET (operator 2026-12-05): another box of this card type holds these bits —
+            # its archive is sent to every box here (stored there first from its docker when it keeps none). Nothing
+            # is built while a box has them, so nothing here is needed whole.
+            src, held, archived, src_path = source
+            want, size = held["id"], held.get("bytes")
+            if not archived:
+                try:
+                    src_store = inv.store_dir(fleet, src, "images")
+                except ValueError as exc:
+                    src_store, why_store = None, str(exc)
+                out.append(step(STORE, src, size, src_path, f"{src}'s docker holds it, its images store keeps no "
+                                                            f"archive to send",
+                                why_store if src_store is None else
+                                _disk_refusal(fleet, inventory, src, src_store, f"storing {tag} in {src}'s images "
+                                                                                f"store ({_gib(size)})")))
+            for b in boxes:
+                if looks[b] is None or looks[b]["id"] != want:
+                    out.append(step(SEND, b, size, src_path, f"{b}'s docker lacks it; {src} holds it",
+                                    _disk_refusal(fleet, inventory, b, docker_root(b),
+                                                  f"sending {tag} into {b}'s docker ({_gib(size)})"), source=src))
+            return out
         want, size = None, None
         refused = (no_store if store is None else
                    _disk_refusal(fleet, inventory, head, docker_root(head), f"a build of {tag} on {head}")
                    or _disk_refusal(fleet, inventory, head, store, f"storing {tag} in {head}'s images store"))
-        out.append(step(BUILD, head, None, path, f"neither {head}'s docker nor its images store holds it", refused))
+        out.append(step(BUILD, head, None, path, f"no box of the fleet holds it", refused))
     others = [b for b in boxes[1:] if looks[b] is None or want is None or looks[b]["id"] != want]
     if others and hd is not None and stored is None:
         out.append(step(STORE, head, size, path, f"{head}'s docker holds it, its images store keeps no archive to "
@@ -330,6 +354,32 @@ def image_steps(recipe, target, boxes, *, fleet, inventory: inv.Inventory, pins_
                                   f"{head}'s ({_short(want)})")
         out.append(s)
     return out
+
+
+def source_boxes(fleet, target, boxes) -> list[str]:
+    """The fleet's OTHER boxes a recipe's image may come from: those with a serving card of the target's type (the
+    same accelerator, so the same bits run there), in the fleet's order."""
+    return [b for b, box in fleet.boxes.items() if b not in boxes
+            and any(c.type.key == target.type for c in box.serving_cards)]
+
+
+def _fleet_source(fleet, inventory: inv.Inventory, target, boxes, tag: str, item):
+    """(box, {id, bytes}, archived, archive path) — the first other box (`source_boxes`) whose images store keeps the
+    archive, else whose docker holds `tag` — or None. A box never looked at, or not answering, is no source."""
+    found = None
+    for b in source_boxes(fleet, target, boxes):
+        d, why = inventory.docker(b, tag)
+        try:
+            src_store = inv.store_dir(fleet, b, "images")
+        except ValueError:
+            src_store = None
+        path = f"{src_store.rstrip('/')}/{item.rel}" if src_store is not None and item is not None else None
+        pres = inventory.presence(b, item) if item is not None else None
+        if pres is not None and pres.state == inv.PRESENT and pres.held:
+            return b, {"id": pres.held.get("id"), "bytes": pres.held.get("bytes")}, True, path
+        if found is None and not why and d is not None:
+            found = (b, d, False, path)
+    return found
 
 
 def _short(image_id: str) -> str:

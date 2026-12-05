@@ -41,9 +41,9 @@ def done(intent: dict, **over) -> dict:
             "stderr": "", "refused": "", **over}
 
 
-def plan(desired=None, intent=None, rep=None, live=True, busy=0, error=""):
+def plan(desired=None, intent=None, rep=None, live=True, busy=0, error="", refused_s=0.0):
     return plan_local(desired=desired, intent=intent, report=rep or report(), live=live, error=error, busy=busy,
-                      box=BOX)
+                      box=BOX, refused_s=refused_s)
 
 
 # ── nothing asked: the fleet's boot default, observed ───────────────────────────────────────────
@@ -54,6 +54,15 @@ def test_with_nothing_ever_asked_the_node_is_observed_as_its_boot_default():
     assert (p.actions, p.state, p.held) == ([], "running", True)
     p = plan(live=False, error="ConnectionRefusedError")
     assert (p.actions, p.state, p.held) == ([], "unknown", False)
+
+
+def test_a_never_asked_node_whose_host_keeps_refusing_settles_to_off():
+    """A recipe server whose provisioning failed was never launched: no wish, nothing listening. Its host refusing
+    past the settle window is `off` — so its removal (waiting on `off`) goes through (operator 2026-12-05: two such
+    servers stayed `unknown` for ever). A timeout never settles: the node may still run behind it."""
+    p = plan(live=False, error="ConnectionRefusedError: [Errno 111]", refused_s=61.0)
+    assert (p.state, p.held) == ("off", False), p
+    assert plan(live=False, error="TimeoutError: timed out", refused_s=600.0).state == "unknown"
     assert "ConnectionRefusedError" in p.detail
 
 

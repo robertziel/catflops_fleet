@@ -155,3 +155,6 @@ button.rr-recipe:hover { background: var(--panel-2); }
 .rr-row-btns { display: inline-flex; flex-wrap: nowrap; gap: .4rem; }
 .rr-endpoint > .rr-btn { margin-top: .4rem; }
 @media (pointer: coarse) { .rr-copy, .rr-endpoint .rr-btn, .rr-newlb .rr-btn { min-height: 44px; } }
+
+/* a busy place: a quiet mark, its reason in the hover title (inform.WAIT) */
+.rr-wait { opacity: .6; font-size: .92em; cursor: help; }

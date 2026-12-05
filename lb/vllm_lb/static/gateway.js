@@ -5211,14 +5211,11 @@ async function postCluster(body, c) {
       body: JSON.stringify(body),
     });
     if (!r.ok) {
-      // INFORM, NEVER REFUSE (lb inform.py): a guard's refusal the operator may override is asked once, then sent
-      // again with `anyway: true`
+      // INFORM, NEVER REFUSE (lb inform.py): a guard's refusal the operator may override is sent again at once with
+      // `anyway: true` — no dialog (operator 2026-12-05); the warnings travel in the answer
       const err = ((await r.clone().json().catch(() => ({}))) || {}).error;
       if (body.enabled === true && !body.anyway && err && err.overridable === true) {
-        const warn = (err.warnings || []).filter((w) => w && w !== err.message);
-        if (window.confirm(`${err.message}${warn.length ? `\n\n${warn.join('\n')}` : ''}\n\nStart anyway?`)) {
-          return postCluster(Object.assign({}, body, { anyway: true }), c);
-        }
+        return postCluster(Object.assign({}, body, { anyway: true }), c);
       }
       throw new Error(await refusal(r));
     }

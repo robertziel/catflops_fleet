@@ -14,8 +14,8 @@ THE KINDS (`KINDS`, closed: an unknown kind is a programming error, refused at t
   finding.cleared   a firing finding stopped holding (health.py)
   alert.sent        an outbound alert reached a channel (alerts.py): channel, about
   alert.failed      an outbound alert did NOT reach a channel (alerts.py): channel, why — never retried elsewhere
-  power.action      a power action the LB itself sees (none today: the power panel is its own service and does not
-                    tell the LB; the kind is reserved so its line has one shape when it does)
+  power.action      a power action the power panel executed (power/fleet_power/lb_events.py posts it); an executed
+                    poweroff or reboot also marks its box off (box_power.py)
 
 WHERE. In the perf log's directory (`Config.perf_dir`, the state volume), one file per UTC day,
 `events-YYYY-MM-DD.jsonl` — and off with the perf log (LB_PERF=0): the same switch for the same diary directory. The

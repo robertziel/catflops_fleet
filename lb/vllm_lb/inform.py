@@ -7,6 +7,9 @@ AND `overridable: true` and its `warnings`. The operator's own `anyway: true` on
 warnings travel in the answer (and on a provisioning job), the gateway logs them, nothing is refused. That is the
 operator's explicit choice, never a fallback the code makes for them.
 
+Or the operator's `wait: true`: the Start is queued and the gateway starts it by itself once the holder has unloaded
+and the place warns of nothing (servers_api `waiting`), never beside it.
+
 What is NOT a judgement stays a refusal, because nothing could start: a box that has not passed box setup (no ssh, no
 docker), hardware that cannot run the recipe at all, an image no box holds, a malformed request.
 """
@@ -14,6 +17,10 @@ from __future__ import annotations
 
 #: The request key that says "start it anyway" — JSON true only.
 ANYWAY = "anyway"
+#: The request key that says "wait until the box is free, then start it" (operator 2026-12-05: "Start waits for
+#: unload") — JSON true only: a Start a guard would warn about is queued (servers_api `waiting`) and launched by the
+#: gateway's tick once its place warns of nothing; a refusal no wait can mend still refuses.
+WAIT = "wait"
 
 
 def anyway_of(body: dict) -> bool:

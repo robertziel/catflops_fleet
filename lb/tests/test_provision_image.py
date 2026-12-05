@@ -461,3 +461,35 @@ def test_a_held_head_is_overridable_and_anyway_builds_beside_the_holder_saying_s
     job = settle(g)
     assert [c[0] for c in world.calls][:1] == ["remote"], "built beside the holder: the operator said so"
     assert any("busy with node-1-classic" in w for w in job.get("warnings", [])), job
+
+
+def test_a_wait_start_on_a_held_head_is_queued_and_started_by_the_tick_once_the_holder_unloads(gateway, monkeypatch):  # noqa: F811
+    """START WAITS FOR UNLOAD (operator 2026-12-05): `wait: true` on a held head queues the Start (202, on the board's
+    `waiting` with what it waits on); nothing is built while the holder runs; once it is gone the gateway's tick starts
+    it by itself and the queue is empty. A queued start can be dropped (DELETE /lb/waiting-starts/<id>)."""
+    g, world = boot(gateway, monkeypatch, **{"node-1": {}, "node-2": {}})
+    from vllm_lb.state import VLLM
+    classic = next(b for b in g.hub.backends() if b.kind == VLLM and b.box == "node-1")
+    classic.live = True
+    status, body = g.call("POST", "/lb/servers", {"recipe": NATIVE, "group": "pair", "wait": True})
+    assert status == 202 and any("busy with node-1-classic" in w for w in body["waiting"]["waits_on"]), body
+    _, board = g.call("GET", "/lb/board")
+    assert [w["id"] for w in board["waiting"]] == [body["waiting"]["id"]]
+    g.proxy.servers_api.tick()
+    assert world.calls == [] and len(g.proxy.servers_api.waiting()) == 1, "still held: still waiting, nothing built"
+    classic.live = False
+    g.proxy.servers_api.tick()
+    assert g.proxy.servers_api.waiting() == [], "its place is free: started"
+    assert "flash-next" in g.fleet()["servers"]
+    settle(g)
+    assert [c[0] for c in world.calls][:1] == ["remote"]
+
+
+def test_a_queued_start_is_dropped_by_delete(gateway, monkeypatch):  # noqa: F811
+    g, world = boot(gateway, monkeypatch, **{"node-1": {}, "node-2": {}})
+    from vllm_lb.state import VLLM
+    next(b for b in g.hub.backends() if b.kind == VLLM and b.box == "node-1").live = True
+    _, body = g.call("POST", "/lb/servers", {"recipe": NATIVE, "group": "pair", "wait": True})
+    status, out = g.call("DELETE", f"/lb/waiting-starts/{body['waiting']['id']}")
+    assert status == 200 and g.proxy.servers_api.waiting() == [], out
+    assert g.call("DELETE", f"/lb/waiting-starts/{body['waiting']['id']}")[0] == 404

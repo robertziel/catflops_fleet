@@ -286,7 +286,15 @@ Operator rule, 2026-12-05: a guard on a Start says what is wrong in numbers and 
 | live MemAvailable short of the engine's start (`start_memory_problem`) | 409 `box_memory_short`, overridable | the wish is written; warning in the answer |
 | a build or fetch beside a running server (`build_held`, `prepare_problem`) | 409 `box_busy`, overridable; on a job, the step fails | the step runs; warning kept on the job (`warnings`) |
 
-The board offers those places too, each with its `warning`. Start asks once (a confirm with the warnings) and then sends the request again with `anyway: true`.
+The board offers those places too: a quiet "waits for the box" mark, its `warning` the hover title of the mark and of Start. No dialog (operator 2026-12-05: "just info, not alert"). A click goes at once:
+- `wait: true` (operator 2026-12-05, "Start waits for unload") queues the drop: 202 `{waiting}`, kept in `lb/state/waiting_starts/`, listed on the board's `waiting`. The gateway's tick tries it again each pass and starts it once its place warns of nothing, never beside the holder. A refusal no wait can mend is kept with its `error`. `DELETE /lb/waiting-starts/<id>` drops it.
+- `anyway: true` starts it now, beside what holds the box.
+
+A drop is sent again with `wait`, a switch Start (an existing server) with `anyway`.
+
+### The image comes from the fleet
+
+A box lacking a recipe's image is sent it from any other box with a card of the same type that holds it (`placement.source_boxes`, `_fleet_source`). The source's images-store archive goes first; failing that, its docker copy is stored there first, then sent. Nothing is built while a box holds those bits, so a busy box receiving an image is never "needed whole". A build happens only for an image no box holds.
 
 These still refuse, because nothing could start: a box that has not passed box setup, hardware that cannot run the target, an image no box holds, no free node port, a malformed request.
 
@@ -295,3 +303,10 @@ These still refuse, because nothing could start: a box that has not passed box s
 - **Fleet `checkpoints.<id>` paths for a role that has a source:** they wait for the standard store layout
   (`<models>/hub/models--<org>--<repo>/snapshots/<rev>/`) and the fetch.
 
+
+## A box switched off, and its return (`box_power.py`)
+
+Operator 2026-12-05: "why we don't handle switching off correctly?"
+- **Off:** the power panel's executed poweroff or reboot reaches the gateway as a `power.action` event. The box is marked off in `lb/state/boxes/power.json`, and its servers read **box off** on the board (who, when, "starts again when it boots" or "stays off"), never `failed`.
+- **Boot:** every box-setup contact reports the kernel boot id. A boot id that changed, or any contact while the box is marked off, is a boot. The mark clears, and every server on the box still wished up is restarted (`servers_api.box_booted`, the switch's own restart). A server being provisioned is left to its job. A reboot nobody announced (pulled plug, crash) is caught by the boot id alone.
+- **While off:** a stop or removal is retried every heartbeat until the box answers (`node_applier`: an `unreached` intent is not applied). A node that never launched settles to `off` once its host keeps refusing for 60 s.
