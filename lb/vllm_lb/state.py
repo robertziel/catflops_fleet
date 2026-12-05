@@ -28,7 +28,15 @@ class Backend:
     served_models: tuple[str, ...] = ()
     #: The checkpoint each served model was loaded from, as /v1/models' `root` names it ("" never kept).
     model_roots: tuple[str, ...] = ()
+    #: THE WINDOW IT SERVES (served_window.py): its /v1/models' own figure, or — for an engine whose listing never
+    #: states one (TensorFold) — the window its running launch was started with. None = not determinable, and
+    #: `window_why` says why; `window_source` says which (served_window.ENGINE | LAUNCH), None until resolved.
     max_model_len: int | None = None
+    #: What its /v1/models itself said (`max_model_len` before resolution) and the engine its /metrics speaks.
+    stated_window: int | None = None
+    engine: str | None = None
+    window_source: str | None = None
+    window_why: str = ""
     waiting: int = 0                # vllm:num_requests_waiting (queue pressure)
     running: int = 0                # vllm:num_requests_running
     inflight: int = 0               # requests THIS LB is proxying to it right now
@@ -127,9 +135,9 @@ class Snapshot:
         return self.cluster_views().get(b.cluster) or {}
 
     def cluster_wanted(self) -> bool:
-        """Does the operator want ANY cluster serving — an active one's `desired.mode == cluster`, or a declared one
-        outside this run whose stored wish still wants it up (`wanted_off_run`: an LB restart forgot its activation, not
-        its engine)? The classic planner (control.py) stands aside while one does."""
+        """Does the operator want ANY cluster serving — a view's `desired.mode == cluster`, or a stored wish up that no
+        view says yet (`wanted_off_run`, ClusterRun.wanted_off_run: a server not in the run, one whose loop has not read
+        its wish yet, an orphan)? The classic planner (control.py) stands aside while one does."""
         return (any((v.get("desired") or {}).get("mode") == CLUSTER_MODE for v in self.cluster_views().values())
                 or bool(self.extra.get("wanted_off_run")))
 

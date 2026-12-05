@@ -69,6 +69,21 @@ OPENAI_CODE = "request_killed"
 NO_RESEND_CODE = "dlp_request_denied"
 #: The most of the gate's user name a log line or a row keeps.
 WHO_CHARS = 120
+#: The header the sign-in gate names the signed-in person in (the gateway is reachable only through the gate).
+GATE_USER_HEADER = "X-Vllm-User"
+#: How a write is attributed when the gate named nobody.
+UNNAMED = "an unnamed caller"
+
+
+def caller(headers) -> str | None:
+    """WHO ASKED, as the gate says it: the user header, trimmed and cut at WHO_CHARS — None when it names nobody. The
+    ONE place the header is read for an attribution (a kill, a priority, a saved default, a KV clear, a launch)."""
+    return (headers.get(GATE_USER_HEADER) or "").strip()[:WHO_CHARS] or None
+
+
+def caller_or_unnamed(headers) -> str:
+    """`caller`, or UNNAMED: for a record that must name someone."""
+    return caller(headers) or UNNAMED
 #: What a kill reports of a turn, off its REQUESTS row (request_queue.live_row / finished_row).
 FACT_KEYS = ("id", "state", "age_s", "client", "client_detail", "session", "model", "box", "backend", "deltas",
              "output_tokens", "prompt_tokens", "bytes")

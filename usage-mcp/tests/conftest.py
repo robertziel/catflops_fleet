@@ -55,7 +55,7 @@ def src(state_dir: Path, catalog_path: Path) -> Sources:
     answer, not an error" gets that for free and no test accidentally depends on the live LB.
     """
     return Sources(lb_url="http://127.0.0.1:1", state_dir=state_dir,
-                   catalog=catalog_path, timeout_s=1.0)
+                   catalog=catalog_path, recipes=catalog_path / "recipes", timeout_s=1.0)
 
 
 @pytest.fixture(scope="session")

@@ -71,7 +71,7 @@ class TensorFoldImage(unittest.TestCase):
     def test_the_tag_is_the_image_matrixs_native_build(self):
         self.assertIn('images/build.sh" tensorfold native nvidia-sm121', ENTRY.read_text())
         self.assertIn("PLATFORM=linux/arm64", PIN.read_text().splitlines())
-        r = subprocess.run(["bash", "deploy/image-tag.sh", "tensorfold", "native", "nvidia-sm121", "linux/arm64"],
+        r = subprocess.run(["bash", "deploy/images/image-tag.sh", "tensorfold", "native", "nvidia-sm121", "linux/arm64"],
                            cwd=REPO, capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "tensorfold-qwen38fn:zig-db28187-f3e1300f4f62-fleet.2"))
 
@@ -186,10 +186,39 @@ class TensorFoldImage(unittest.TestCase):
         self.assertNotIn("inkling", last.lower())
 
     def test_the_inkling2_tag_is_the_image_matrixs_inkling2_build(self):
-        r = subprocess.run(["bash", "deploy/image-tag.sh", "tensorfold", "inkling2", "nvidia-sm121", "linux/arm64"],
+        r = subprocess.run(["bash", "deploy/images/image-tag.sh", "tensorfold", "inkling2", "nvidia-sm121", "linux/arm64"],
                            cwd=REPO, capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stdout.strip()),
                          (0, "tensorfold-inkling2:c4-dc2ca8a-1cc8894236e5-fleet.1"))
+
+    def test_the_mia27b_build_is_the_measured_image_by_digest_with_its_tree_pinned(self):
+        """The 27B's engine memory was measured on the recipe's published image (library/measurements.json, 2026-12-01):
+        the pin names exactly that image by registry digest, and the tree and patch set it was built from."""
+        pin = dict(line.split("=", 1) for line in (IMAGE / "mia27b.nvidia-sm121.env").read_text().splitlines()
+                   if line and not line.startswith("#"))
+        self.assertEqual(pin["TARGET"], "mia27b")
+        self.assertEqual(pin["BASE"], "ghcr.io/miaai-lab/qwen3.8-27b-dgx-spark-tensorfold@sha256:"
+                                      "043d192b9e1725f55c5439fc9672055de891433e5b31448ed8963918e3c460e9")
+        self.assertEqual(pin["TF_REF"], "c4646171139ee8a3c38103eaa1699dad226ec12b")          # v0.6.0
+        self.assertEqual(pin["RECIPE_REF"], "c11ff138871cf43d12898d79dbfa4dc952d17ca4")      # the recipe at c11ff13
+        self.assertEqual(pin["PATCHES_HASH"], "fb91a0019fdc")                               # the published tag's suffix
+        measured = json.loads((REPO / "lb/vllm_lb/library/measurements.json").read_text())["measurements"]
+        source = next(m for m in measured if m["model"] == "qwen3.8-27b-tensorfold-nvfp4")["engine_memory"]["source"]
+        self.assertIn(f"v0.6.0-{pin['PATCHES_HASH']}", source)
+        r = subprocess.run(["bash", "deploy/images/build.sh", "tensorfold", "mia27b", "nvidia-sm121", "pin"], cwd=REPO,
+                           capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "complete"), r.stderr)
+
+    def test_the_mia27b_stage_labels_the_published_image_and_runs_nothing(self):
+        S = stages(IMAGE / "Dockerfile")["mia27b"]
+        self.assertFalse([i for i in S if i.startswith("RUN")], S)
+        self.assertFalse([i for i in S if i.startswith(("COPY", "ADD"))], S)
+        self.assertIn("tf.patches=${PATCHES_HASH}", " ".join(S))
+
+    def test_the_mia27b_tag_is_the_image_matrixs_mia27b_build(self):
+        r = subprocess.run(["bash", "deploy/images/image-tag.sh", "tensorfold", "mia27b", "nvidia-sm121", "linux/arm64"],
+                           cwd=REPO, capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "tensorfold-mia27b:v0.6.0-fb91a0019fdc-fleet.1"))
 
     def test_it_takes_no_default_box_list(self):
         with tempfile.TemporaryDirectory() as tmp:

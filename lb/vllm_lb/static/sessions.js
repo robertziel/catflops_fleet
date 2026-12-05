@@ -560,7 +560,7 @@ function renderEmpty(d) {
   const none = !(d.sessions || []).length;
   $('s-loading').textContent = none
     ? (d.cluster_configured === false
-      ? 'This gateway has no cluster: no model has ever been loaded here.'
+      ? 'This gateway has no server: no model has ever been loaded here.'
       : (unclaimed(d).length ? `No session in this range · ${unclaimed(d).join(' · ')}.`
         : 'No session in this range — the log records a minute only while the engine is busy.'))
     : '';

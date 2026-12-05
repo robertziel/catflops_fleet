@@ -13,8 +13,11 @@ services:
       HF_HUB_OFFLINE: "1"
       TENSORFOLD_NO_UPDATE_CHECK: "1"
       # The recipe's FP8 attention cache (patch 0003) and pinned pool (patch 0005): both are read by the image alone.
+      # The native engine (the inkling2 image's tensorfold-native) reads NEITHER: it sizes every stream's caches at
+      # load from --parallel x --context (no TENSORFOLD_KV_POOL_GIB among its environment names), so for it the
+      # pool below is ignored and the launch's kv_cache_memory states what the engine allocates (the recipe's source).
       TENSORFOLD_KV_DTYPE: fp8
-      TENSORFOLD_KV_POOL_GIB: "${EDGE_NODE_KV_POOL_GIB:?set in deploy/standalone/.env}"
+      TENSORFOLD_KV_POOL_GIB: "${EDGE_NODE_KV_POOL_GIB:?set EDGE_NODE_KV_POOL_GIB in the node's env file (an --env-file of this compose)}"
       # OPTIONAL: empty passes no flag. Images, on a checkpoint that takes them (--vision).
       EDGE_NODE_VISION:
     ulimits: {memlock: -1, stack: 67108864}
@@ -34,15 +37,15 @@ services:
       - tensorfold-serve
     command:
       - serve
-      - "/models/${EDGE_NODE_MODEL:?set in deploy/standalone/.env}"
+      - "/models/${EDGE_NODE_MODEL:?set EDGE_NODE_MODEL in the node's env file (an --env-file of this compose)}"
       - --drafter
-      - "/models/${EDGE_NODE_DRAFT:?set in deploy/standalone/.env}"
+      - "/models/${EDGE_NODE_DRAFT:?set EDGE_NODE_DRAFT in the node's env file (an --env-file of this compose)}"
       - --name
-      - "${EDGE_NODE_SERVED_NAME:?set in deploy/standalone/.env}"
+      - "${EDGE_NODE_SERVED_NAME:?set EDGE_NODE_SERVED_NAME in the node's env file (an --env-file of this compose)}"
       - --context
-      - "${EDGE_NODE_MAX_MODEL_LEN:?set in deploy/standalone/.env}"
+      - "${EDGE_NODE_MAX_MODEL_LEN:?set EDGE_NODE_MAX_MODEL_LEN in the node's env file (an --env-file of this compose)}"
       - --parallel
-      - "${EDGE_NODE_MAX_NUM_SEQS:?set in deploy/standalone/.env}"
+      - "${EDGE_NODE_MAX_NUM_SEQS:?set EDGE_NODE_MAX_NUM_SEQS in the node's env file (an --env-file of this compose)}"
       - --host
       - 0.0.0.0
       - --port

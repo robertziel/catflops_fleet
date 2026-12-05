@@ -1,0 +1,89 @@
+# A fleet of the 2026-12-02 shape (servers + load balancers, every server stating ranks): the input of
+# `python -m vllm_lb.fleet migrate` step 2 (tests/test_fleet_migrate.py). v2.yml is what it prints.
+panel: {style: vibe}   # the default style
+boxes:
+  node-1:
+    hostname: node-1-host
+    label: node-1-gpu
+    platform: linux/arm64
+    ssh: operator@192.0.2.10   # the head
+    cards: [{index: 0, type: gb10, serves: true}]
+  node-2: {hostname: node-2-host, label: node-2-gpu, platform: linux/arm64, ssh: operator@192.0.2.11, cards: [{index: 0, type: gb10, serves: true}]}
+  solo:
+    hostname: solo-host
+    label: solo-gpu
+    platform: linux/amd64
+    # the node container's bounds, measured 2026-10-17
+    node_limits: {memory_gib: 24, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}
+    cards: [{index: 0, type: rtx5090, serves: true}]
+  watch:
+    hostname: watch-host
+    label: watch-gpu
+    platform: linux/amd64
+    cards: [{index: 0, type: rtx5090, serves: true}]
+  gw:
+    hostname: gw-host   # the gateway's own box: telemetry only
+    platform: linux/amd64
+    cards: [{index: 0, type: radeon8060s, serves: false}]
+
+servers:   # every engine
+  pair:   # the TP=2 pair
+    load_balancer: chat
+    control: ssh
+    run_at_boot: true
+    iface: bond0   # the bond both boxes talk over
+    link: roce
+    url: http://192.0.2.10:8100   # the head rank's API
+    ram_usable_fraction: 0.98   # the rest is the reserve
+    max_num_batched_tokens: 8192
+    ranks:   # head first
+      # the head serves the API
+      - {box: node-1, interconnect: 198.51.100.1}
+      - {box: node-2, interconnect: 198.51.100.2, kv_offload: {dir: /mnt/node-1/kv-tier, mount: /mnt/node-1, disk: node-1, ram_gb: 8}}   # the second rank
+  pair-b:
+    load_balancer: none
+    control: ssh
+    run_at_boot: false
+    iface: bond0
+    link: roce
+    url: http://192.0.2.10:8100
+    ram_usable_fraction: 0.98
+    max_num_batched_tokens: 16384
+    ranks:
+      - {box: node-1, interconnect: 198.51.100.1}
+      - {box: node-2, interconnect: 198.51.100.2}
+  gui:
+    # the GUI node the LB requests
+    load_balancer: chat
+    control: local
+    protocols: [anthropic_messages, openai_chat]
+    run_at_boot: true
+    model: qwen3.8-27b-nvidia-nvfp4
+    url: http://198.51.100.20:8000
+    launch:
+      image: vllm/vllm-openai@sha256:1111111111111111111111111111111111111111111111111111111111111111
+      max_model_len: 131072
+      max_num_seqs: 8
+      gpu_memory_utilization: 0.9
+      reasoning_parser: qwen3
+      tool_call_parser: qwen3_coder
+      choices: [qwen3.8-27b-nvidia-nvfp4]
+    ranks:
+      - {box: solo}
+  observed:
+    load_balancer: chat
+    control: none
+    protocols: [openai_chat]
+    run_at_boot: true
+    model: mai-ui-2b
+    url: http://198.51.100.30:8000
+    ranks: [{box: watch}]   # someone else's box
+  node-1-classic: {load_balancer: chat, control: broker, url: http://192.0.2.10:8000, ranks: [{box: node-1}]}   # broker_parrot's sidecar
+
+load_balancers:
+  chat: {port: none, task: chat, default: true, names: [], loose: [[pair, node-1-classic]]}
+
+# where the checkpoints live
+checkpoints:
+  mai-ui-2b: {path: MAI-UI-2B}
+  qwen3.8-27b-nvidia-nvfp4: {path: Qwen3.8-27B-NVFP4}

@@ -4,6 +4,7 @@ SETTINGS are the environment the compose files give it, every one REQUIRED (no d
   HW_SENDER_GPU      the GPU kind its gpu-*.yml names (readers.GPU_READERS)
   HW_SENDER_NETWORK  host (docker-compose.yml) | bridged (bridged.yml): whether /proc/net/dev is the box's
   HW_SENDER_PORT     the gateway's LB_HW_PORT (lb/hw_sender/.env)
+  HW_SENDER_SECRET   the gateway's LB_HW_SECRET: every datagram is HMAC-signed with it (signing.py), at least 32 characters
   HW_SENDER_DISKS        the host paths whose filesystems are reported, `:`-separated absolute paths (readers/disk.py)
   HW_SENDER_MODELS_DIRS  the host's models roots whose folders are sized, `:`-separated absolute paths, or `none`
                          (readers/models.py)
@@ -34,6 +35,7 @@ from fleet_telemetry.readers.base import Binds
 from fleet_telemetry.readers import (GPU_READERS, Cgroups, CpuSensors, Disks, Fans, KernelLog, Meminfo, ModelDirs,
                                      NetDev, ProcStat, RdmaPorts, ThermalZones)
 from fleet_telemetry.sampler import Sampler, envelope
+from fleet_telemetry.signing import MIN_SECRET
 
 #: One sample a second: the gateway page follows the LB's 1 s probe, and a box's graphs move with it.
 #: A sample is one `nvidia-smi` call (or a sysfs read) and a handful of /proc reads; `run` sleeps what is left.
@@ -67,6 +69,8 @@ class Settings:
     port: int
     disks: tuple[str, ...]
     models_dirs: tuple[str, ...] | None
+    #: The senders' shared HMAC secret (HW_SENDER_SECRET = the gateway's LB_HW_SECRET): signing.py.
+    secret: str = ""
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "Settings":
@@ -89,7 +93,12 @@ class Settings:
         disks = _paths(env, "HW_SENDER_DISKS", "the host paths whose disks the panel shows (e.g. /:/mnt/models)")
         models = None if env.get("HW_SENDER_MODELS_DIRS", "") == "none" else _paths(
             env, "HW_SENDER_MODELS_DIRS", "the host's models roots whose folders are sized, or none")
-        return cls(gpu_kind=kind, network=network, port=int(raw), disks=disks, models_dirs=models)
+        secret = env.get("HW_SENDER_SECRET", "").strip()
+        if len(secret) < MIN_SECRET:
+            raise Refused(f"HW_SENDER_SECRET is required: the gateway's LB_HW_SECRET, at least {MIN_SECRET} characters — "
+                          f"every datagram is signed with it, and the gateway drops an unsigned one (lb/hw_sender/.env)",
+                          EX_CONFIG)
+        return cls(gpu_kind=kind, network=network, port=int(raw), disks=disks, models_dirs=models, secret=secret)
 
 
 def _paths(env: Mapping[str, str], key: str, what: str) -> tuple[str, ...]:
@@ -126,15 +135,15 @@ def preflight(sampler: Sampler, kind: str) -> str:
     return f"HW_SENDER_GPU={kind}: {sampler.gpu.source} reports {len(gpus)} GPU(s)"
 
 
-def run(sampler: Sampler, broadcaster: LanBroadcaster, *, interval_s: float = INTERVAL_S, samples: int | None = None,
-        host: str | None = None) -> None:
+def run(sampler: Sampler, broadcaster: LanBroadcaster, *, secret: str, interval_s: float = INTERVAL_S,
+        samples: int | None = None, host: str | None = None) -> None:
     """Sample and broadcast every `interval_s`; forever unless `samples` is given."""
     host = host or socket.gethostname()
     sent = 0
     while samples is None or sent < samples:
         started = time.monotonic()
         try:
-            broadcaster.publish(envelope(sampler.sample(), host=host, now=time.time()).encode())
+            broadcaster.publish(envelope(sampler.sample(), host=host, now=time.time(), secret=secret).encode())
         except Exception:  # noqa: BLE001 — one bad sample must not end a box's telemetry
             log.exception("sample failed")
         sent += 1
@@ -156,11 +165,11 @@ def main(argv: list[str]) -> int:
     if "--once" in argv:
         sampler.sample()
         time.sleep(1.0)
-        print(envelope(sampler.sample(), host=socket.gethostname(), now=time.time()), flush=True)
+        print(envelope(sampler.sample(), host=socket.gethostname(), now=time.time(), secret=settings.secret), flush=True)
         return 0
     caster = LanBroadcaster(port=settings.port)
     log.info("broadcasting to %s on port %s every %.0f s", caster.targets, settings.port, INTERVAL_S)
-    run(sampler, caster)
+    run(sampler, caster, secret=settings.secret)
     return 0
 
 

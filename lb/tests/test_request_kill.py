@@ -154,7 +154,7 @@ def lb(tmp_path):
     made = []
 
     def make(engine, *, kind: str = "box", **over):
-        base = dict(listen_host="127.0.0.1", listen_port=0, connect_timeout_s=2.0, first_byte_timeout_s=30.0,
+        base = dict(listen_host="127.0.0.1", listen_port=0, endpoint_bind="", connect_timeout_s=2.0, first_byte_timeout_s=30.0,
                     admission_wait_s=0)
         if kind == "box":
             cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", engine.url),), **base, **over)

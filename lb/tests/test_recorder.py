@@ -29,12 +29,17 @@ from vllm_lb.recorder import (BUCKET_S, FINE_S, FIGURES, TOP_CONTAINERS, WINDOW_
 FLEET = parse_fleet("""
 panel:
   style: vibe
+gateway: {box: site-b}
+memory_free: {ram_gib: 5, vram_gib: 0.5}
+box_groups:
+  box-a: {boxes: [box-a]}
+  site-b: {boxes: [site-b]}
 boxes:
   box-a: {hostname: box-a-host, platform: linux/arm64, cards: [{index: 0, type: gb10, serves: false}]}
   site-b: {hostname: site-b-host, platform: linux/amd64, cards: [{index: 0, type: rtx3090, serves: false},
                                                                 {index: 1, type: rtx5090, serves: false}]}
-clusters: {}
-backends: {}
+servers: {}
+load_balancers: {}
 """, "fleet.yml")
 
 T0 = 100_000.0
@@ -240,7 +245,7 @@ def test_an_unknown_box_has_no_recorder():
 # ── through the collector and the API ─────────────────────────────────────────
 
 def _collector():
-    return HwCollector(Config(hw_hosts=dict(FLEET.hw_hosts), fleet=FLEET))
+    return HwCollector(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", hw_hosts=dict(FLEET.hw_hosts), fleet=FLEET))
 
 
 def test_the_collector_records_every_sample_and_status_carries_the_summary():
@@ -256,7 +261,7 @@ def test_the_collector_records_every_sample_and_status_carries_the_summary():
 def test_the_recorder_endpoint_serves_the_hour_and_names_what_is_missing():
     from vllm_lb.hub import Hub
     from vllm_lb.proxy import Proxy
-    cfg = Config(hw_hosts=dict(FLEET.hw_hosts), fleet=FLEET, listen_host="127.0.0.1", listen_port=0)
+    cfg = Config(endpoint_bind="", hw_hosts=dict(FLEET.hw_hosts), fleet=FLEET, listen_host="127.0.0.1", listen_port=0)
     hw = HwCollector(cfg)
     hw.ingest(json.dumps(sample(containers=CONTAINERS)))
     proxy = Proxy(cfg, Hub(cfg), hw=hw)
@@ -280,7 +285,7 @@ def test_the_recorder_endpoint_serves_the_hour_and_names_what_is_missing():
 def test_the_recorder_endpoint_is_a_503_without_a_listener():
     from vllm_lb.hub import Hub
     from vllm_lb.proxy import Proxy
-    cfg = Config(hw_hosts=dict(FLEET.hw_hosts), fleet=FLEET, listen_host="127.0.0.1", listen_port=0)
+    cfg = Config(endpoint_bind="", hw_hosts=dict(FLEET.hw_hosts), fleet=FLEET, listen_host="127.0.0.1", listen_port=0)
     proxy = Proxy(cfg, Hub(cfg), hw=None)
     proxy.start()
     try:

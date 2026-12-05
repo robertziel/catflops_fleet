@@ -63,7 +63,7 @@ const EFFECTIVE = { model_choice: 'model-a-nvfp4', generation: null, max_num_seq
   num_speculative_tokens: 0, ple_replicate: null, kv_cache_memory: null, kv_offload_gib: null, max_model_len: 131072,
   long_prefill_token_threshold: null, uncensored: true, served_name: 'model-a', checkpoint: 'Model-A-abliterated-NVFP4',
   engine: 'vllm', gpu_memory_utilization: 0.9, kv_cache_dtype: 'fp8_e4m3', prefix_caching: true };
-const declared = (checks) => ({ source: 'fleet.yml', cluster: 'node', model: 'model-a-nvfp4@uncensored',
+const declared = (checks) => ({ source: 'fleet.yml', server: 'node', model: 'model-a-nvfp4@uncensored',
   model_choice: 'model-a-nvfp4', uncensored: true, launch: LAUNCH, checks });
 const clusterOf = (over) => Object.assign({ configured: true, topology: TOPO, state: 'running', held: true,
   detail: 'TP=1 up on node-a (observed)', desired: null, effective: EFFECTIVE, defaults: null,
@@ -74,7 +74,7 @@ const node = { kind: 'cluster', url: 'http://node-a:8000', live: true, running: 
   depth_known: true, served_models: ['model-a'], max_model_len: 131072, history: {},
   throughput: { source: 'metrics', generated: { tok_s: 0 }, prompt: {}, engine_totals: {},
     kv_pool: { tokens: 168937, bytes: null, blocks: 116, block_tokens: 1568 } } };
-const statusOf = (cluster) => ({ now: 1791742000, cluster, backends: [node], leases: [], hardware: {},
+const statusOf = (cluster) => ({ now: 1791742000, server: cluster, backends: [node], leases: [], hardware: {},
   broker: { enabled: false }, config: {}, models: { cluster: [ROW], classic: [] } });
 const field = (id) => ({ text: byId(id).innerHTML, disabled: byId(id).disabled, note: byId(`${id}-note`).innerHTML,
   noteHidden: byId(`${id}-note`).hidden, warn: byId(`${id}-warn`).innerHTML, warnHidden: byId(`${id}-warn`).hidden });

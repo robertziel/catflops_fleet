@@ -3,7 +3,7 @@
 #
 # The node publishes on loopback only (deploy/standalone/up.sh refuses anything else: it serves without sign-in), and a
 # bridge container cannot dial its host's loopback. So the LB dials the node by its container name on the node's own
-# network: the fleet file's `clusters.<name>.url` is http://<EDGE_NODE_NAME>:8000, and LB_NODE_NETWORK is the node's
+# network: the fleet file's `servers.<name>.url` is http://<EDGE_NODE_NAME>:8000, and LB_NODE_NETWORK is the node's
 # EDGE_NODE_NETWORK (its server file, deploy/standalone/.env; up.sh creates it when missing).
 #
 # Select it AFTER an override that names the LB's networks — a service that names networks loses compose's implicit

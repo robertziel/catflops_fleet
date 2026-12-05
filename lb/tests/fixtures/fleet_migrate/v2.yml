@@ -1,0 +1,95 @@
+# Box groups added by `python -m vllm_lb.fleet migrate` from v1.yml (docs/design/box-groups.md): every
+# server names its boxes, each group of connected boxes states its interconnect once. Fill every REQUIRED
+# line, run `python -m vllm_lb.fleet check <file>`, then put it in place of the old file.
+
+# A fleet of the 2026-12-02 shape (servers + load balancers, every server stating ranks): the input of
+# `python -m vllm_lb.fleet migrate` step 2 (tests/test_fleet_migrate.py). v2.yml is what it prints.
+panel: {style: vibe}   # the default style
+boxes:
+  node-1:
+    hostname: node-1-host
+    label: node-1-gpu
+    platform: linux/arm64
+    ssh: operator@192.0.2.10   # the head
+    cards: [{index: 0, type: gb10, serves: true}]
+    interconnect: 198.51.100.1
+    api_address: 192.0.2.10
+  node-2: {hostname: node-2-host, label: node-2-gpu, platform: linux/arm64, ssh: operator@192.0.2.11, cards: [{index: 0, type: gb10, serves: true}], interconnect: 198.51.100.2}
+  solo:
+    hostname: solo-host
+    label: solo-gpu
+    platform: linux/amd64
+    # the node container's bounds, measured 2026-10-17
+    node_limits: {memory_gib: 24, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}
+    cards: [{index: 0, type: rtx5090, serves: true}]
+  watch:
+    hostname: watch-host
+    label: watch-gpu
+    platform: linux/amd64
+    cards: [{index: 0, type: rtx5090, serves: true}]
+  gw:
+    hostname: gw-host   # the gateway's own box: telemetry only
+    platform: linux/amd64
+    cards: [{index: 0, type: radeon8060s, serves: false}]
+
+# REQUIRED before this file loads — gateway: {box: <the box the load balancers run on: node-1 | node-2 | solo | watch | gw>}
+# REQUIRED before this file loads — memory_free: {ram_gib: <GiB of RAM every unified box keeps free>, vram_gib: <GiB of each serving card's VRAM kept free>}
+box_groups:
+  pair:
+    boxes: [node-1, node-2]
+    link: roce
+    iface: bond0   # the bond both boxes talk over
+    ram_usable_fraction: 0.98   # the rest is the reserve
+    api_port: 8100   # the head rank's API
+    # REQUIRED before this file loads — roce: {hcas: [<NCCL_IB_HCA devices>], gid_index: <their RoCE v2 GID index>} — copy lb/.env CLUSTER_IB_HCA (comma-split) and CLUSTER_IB_GID_INDEX here, then remove both from lb/.env
+  solo: {boxes: [solo]}
+  watch: {boxes: [watch]}
+  gw: {boxes: [gw]}
+
+servers:   # every engine
+  pair:   # the TP=2 pair
+    load_balancer: chat
+    control: ssh
+    max_num_batched_tokens: 8192
+    boxes: [node-1, node-2]   # head first
+    # the head serves the API
+    # the second rank
+    kv_offload:
+      node-2: {dir: /mnt/node-1/kv-tier, mount: /mnt/node-1, disk: node-1, ram_gb: 8}
+  pair-b:
+    load_balancer: none
+    control: ssh
+    max_num_batched_tokens: 16384
+    boxes: [node-1, node-2]
+  gui:
+    # the GUI node the LB requests
+    load_balancer: chat
+    control: local
+    protocols: [anthropic_messages, openai_chat]
+    model: qwen3.8-27b-nvidia-nvfp4
+    url: http://198.51.100.20:8000
+    launch:
+      image: vllm/vllm-openai@sha256:1111111111111111111111111111111111111111111111111111111111111111
+      max_model_len: 131072
+      max_num_seqs: 8
+      gpu_memory_utilization: 0.9
+      reasoning_parser: qwen3
+      tool_call_parser: qwen3_coder
+      choices: [qwen3.8-27b-nvidia-nvfp4]
+    boxes: [solo]
+  observed:
+    load_balancer: chat
+    control: none
+    protocols: [openai_chat]
+    model: mai-ui-2b
+    url: http://198.51.100.30:8000
+    boxes: [watch]   # someone else's box
+  node-1-classic: {load_balancer: chat, control: broker, url: http://192.0.2.10:8000, boxes: [node-1]}   # broker_parrot's sidecar
+
+load_balancers:
+  chat: {port: none, task: chat, default: true, names: [], loose: [[pair, node-1-classic]]}
+
+# where the checkpoints live
+checkpoints:
+  mai-ui-2b: {path: MAI-UI-2B}
+  qwen3.8-27b-nvidia-nvfp4: {path: Qwen3.8-27B-NVFP4}

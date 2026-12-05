@@ -15,6 +15,7 @@ import pytest
 from vllm_lb.catalog import CLASSIC, CLUSTER_MODE, ModelCatalog
 from vllm_lb.cluster_defaults import desired_store
 from vllm_lb.config import RETIRED_KEYS, Config
+from tests.wiring import WIRING
 
 RETIRED = ("LB_CONTEXT_LENGTH", "LB_CLUSTER_MIN_MEM_GIB", "LB_CLUSTER_MAX_NUM_SEQS", "LB_CLUSTER_MAX_MODEL_LEN",
            "CLUSTER_MAX_NUM_BATCHED_TOKENS")
@@ -53,7 +54,7 @@ BUDGET_BEFORE = {
 
 def _cfg(tmp_path) -> Config:
     from tests.fleet_files import PAIR, write
-    return Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, PAIR), "LB_CLUSTER_STATE": str(tmp_path / "cluster.json")})
+    return Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, PAIR), "LB_SERVER_STATE": str(tmp_path / "cluster.json")})
 
 
 def test_every_cluster_row_is_offered_the_seats_and_context_the_old_defaults_gave_it(tmp_path):
@@ -67,7 +68,7 @@ def test_every_cluster_row_is_offered_the_seats_and_context_the_old_defaults_gav
 
 
 def test_every_cluster_row_launches_with_the_prefill_budget_the_old_default_gave_it(tmp_path):
-    """The fleet file's `clusters.pair.max_num_batched_tokens: 8192` (lb/fleet.example.yml, the live file's one new
+    """The fleet file's `servers.pair.max_num_batched_tokens: 8192` (lb/fleet.example.yml, the live file's one new
     line) reaches every launch through the executor's env exactly as CLUSTER_MAX_NUM_BATCHED_TOKENS=8192 did."""
     from vllm_lb.cluster_exec import resolved_launch
     from vllm_lb.cluster_run import tp_rank_env
@@ -97,5 +98,5 @@ def test_each_retired_name_refuses_the_boot_naming_its_replacement(tmp_path, key
     assert key in RETIRED_KEYS, key
     for value in ("8192", ""):
         with pytest.raises(ValueError, match=key) as e:
-            Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, PAIR), key: value})
+            Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, PAIR), key: value})
         assert "retired" in str(e.value), str(e.value)

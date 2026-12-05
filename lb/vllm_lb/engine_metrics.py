@@ -1247,13 +1247,29 @@ def _tensorfold_health(scrape: dict, health: dict) -> dict:
     """TensorFold's /health `max_batch_size` is its lanes — the `--parallel` it serves (native
     server/status_routes.zig `health`, `srv.info.lanes`) — and its sequence memory is reserved one window a
     lane (rank 0: 'sequence memory: 30.76 GiB' = 16 x 131,072 x 15,749 B). So the pool in use is the streams'
-    fills over the lanes. A keyed server's health says only "ok": no seat count, and then no pool figure."""
+    fills over the lanes. A keyed server's health says only "ok": no seat count, and then no pool figure.
+
+    THE 27B BUILD'S SPELLING (live 2026-12-04, tests/fixtures/tensorfold-health-27b-nvfp4-2026-12-04.json): its lanes
+    are `streams.max` (no `max_batch_size`), and its `completion_tokens_total` counts generated tokens AS THEY ARE
+    MADE — 12043 → 12200 → 12507 → 12643 over one stream while /metrics' generation_tokens_total (finished requests
+    only) sat at 12043 and wrote no generation_tokens_running. That is `gen_tokens_total` (finished + live), read from
+    here only when /metrics did not state it."""
+    out = dict(scrape)
+    made = health.get("completion_tokens_total")
+    if out.get("gen_tokens_total") is None and _whole(made):
+        out["gen_tokens_total"] = made
     seats = health.get("max_batch_size")
-    if not isinstance(seats, int) or isinstance(seats, bool) or seats <= 0:
-        return scrape
-    fill = scrape.get("kv_stream_fill_sum")
+    if seats is None and isinstance(health.get("streams"), dict):
+        seats = health["streams"].get("max")
+    if not _whole(seats) or seats <= 0:
+        return out
+    fill = out.get("kv_stream_fill_sum")
     usage = None if fill is None else min(1.0, fill / seats)
-    return {**scrape, "seats": seats, "kv_cache_usage": usage}
+    return {**out, "seats": seats, "kv_cache_usage": usage}
+
+
+def _whole(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 #: WHAT AN ENGINE'S /health ADDS TO ITS SCRAPE, per engine that says something there the scrape needs. vLLM's and

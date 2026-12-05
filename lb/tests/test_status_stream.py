@@ -16,7 +16,7 @@ import time
 
 import pytest
 
-from tests.fakes import FakeBackend
+from tests.fakes import HUNG_S, FakeBackend
 from vllm_lb import status_delta
 from vllm_lb.config import Config, VllmBox
 from vllm_lb.hub import Hub
@@ -33,7 +33,7 @@ def lb():
 
     def make(**over):
         engine = FakeBackend(served=(SERVED,))
-        cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", engine.url),), listen_host="127.0.0.1", listen_port=0,
+        cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", engine.url),), listen_host="127.0.0.1", listen_port=0,
                      connect_timeout_s=2.0, first_byte_timeout_s=30.0, admission_wait_s=0, **over)
         hub = Hub(cfg)
         b = hub.backend_for(engine.url)
@@ -169,8 +169,8 @@ def test_a_drain_ends_every_stream(lb):
 
 
 def test_streams_share_one_status_per_tick(lb):
-    """Each tick's status is BUILT ONCE however many tabs follow it: a build per stream per tick, ~7 ms each
-    on a busy gateway, would be multiplied by every open tab."""
+    """Each tick's status is BUILT ONCE however many tabs follow it (review: a build per stream per tick, ~7 ms each
+    on the live gateway, multiplied by every open tab)."""
     proxy, hub = lb(tick_s=15.0)
     built = []
     real = proxy.status
@@ -191,7 +191,7 @@ def test_streams_share_one_status_per_tick(lb):
 
 def test_past_the_cap_a_stream_is_refused_loudly(lb):
     """Streams hold a thread each; past STREAM_MAX the next is refused 503 with the reason, never queued or left
-    hanging."""
+    hanging (review: no cap)."""
     from vllm_lb import proxy as proxy_mod
     proxy, hub = lb(tick_s=15.0)
     held = [Stream(proxy.port) for _ in range(proxy_mod.STREAM_MAX)]
@@ -208,7 +208,7 @@ def test_past_the_cap_a_stream_is_refused_loudly(lb):
         for s in held:
             s.close()
     # a closed tab gives its place back at its stream's next write — the next tick (one a second in a deployment)
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + HUNG_S
     while time.monotonic() < deadline:
         hub.note_tick()
         s = Stream(proxy.port)
@@ -223,7 +223,8 @@ def test_past_the_cap_a_stream_is_refused_loudly(lb):
 def test_a_stale_reader_never_puts_an_older_frame_back(lb):
     """A stream that read the tick count just before a tick, and takes the frame lock after another stream built the
     newer frame, must get that newer frame — never rebuild and store an older one over it. Otherwise the next tick's
-    shared patch is diffed against a document no stream was sent, and the page applies it to the wrong base."""
+    shared patch is diffed against a document no stream was sent, and the page applies it to the wrong base
+    (review: `f[0] != seq` rebuilt on a stale count)."""
     proxy, hub = lb(tick_s=15.0)
     hub.note_tick()
     hub.note_tick()

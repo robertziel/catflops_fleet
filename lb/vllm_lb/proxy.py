@@ -25,6 +25,7 @@ Rules it keeps:
 from __future__ import annotations
 
 import collections
+import functools
 import http.client
 import itertools
 import json
@@ -38,24 +39,32 @@ import types
 import pathlib
 import re
 import urllib.parse
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from vllm_lb import events, health, multipart, panel_styles, prompt_count, roles, router, status_delta, topology, websearch
+from vllm_lb import (events, health, messages_via_chat, multipart, panel_styles, prompt_count, protocols, roles, router,
+                     status_delta, topology, websearch)
 from vllm_lb.bench import BenchStore
 from vllm_lb.benchswarm import CAP_MIN_RANGE, BenchSwarm, SwarmRefused
+from vllm_lb.cluster_run import model_row
 from vllm_lb.catalog import SGLANG as SGLANG_ENGINE
 from vllm_lb.catalog import (CLASSIC, CLUSTER_MODE, ENGINE_MODELED_PERF, MAX_MODEL_LEN_CAP, RANK_ROLES, ModelCatalog,
                              UnknownModelChoice)
 from vllm_lb.cluster import (KV_AUTO, KV_CACHE_MEMORY_RANGE, KV_OFFLOAD_GIB_RANGE, MAX_NUM_BATCHED_TOKENS_RANGE,
-                            NUM_SPECULATIVE_TOKENS_RANGE, parse_settings)
+                            NUM_SPECULATIVE_TOKENS_RANGE, NoModelToStart, parse_settings)
 from vllm_lb.cluster_defaults import box_total, kv_auto, kv_auto_resolver, restart_basis, start_admission, tier_ram_gb
 from vllm_lb.config import Config
 from vllm_lb.fleet import BLUEPRINTS_MOVED
+from vllm_lb.routes import RouteRefused, Routes
+from vllm_lb import endpoints
+from vllm_lb.fleet_store import FleetRefused, FleetStore
+from vllm_lb.servers_api import ServersApi
+from vllm_lb import board
+from vllm_lb import box_storage
 from vllm_lb.host_guard import HostGuard
 from vllm_lb import observe_routes
 from vllm_lb import fidelity
-from vllm_lb.hub import Hub
+from vllm_lb.hub import Hub, head_of
 from vllm_lb import kv_scope
 from vllm_lb.kv_retention import KvRefused, KvRetention
 from vllm_lb.memory_estimate import CLASSIC_MEMORY, estimate_memory
@@ -69,7 +78,7 @@ from vllm_lb import pricing as _pricing
 from vllm_lb.perflog import (BOOT_PREFIX, PerfLog, effective_config, engine_start, of_cluster, sessions,
                              throughput_target)
 from vllm_lb.start_rates import start_rates
-from vllm_lb.saturation import ENGINE_NAMES, History, gpu_view, judge, per_box
+from vllm_lb.saturation import ENGINE_NAMES, NOT_THIS_SERVERS, History, gpu_view, judge, per_box
 from vllm_lb.state import CLUSTER, LEASE_RUNNING, VLLM, Backend
 from vllm_lb.scaler import desired_leases
 from vllm_lb.usage_tap import UsageTap
@@ -168,7 +177,7 @@ _KILLED = object()
 #: (the sign-in gate's decision — a service outside this repository), and nginx REPLACES any client-sent copy with
 #: that answer on the way to the LB (the deployment's edge vhost). Read for one thing — who killed a turn,
 #: in its log line and its row — and never forwarded to an engine.
-GATE_USER_HEADER = "X-Vllm-User"
+GATE_USER_HEADER = request_kill.GATE_USER_HEADER
 _GATE_USER = GATE_USER_HEADER.lower()
 #: An id as `_TURN_IDS` writes one: lowercase hex. Anything else names no turn.
 _TURN_ID = re.compile(r"^[0-9a-f]{1,16}$")
@@ -370,12 +379,23 @@ class _Turn:
 
 @dataclass(frozen=True)
 class _Route:
-    """What a request's routing is asked with: the `model` it names (None: none) and whether that name is a catalog
-    model only a NON-default cluster of this fleet runs (`exact`, `router.exact_models`) — served as named or not at all (`router.serving`).
-    `task`: what the request's path asks of a model (`router.task_of_path`) — only backends serving it are candidates."""
+    """What a request's routing is asked with (`router.route`): the `model` it names (None: none) and whether it is
+    served as named or not at all (`exact`: a member's turn).
+    `task`: what the request's path asks of a model (`router.task_of_path`) — only backends serving it are candidates.
+    `protocol`: the API family its path speaks (`protocols.of_path`; None: a path of none) — only servers answering it.
+    `path`: the path asked — what a refusal quotes."""
     model: str | None = None
     exact: bool = False
     task: str = router.CHAT
+    protocol: str | None = None
+    path: str | None = None
+    #: The load balancer whose OWN PORT the request arrived on (None: the main port) — routed through it alone.
+    lb: str | None = None
+
+    def asks(self) -> dict:
+        """What every routing question of this request is asked with (`router.route`, `router.choose`)."""
+        return {"model": self.model, "exact": self.exact, "task": self.task, "protocol": self.protocol,
+                "path": self.path, "lb": self.lb}
 
 
 class _Refusal:
@@ -464,6 +484,55 @@ def _as_json(body: bytes, content_type: str | None) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+#: THE ROUTES OF ONE SERVER, `/lb/servers/<name>[/<action>]`: action → the method it takes ("" is its switch). The one
+#: table `Proxy.servers_request` answers from, a wrong method is refused by (405) and a retired route's 410 names its
+#: successor from — so a refusal never names a route that does not exist.
+SERVER_ACTIONS = {"": "POST", "estimate": "GET", "attach": "POST", "detach": "POST", "kv/clear": "POST",
+                  "default": "POST", "default/clear": "POST", "keep": "POST", "retry": "POST", "label": "POST",
+                  "move": "POST"}
+#: The Fleet board's server actions (servers_api.py) — and DELETE of the server itself, its bin.
+BOARD_ACTIONS = ("keep", "retry", "label", "move")
+#: The words a caller starts and stops a server with, and the switch's `enabled` each one means (no route was ever
+#: named so; the switch is what STARTS a server).
+SWITCH_WORDS = {"start": True, "stop": False}
+#: A SERVER'S RETIRED ROUTES (2026-12-03, cluster_run.py): action → what replaced it, said by its 410. The run was a
+#: chosen subset, joined and left for one run; it is every launchable server now, so nothing joins or leaves it by hand.
+RETIRED_SERVER_ACTIONS = {
+    "activate": ("every launchable server is in the run from boot — nothing is activated; its switch starts it: "
+                 "POST /lb/servers/{name} with {{\"enabled\": true}}"),
+    "deactivate": ("a server leaves the run only by leaving the fleet file — DELETE /lb/servers/{name} stops it and "
+                   "takes it out of the fleet file, with a short Undo "
+                   "(POST /lb/servers/{name}/keep)"),
+}
+#: Where every server, its state and its own routes are read.
+SERVERS_READ = "GET /lb/status"
+#: The launcher window's routes (retired 2026-12-03, its window and presets with them): the Fleet board reads its
+#: places at GET /lb/board and starts a server from a recipe by POST /lb/servers — each said by the 410.
+RETIRED_LAUNCHER = "/lb/launcher"
+
+
+def server_route(name: str, action: str) -> str:
+    """`<METHOD> <path>` of server `name`'s route `action` (`SERVER_ACTIONS`)."""
+    return f"{SERVER_ACTIONS[action]} /lb/servers/{name}" + (f"/{action}" if action else "")
+
+
+def retired_route(method: str, path: str) -> str | None:
+    """WHAT REPLACED `method path` — a route of before load balancers (`/lb/cluster`, `/lb/cluster/estimate`,
+    `/lb/clusters/<name>[/…]`) — as `<METHOD> <path>` of a route that ANSWERS: the server's own route of the same
+    action where there is one for this method (`SERVER_ACTIONS`), else where the servers are read (`SERVERS_READ`).
+    None for a path that is not one of them."""
+    if path == "/lb/cluster" or path.startswith("/lb/cluster/"):
+        name, action = "<name>", path[len("/lb/cluster"):].lstrip("/")
+    elif path == "/lb/clusters" or path.startswith("/lb/clusters/"):
+        name, _, action = path[len("/lb/clusters"):].lstrip("/").partition("/")
+    else:
+        return None
+    method = "GET" if method == "HEAD" else method
+    if name and action in SWITCH_WORDS and method == "POST":
+        return server_route(name, "")                        # start / stop: the switch, with `enabled` in its body
+    return server_route(name, action) if name and SERVER_ACTIONS.get(action) == method else SERVERS_READ
+
+
 def _is_json_type(content_type: str | None) -> bool:
     """THE CSRF RULE of every LB write route: the media type is `application/json`, exactly (parameters such as
     `charset` aside). A browser sends a "simple" POST — no type, a form, or text/plain WITH ANY PARAMETERS — to any
@@ -480,7 +549,7 @@ def _or_default(value) -> str:
 def _read_switch(h: _Handler) -> dict | None:
     """An operator's switch as the page posts it, a JSON object with a boolean `enabled`; or None once it
     has been refused with a 400. One rule and one wording for every switch the page has: the cluster's
-    (`/lb/cluster`, `/lb/clusters/<name>`)."""
+    (`/lb/servers/<name>`)."""
     ctype = h.headers.get("Content-Type")
     body = _as_json(h.read_body(), ctype) if _is_json_type(ctype) else None
     if not isinstance(body, dict) or not isinstance(body.get("enabled"), bool):
@@ -502,6 +571,12 @@ STREAM_RETRY_MS = 1000
 STREAM_MAX = 32
 
 
+def _anthropic_error(kind: str, message: str) -> dict:
+    """An error in Anthropic's shape (`type: error`), for a refusal on a translated /v1/messages turn: the client
+    speaks Anthropic. `error.type` and `error.message` are where the gateway's other refusals put them too."""
+    return {"type": "error", "error": {"type": kind, "message": message}}
+
+
 def sse_event(name: str, data) -> bytes:
     """One Server-Sent Event: its name and its data as one line of compact JSON (JSON never holds a raw newline, so
     one `data:` line is the whole of it)."""
@@ -511,7 +586,43 @@ def sse_event(name: str, data) -> bytes:
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    #: THE LISTEN BACKLOG — how many connections the kernel queues while the accept loop is behind (a turn's thread
+    #: being started, the GIL held by a fleet write). The stdlib's is 5: a burst beyond 6 had its handshakes dropped
+    #: and its clients waiting on SYN retransmits or giving up (2026-12-03: 3 of 50 concurrent board writes failed
+    #: client-side; tests/test_listen_backlog.py: 194 of 200 queued connects timed out). 4096 is Linux's own cap
+    #: (net.core.somaxconn, 4096 since kernel 5.4; listen() silently truncates any larger ask to it, and to a lower
+    #: sysctl where a host set one) — the most the kernel will queue, asked for deliberately. Each queued connection
+    #: costs the kernel a socket, nothing here; connections past it are the host's limit, said by its sysctl.
+    request_queue_size = 4096
     proxy: "Proxy"
+
+
+
+#: THE KEYS /lb/status NO LONGER HAS, each with the key that replaced it (docs/design/load-balancers.md, slice 7: the
+#: fleet's unit is a SERVER on every surface). Stated IN the document (`retired_keys`): one GET cannot refuse a client
+#: per key it reads, so a client written for the old names is told where each went rather than finding nothing.
+RETIRED_STATUS_KEYS = {
+    "cluster": "server", "clusters": "servers", "backends[].cluster": "backends[].server",
+    "declared[].blocked_by[].cluster": "declared[].blocked_by[].server",
+    "servers.<name>.declared.cluster": "servers.<name>.declared.server",
+    "saturation.cluster_gbps": "saturation.server_gbps", "saturation.cluster_tflops": "saturation.server_tflops"}
+
+
+class BodyRefused(Exception):
+    """A request body this gateway will not read on (`_Handler.read_body`): answered with its status, type and words by
+    `_Handler._dispatch`, and the connection closed — whatever follows it on the connection cannot be framed."""
+
+    def __init__(self, status: int, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.status, self.kind, self.message = status, kind, message
+
+
+class BodyTooLarge(BodyRefused):
+    """A request body past its handler's `body_cap` (a load balancer's port): 413."""
+
+    def __init__(self, cap: int) -> None:
+        super().__init__(413, "body_too_large", f"this endpoint reads request bodies of at most {cap} bytes")
+        self.cap = cap
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -621,6 +732,15 @@ class _Handler(BaseHTTPRequestHandler):
     def _dispatch(self) -> None:
         try:
             self.server.proxy.handle(self)
+        except BodyRefused as exc:
+            # A BODY NOT READ ON (too large, too slow, badly framed): answered, and the connection closed — the rest of
+            # the body is never read, so nothing after it on this connection could be framed.
+            self.close_connection = True
+            try:
+                self.send_own(exc.status, json.dumps({"error": {"type": exc.kind, "message": exc.message}}).encode(),
+                              "application/json", (("Connection", "close"),))
+            except OSError:
+                pass
         except Exception:                      # the listener must survive every request
             log.exception("[proxy] unhandled error serving %s %s", self.command, self.path)
             try:
@@ -632,21 +752,93 @@ class _Handler(BaseHTTPRequestHandler):
 
     # ── helpers ────────────────────────────────────────────────────────────
 
+    #: THE LARGEST BODY this handler reads (None: no cap — the main port, the operator's). A load balancer's port sets
+    #: endpoints.LB_PORT_BODY_MAX_BYTES (`_LbHandler`); past it `read_body` raises BodyTooLarge, answered 413.
+    body_cap: int | None = None
+    #: HOW LONG one whole request may take to arrive — headers and body (None: no bound — the main port). A load
+    #: balancer's port sets endpoints.LB_PORT_REQUEST_DEADLINE_S (`_LbHandler`); past it the body read raises
+    #: BodyRefused 408, and the header read is cut by `_LbHandler`'s watchdog.
+    request_deadline_s: float | None = None
+    #: When the gateway started waiting for this request (`_LbHandler.handle_one_request`): its deadline counts from it.
+    _req_start: float | None = None
+
+    def _line(self, limit: int, what: str, *, strip: bool = True) -> bytes:
+        """One CRLF-terminated line of the chunked framing, at most `limit` bytes — or BodyRefused 400. `strip`: every
+        surrounding space goes; else only the line end (a chunk size is checked as it was sent)."""
+        line = self._read(lambda: self.rfile.readline(limit + 1))
+        if len(line) > limit or not line.endswith(b"\n"):
+            raise BodyRefused(400, "bad_chunked_body", f"a chunked body's {what} line is longer than {limit} bytes, or "
+                                                       f"the connection ended inside it")
+        return line.strip() if strip else line.rstrip(b"\r\n")
+
+    def _read(self, step):
+        """Run one read of the body, inside its deadline (`request_deadline_s`): the socket's timeout is the time left."""
+        if self.request_deadline_s is None:
+            return step()
+        left = self._body_until - time.monotonic()
+        if left <= 0:
+            raise BodyRefused(408, "body_too_slow", f"the request body took longer than {self.request_deadline_s:.0f} s "
+                                                    f"to arrive")
+        self.connection.settimeout(min(left, self.timeout or left))
+        try:
+            return step()
+        except (TimeoutError, socket.timeout):
+            raise BodyRefused(408, "body_too_slow", f"the request body took longer than {self.request_deadline_s:.0f} s "
+                                                    f"to arrive") from None
+
+    def _exactly(self, n: int) -> bytes:
+        """`n` bytes of body. With a deadline, read a piece at a time (read1: whatever has arrived), so a trickle
+        is measured against the deadline between pieces and not inside one long read."""
+        if self.request_deadline_s is None:
+            return self.rfile.read(n)
+        out = bytearray()
+        while len(out) < n:
+            piece = self._read(lambda: self.rfile.read1(min(n - len(out), 65536)))
+            if not piece:
+                break
+            out += piece
+        return bytes(out)
+
     def read_body(self) -> bytes:
+        cap = self.body_cap
+        if self.request_deadline_s is not None:
+            self._body_until = (self._req_start or time.monotonic()) + self.request_deadline_s
+        try:
+            return self._read_body(cap)
+        finally:
+            if self.request_deadline_s is not None:
+                self.connection.settimeout(self.timeout)
+            self._body_until = None
+
+    def _read_body(self, cap: int | None) -> bytes:
         te = (self.headers.get("Transfer-Encoding") or "").lower()
         if "chunked" in te:
             out = bytearray()
+            chunks = 0
             while True:
-                line = self.rfile.readline().strip()
-                size = int(line.split(b";")[0] or b"0", 16)
+                chunks += 1
+                if chunks > endpoints.CHUNKS_MAX:
+                    raise BodyRefused(400, "bad_chunked_body", f"a chunked body arrives in more than "
+                                                               f"{endpoints.CHUNKS_MAX} chunks")
+                line = self._line(endpoints.CHUNK_LINE_MAX_BYTES, "chunk-size", strip=False)
+                digits = line.split(b";", 1)[0]
+                if not endpoints.CHUNK_SIZE_RE.fullmatch(digits):
+                    raise BodyRefused(400, "bad_chunked_body", "a chunk size is not 1-16 hexadecimal digits")
+                size = int(digits, 16)
                 if size == 0:
-                    while self.rfile.readline().strip():   # trailers
-                        pass
-                    return bytes(out)
-                out += self.rfile.read(size)
-                self.rfile.readline()                       # CRLF after the chunk
+                    for _ in range(endpoints.CHUNK_TRAILERS_MAX + 1):     # trailers, then the empty line
+                        if not self._line(endpoints.CHUNK_TRAILER_LINE_MAX_BYTES, "trailer"):
+                            return bytes(out)
+                    raise BodyRefused(400, "bad_chunked_body", f"a chunked body carries more than "
+                                                               f"{endpoints.CHUNK_TRAILERS_MAX} trailer lines")
+                if cap is not None and len(out) + size > cap:
+                    raise BodyTooLarge(cap)
+                out += self._exactly(size)
+                self._line(endpoints.CHUNK_LINE_MAX_BYTES, "chunk end")       # CRLF after the chunk
         n = int(self.headers.get("Content-Length") or 0)
-        return self.rfile.read(n) if n > 0 else b""
+        if cap is not None and n > cap:
+            raise BodyTooLarge(cap)                         # refused before a byte of it is read
+        return self._exactly(n) if n > 0 else b""
 
     #: True only while a backend's answer is being relayed: its headers are the backend's, not ours.
     relaying = False
@@ -709,6 +901,31 @@ def engine_of_backend(snap, backend: Backend, catalog) -> str | None:
     return effective_engine(snap.cluster_view_of(backend), catalog)
 
 
+def server_gpus(control: str, state, order: list[str], boxes: dict, observed) -> list[dict]:
+    """The GPU readings a server's saturation shows, one per box, rank order — the box's reading ONLY while this server
+    runs there (operator 2026-12-04, "stats seem to be fake": a stopped two-box server showed the boxes' one-box nodes'
+    readings as its own idle GPUs, and those running nodes showed no reading at all):
+      * ssh: `tp-rank status`'s reading of each box where this server's OWN rank is present; a box without it is a gap
+        (NOT_THIS_SERVERS) — the reading there is another server's;
+      * local: the hardware broadcast's serving card (`observed()`, Proxy._observed_gpus) while the server is not off;
+        off, each box is that gap;
+      * none (a node this LB only observes): the broadcast, as before — its state is not this LB's to know."""
+    gap = [{"box": box, "sm_pct": None, "why": NOT_THIS_SERVERS} for box in order]
+    if control == topology.SSH:
+        out = []
+        for box in order + sorted(b for b in boxes if b not in order):
+            at = boxes.get(box)
+            if not isinstance(at, dict) or not isinstance(at.get("gpu"), dict):
+                continue
+            mine = isinstance(at.get("rank"), dict) and at["rank"].get("present") is True
+            out.append(dict(at["gpu"], box=box) if mine else {"box": box, "sm_pct": None,
+                                                               "why": NOT_THIS_SERVERS})
+        return out
+    if control == topology.LOCAL and state == "off":
+        return gap
+    return observed()
+
+
 def _common(cards: list[tuple]) -> float | None:
     """The ONE peak every card in `cards` ((box, peak, why), `Proxy._card_peaks`) states — None when any states none
     or they differ: the pair's verdict reads one ceiling, and two different ones are not one."""
@@ -723,6 +940,137 @@ def _common(cards: list[tuple]) -> float | None:
 #: not the one withholding it.
 NO_STEP_TRAFFIC = "no per-pass byte model (StepTraffic) is recorded for this model"
 
+@functools.lru_cache(maxsize=8)
+def _deployment_of(text: str, source: str):
+    """The model catalog's deployment the fleet file `text` states (fleet.catalog_deployment) — or the loader's words
+    when it states none, compared as they are (Proxy._restart_bound). Pure in the text, so kept for the last few: every
+    fleet write compares the running file's against the next one's."""
+    from vllm_lb import yamlfile
+    from vllm_lb.fleet import catalog_deployment
+    try:
+        return catalog_deployment(yamlfile.parse(text, source), source)
+    except ValueError as exc:
+        return str(exc)
+
+
+class _LbHandler(_Handler):
+    """A LOAD BALANCER'S PORT's handler (endpoints.py, security review 2026-12-04): the main port's, with a body cap
+    and a socket timeout on its client — what one LAN client can hold is bounded."""
+    body_cap = endpoints.LB_PORT_BODY_MAX_BYTES
+    request_deadline_s = endpoints.LB_PORT_REQUEST_DEADLINE_S
+    #: True from when the gateway starts waiting for a request until its headers are parsed (`_dispatch` runs): the
+    #: only phase the watchdog cuts. Under `_phase`.
+    _in_headers = False
+
+    def setup(self) -> None:
+        super().setup()
+        self._phase = threading.Lock()
+
+    def handle_one_request(self) -> None:
+        """ONE REQUEST INSIDE ITS DEADLINE, headers included (security re-check 2 2026-12-04): the stdlib reads the
+        request line and each header line with one readline, each resetting the per-read timeout — so a watchdog
+        started when the gateway starts waiting for the request answers 408 `request_too_slow` and shuts the
+        connection if the headers are still not in at the deadline. The body counts from the same start
+        (`read_body`); a kept-alive connection starts a fresh window per request."""
+        self._req_start = time.monotonic()
+        with self._phase:
+            self._in_headers = True
+        dog = threading.Timer(self.request_deadline_s, self._headers_overdue)
+        dog.daemon = True
+        dog.start()
+        try:
+            super().handle_one_request()
+        finally:
+            dog.cancel()
+            with self._phase:
+                self._in_headers = False
+
+    def _headers_overdue(self) -> None:
+        with self._phase:
+            if not self._in_headers:
+                return
+            self._in_headers = False
+            self._cut = True
+            body = json.dumps({"error": {"type": "request_too_slow", "message": (
+                f"the request's headers took longer than {self.request_deadline_s:.0f} s to arrive")}}).encode()
+            try:
+                self.connection.sendall(b"HTTP/1.1 408 Request Timeout\r\nContent-Type: application/json\r\n"
+                                        b"Connection: close\r\nContent-Length: " + str(len(body)).encode()
+                                        + b"\r\n\r\n" + body)
+                self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    _cut = False
+
+    def _dispatch(self) -> None:
+        # The headers are in: the watchdog stands down (the body keeps the same deadline in `read_body`). A request it
+        # already answered 408 is not answered again.
+        with self._phase:
+            self._in_headers = False
+            cut = self._cut
+        if cut:
+            self.close_connection = True
+            return
+        super()._dispatch()
+    #: StreamRequestHandler sets it on the client socket: every read and write of it waits at most this long.
+    timeout = endpoints.LB_PORT_TIMEOUT_S
+
+
+class _LbServer(_Server):
+    """A LOAD BALANCER'S PORT's listener: at most endpoints.LB_PORT_CONNECTIONS_MAX connections at once (`slots`).
+    One past it is answered 503 `too_many_connections` on the accepting thread and closed — never given a thread."""
+
+    def __init__(self, address, handler) -> None:
+        super().__init__(address, handler)
+        self.slots = threading.BoundedSemaphore(endpoints.LB_PORT_CONNECTIONS_MAX)
+        #: id(connection) → the semaphore its place was taken from (a socket takes no attribute of ours).
+        self._held: dict[int, threading.BoundedSemaphore] = {}
+
+    def process_request(self, request, client_address) -> None:
+        slots = self.slots
+        if not slots.acquire(blocking=False):
+            body = json.dumps({"error": {"type": "too_many_connections", "message": (
+                f"this endpoint serves at most {endpoints.LB_PORT_CONNECTIONS_MAX} connections at once; retry "
+                f"shortly")}}).encode()
+            try:
+                request.settimeout(2)
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n"
+                                b"Retry-After: 1\r\nConnection: close\r\nContent-Length: "
+                                + str(len(body)).encode() + b"\r\n\r\n" + body)
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        self._held[id(request)] = slots
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._held.pop(id(request), None)
+            slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._held.pop(id(request)).release()
+
+
+@dataclass(frozen=True)
+class _FleetSwap:
+    """A planned live fleet swap (`Proxy.plan_fleet`): the fleet, its file's text, the root Config over it and the
+    run's plan (cluster_run.Swap) — taken by `Proxy.apply_fleet` under the same hold of the run's lock."""
+
+    fleet: object
+    text: str
+    cfg: Config
+    run: object
+    #: Listeners this swap OPENED for the ports its fleet adds (port → server): kept by `apply_fleet`, closed by
+    #: `drop_planned` when the swap is never applied (the write failed after the plan).
+    opened: dict = field(default_factory=dict)
+
+
 class Proxy:
     #: Choosing the CLASSIC model needs broker_parrot to launch from a named artifact (M7, pass 4's
     #: PHASE C). Until that engine change ships the page shows which model classic vLLM serves, but must
@@ -734,6 +1082,27 @@ class Proxy:
                  catalog: ModelCatalog | None = None, perf_recorder=None, run=None) -> None:
         self.cfg = cfg
         self.hub = hub
+        #: THE ROUTES (vllm_lb/routes.py): the fleet file's load balancers and attachments — the panel's changes are
+        #: saved to the file (`_routes_change`), so these are always what it states. A change swaps `self.cfg` for
+        #: one carrying them (`_set_routes`) — what the router reads on the next request. None for a Config with no fleet file's load balancers (a test's).
+        self.routes = (Routes.of_fleet(cfg.fleet) if cfg.fleet is not None and cfg.load_balancers is not None
+                       else None)
+        #: THE FLEET FILE'S ONE WRITER (vllm_lb/fleet_store.py): every route change is saved through it, under the
+        #: run's lock (ClusterRun.lock, then the store's). None — a Config with no fleet file, or a proxy with no run
+        #: (a test's) — and a route change is refused 503: there is no in-memory-only change any more.
+        self.fleet_store = (FleetStore(cfg.fleet_path, run.lock, keep=cfg.fleet_backups_keep)
+                            if cfg.fleet_path and run is not None and self.routes is not None else None)
+        #: The fleet file's text this gateway runs (`swap_fleet` compares the next one to it: what only a restart may
+        #: change, `_restart_bound`). None without a store.
+        self._fleet_text = self.fleet_store.known.decode("utf-8") if self.fleet_store is not None else None
+        #: WHAT FOLLOWS A LIVE FLEET SWAP beyond the run and the routes: callables given the new root Config, each a
+        #: part built from the fleet at boot that reads it again (__main__: the hardware listener, the health monitor).
+        self.fleet_followers: list = []
+        #: THE GATEWAY'S BOX SETUP (box_setup.BoxSetup) — /lb/status `box_setup`; None without a fleet file.
+        self.box_setup = None
+        #: How many requests each load balancer routed and refused in this run (`/lb/status.load_balancers`).
+        self._lb_routed: collections.Counter = collections.Counter()
+        self._lb_refused: collections.Counter = collections.Counter()
         #: THE RUN (vllm_lb/cluster_run.py): which declared clusters run now — their switches by name, activation and
         #: deactivation, and the one answer to "is this box taken". None in tests that build the proxy alone.
         self.run = run
@@ -741,6 +1110,11 @@ class Proxy:
         #: instance, so the page can never be offered a model the switch would refuse.
         self.catalog = catalog if catalog is not None else (
             cluster_switch.catalog if cluster_switch is not None else ModelCatalog.load())
+        #: THE FLEET BOARD'S SERVER WRITES (vllm_lb/servers_api.py): a recipe dropped on a lane, a bin with its Undo,
+        #: retry, label, move — and the removal deadline it keeps after every cluster tick (`run.loops.followers`).
+        self.servers_api = ServersApi(self)
+        if run is not None:
+            run.loops.followers.append(self.servers_api.tick)
         #: The LAN hardware listener (`hw.HwCollector`), or None when it never started. The
         #: proxy only ever READS it, so a collector that dies costs tiles, not the gateway.
         self.hw = hw
@@ -750,7 +1124,7 @@ class Proxy:
         #: trend not an instant.
         #: Each server's saturation history, by its fleet name (`_saturation`): one engine's rates never another's.
         self._sat_histories: dict[str, History] = {}
-        #: The cluster switch (`cluster.DesiredStore`): the one thing POST /lb/cluster writes. The
+        #: The cluster switch (`cluster.DesiredStore`): the one thing POST /lb/servers/<name> writes. The
         #: cluster loop reads it on its own tick. None when the cluster is not configured.
         self.cluster_switch = cluster_switch
         #: Saved benchmark runs (`bench.BenchStore`), read from the state volume for the page at
@@ -782,13 +1156,18 @@ class Proxy:
         self.kv_retention = KvRetention(cfg, hub, self.catalog)
         #: Each cluster's saved default (saved_default.py), by its switch's path: built on first read.
         self._saved_defaults: dict[str, SavedDefault] = {}
-        #: The names routed EXACTLY (`router.exact_models`): served as named or refused, never moved.
-        self._exact_models = {t: router.exact_models(cfg, self.catalog, t) for t in (router.CHAT, router.TRANSCRIPTION)}
         self._server: _Server | None = None
         #: THE HOST ALLOWLIST (host_guard.py), built by `start` once the listener's port is known: the loopback names
         #: of the address it is bound to, plus cfg.allowed_hosts (LB_ALLOWED_HOSTS). Every request passes it first.
         self.host_guard: HostGuard | None = None
         self._stop_lock = threading.Lock()     # stop(): one taker of the server, however many callers
+        #: EACH LOAD BALANCER'S OWN LISTENER (vllm_lb/endpoints.py): port → its server. Opened at `start` and by a
+        #: planned fleet swap (`plan_fleet`: bound BEFORE anything is written, so a port the host refuses refuses the
+        #: write), closed by the swap that drops the port (`apply_fleet`) and by `stop`. Under `_stop_lock`.
+        self._lb_listeners: dict[int, _Server] = {}
+        #: port → the load balancer it routes, as the routes in force say (replaced whole, never mutated: a handler
+        #: reads it without a lock). A request is routed by the name it finds here at the moment it arrives.
+        self._lb_ports: dict[int, str] = {}
         self._thread: threading.Thread | None = None
         self.port: int | None = None
         #: THE DRAIN's books: every admitted inference request (`_Turn`), and the two flags, under ONE lock —
@@ -825,6 +1204,54 @@ class Proxy:
                                         name="vllm-lb-http", daemon=True)
         self._thread.start()
         log.info("[proxy] listening on %s:%s", self.cfg.listen_host, self.port)
+        # EVERY LOAD BALANCER'S OWN PORT, at boot. A port the host will not give is a failed boot (OSError, naming it):
+        # the fleet file says the load balancer answers there, and a gateway that silently does not is worse.
+        wanted = self._wanted_ports(self.routes.load_balancers if self.routes is not None else {})
+        try:
+            for port in wanted:
+                self._lb_listeners[port] = self._open_listener(port, wanted[port])
+        except FleetRefused as exc:
+            self.stop()
+            raise OSError(str(exc)) from None
+        self._lb_ports = wanted
+
+    @staticmethod
+    def _backend_said(h, backend) -> dict:
+        """The backend's address in an error body — on the main port only. A load balancer's port (a LAN client, no
+        sign-in) is told nothing of the gateway's internal addresses; the log line beside every such answer names it."""
+        return {} if getattr(h, "via_lb", None) is not None else {"backend": backend.url}
+
+    @staticmethod
+    def _wanted_ports(load_balancers) -> dict[int, str]:
+        """port → load balancer, for every load balancer that states a port."""
+        return {lb.port: lb.name for lb in load_balancers.values() if lb.port is not None}
+
+    def _open_listener(self, port: int, lb: str) -> _Server:
+        """A listener on `port` for load balancer `lb`, serving — or FleetRefused 409 `port_unavailable` with the
+        host's own reason (in use by another process, not permitted). Its Host allowlist is the main one's names at its
+        own port: the loopback names at `port`, whatever LB_ALLOWED_HOSTS lists with that port, and every host
+        LB_ENDPOINT_URLS names at `port` (endpoints.allowed_at)."""
+        try:
+            server = _LbServer((self.cfg.listen_host, port), _LbHandler)
+        except OSError as exc:
+            raise FleetRefused(409, "port_unavailable", (
+                f"load balancer {lb}'s port {port} cannot be listened on: {exc.strerror or exc} — another process "
+                f"holds it, or the host refuses it; choose another port inside LB_ENDPOINT_PORTS")) from None
+        server.proxy = self
+        server.lb_port = port
+        server.host_guard = HostGuard("LB_ALLOWED_HOSTS", endpoints.allowed_at(self.cfg.allowed_hosts,
+                                                                           self.cfg.endpoint_urls, port),
+                                      self.cfg.listen_host, port, log.warning)
+        threading.Thread(target=server.serve_forever, name=f"vllm-lb-{lb}-{port}", daemon=True).start()
+        log.info("[proxy] load balancer %s listening on %s:%s", lb, self.cfg.listen_host, port)
+        return server
+
+    @staticmethod
+    def _close_listener(server: _Server) -> None:
+        """Stop accepting on a load balancer's port. A turn already streaming there runs to its end: handler threads
+        are daemons the close never joins (`_Server.daemon_threads`)."""
+        server.shutdown()
+        server.server_close()
 
     def stop(self) -> None:
         """Stop listening. Idempotent, and safe from two threads at once: drain() calls it from its own
@@ -834,9 +1261,13 @@ class Proxy:
         only its taker shuts it down."""
         with self._stop_lock:
             server, self._server = self._server, None
+            listeners, self._lb_listeners = list(self._lb_listeners.values()), {}
+            self._lb_ports = {}
         if server is not None:
             server.shutdown()
             server.server_close()
+        for one in listeners:
+            self._close_listener(one)
 
     def drain(self, window_s: float) -> int:
         """SIGTERM's answer (`__main__`): let the turns in flight finish, up to `window_s`, then stop listening.
@@ -977,6 +1408,11 @@ class Proxy:
         headers = [("Retry-After", retry_after_header(retry_after_s))]
         if not retry:
             headers.append(("x-should-retry", "false"))
+        if kind == "no_backend" and getattr(h, "via_lb", None) is not None:
+            # A LOAD BALANCER'S PORT hears that nothing can take it now, in plain words: the full sentence names
+            # servers, boxes, a server's state and detail, models live elsewhere — the operator's, logged above.
+            message = ("no server of this endpoint can take the request right now — retry shortly"
+                       if retry else "no server of this endpoint can take the request right now")
         h.own_error = kind
         h.send_own(503, json.dumps({"error": {"type": kind, "message": message}}).encode(), "application/json",
                    tuple(headers))
@@ -1063,12 +1499,8 @@ class Proxy:
         order = [host.box for host in cfg.cluster_hosts]
         ranks = [{"box": box, "rank": i, "role": RANK_ROLES[min(i, len(RANK_ROLES) - 1)]}
                  for i, box in enumerate(order)]
-        if cfg.cluster_control == topology.NONE:
-            gpus = self._observed_gpus(cfg, order, snap.now)
-        else:
-            gpus = [dict(boxes[box]["gpu"], box=box)
-                    for box in order + sorted(b for b in boxes if b not in order)
-                    if isinstance(boxes.get(box), dict) and isinstance(boxes[box].get("gpu"), dict)]
+        gpus = server_gpus(cfg.cluster_control, cluster.get("state"), order, boxes,
+                           observed=lambda: self._observed_gpus(cfg, order, snap.now))
         # THE CEILINGS ARE THE SERVING CARDS' (the fleet names them, their hardware types state the peaks): per card,
         # head first, the dense peak at the precision the MODEL's GEMMs run in (cores.py) and the card's bus.
         compute_cards, bus_cards, precision = self._card_peaks(cfg, order, cluster)
@@ -1175,7 +1607,7 @@ class Proxy:
             why = "the fleet file names no serving card for this box"
             return [(box, None, why) for box in order], [(box, None, why) for box in order], precision
         no_precision = (f"no compute precision: {model} has no shape recorded (cores.py)" if model
-                        else "no compute precision: no model is launched on the cluster")
+                        else "no compute precision: no model is launched on the server")
         compute = []
         for c in cards:
             fact = c.type.peak_tflops_for(precision) if precision else None
@@ -1391,7 +1823,14 @@ class Proxy:
         share."""
         if member is None:
             return self.status()
-        return roles.member_status(self.status(), member, self.cfg.fleet, self.cfg.cluster_name or None)
+        return roles.member_status(self.status(), member, self.cfg.fleet, self.cfg.cluster_name or None,
+                                   self._covered(member))
+
+    def _covered(self, member, snap=None):
+        """`roles.coverage` of `member` as the fleet stands: what their grants cover — asked by their turns, their
+        /v1/models and their /lb/status alike."""
+        return roles.coverage(member, router.names_now(snap or self.hub.snapshot(), self.cfg, self.catalog),
+                              router.weights_of(self.catalog))
 
     def status_stream(self, h: "_Handler") -> None:
         """/lb/stream — the page's status as Server-Sent Events.
@@ -1402,7 +1841,7 @@ class Proxy:
         status_delta.diff) — a few KB a second instead of ~300 KB at one probe a second.
 
         WHY SSE, NOT A WEBSOCKET: the page sends nothing back on it (its writes stay plain POSTs), and SSE is a
-        plain GET — a signed-in proxy's cookie, the vhost and EventSource's own reconnect all work as they are.
+        plain GET — the gate's cookie, the vhost and EventSource's own reconnect all work as they are.
 
         ONE TICK, ONE EVENT, ONE BUILD. The stream waits on the hub's tick count (`wait_for_tick`), so every event
         carries a finished tick's probe, and every stream takes that tick's status and patch from ONE frame built
@@ -1463,8 +1902,8 @@ class Proxy:
                 ticked = seen is None or self.hub.tick_count() != seen
                 if ticked:
                     seq, base, shared = self._tick_frame()
-                    doc = base if member is None else roles.member_status(base, member, self.cfg.fleet,
-                                                                         self.cfg.cluster_name or None)
+                    doc = base if member is None else roles.member_status(
+                        base, member, self.cfg.fleet, self.cfg.cluster_name or None, self._covered(member))
                 else:
                     # NO TICK in two periods: this stream's own status, so `now` (and every age) moves on.
                     seq, shared, doc = None, None, self.status_for(member)
@@ -1498,6 +1937,14 @@ class Proxy:
 
     def _status(self, snap) -> dict:
         figures = self._server_figures(snap)
+        routes = self.routes
+        attached = routes.attachments if routes is not None else {}
+        loose = router.takes_loose(self.cfg, self.catalog)       # every server a request naming no model may go to
+        # EACH DECLARED SERVER'S TASK (the fleet's own word): the board offers a server only the load
+        # balancers of its own task.
+        # (a run's view already states its own: `_engine_block`).
+        fleet = self.cfg.fleet
+        tasks = {n: c.task for n, c in (fleet.servers.items() if fleet is not None else ())}
         # The top-level figures are the ONE server's alias, as `cluster` is: with several, none is "the" one.
         one = next(iter(figures.values())) if len(figures) == 1 else {}
         return {
@@ -1505,8 +1952,9 @@ class Proxy:
             "uptime_s": round(snap.now - snap.extra.get("started_at", snap.now), 1),
             "backends": [{
                 "kind": b.kind, "url": b.url, "host_label": b.host_label, "box": b.box,
-                # A cluster head's fleet NAME (its view is `clusters[<it>]`); null for a classic server or the fallback.
-                "cluster": b.cluster,
+                # ITS NAME IN THE FLEET'S `servers:` (a switched server's view is `servers[<it>]`) and the load balancer it is attached to in this run (null: none).
+                "server": router.server_name(b, self.cfg), "load_balancer": attached.get(router.server_name(b, self.cfg)),
+                "task": router.task_of(b, self.cfg),
                 "live": b.live, "served_models": list(b.served_models),
                 "max_model_len": b.max_model_len, "waiting": b.waiting, "running": b.running,
                 "inflight": b.inflight, "penalised": b.penalty_until > snap.now,
@@ -1573,8 +2021,14 @@ class Proxy:
             # What each BOX is actually doing, off broker_parrot's LAN hardware broadcast.
             # Keyed by box, so a card can show the machine behind the server. `stale` says the
             # sample stopped arriving; its numbers go blank rather than freezing on screen.
+            # EVERY box the fleet file declares, in its order: the panel draws a machine card for each (the power
+            # control lands on those cards), telemetry or none — `hardware` only adds a card's figures.
+            "boxes": list(self.cfg.fleet.boxes) if self.cfg.fleet is not None else [],
             "hardware": self.hw.snapshot(snap.now) if self.hw else {},
             "hardware_state": self.hw.status() if self.hw else {"state": "not configured"},
+            # BOX SETUP (box_setup.py): each box's last setup over its ssh — its steps, its identity — and each box
+            # removed from the fleet file whose teardown is pending.
+            "box_setup": self.box_setup.view() if self.box_setup is not None else {"state": "not configured"},
             # gpu_slots='all' (0030): the lease weighs the whole box, so the fleet cannot
             # co-schedule into the server we hold. Surfaced so an unweighted lease is visible.
             "gpu_slots": snap.extra.get("gpu_slots_state", ""),
@@ -1584,14 +2038,26 @@ class Proxy:
             "requests_total": snap.extra.get("requests_total", 0),
             "last_tick_at": snap.extra.get("last_tick_at"),
             "last_tick_error": snap.extra.get("last_tick_error", ""),
-            # THE one cluster as its loop last published it; {"configured": false} when there is none — or several
-            # (then it lists their names). `clusters`: EVERY cluster by name (worklog/parallel-clusters.md).
-            "cluster": snap.extra.get("cluster") or {"configured": False},
-            "clusters": {n: {**v, "serves": self._serves(v), **figures.get(n, {}), **self._engine_block(n, v),
-                             "kv_retention": self.kv_retention.view(n, v), "saved_default": self._saved_view(n)}
+            # THE one server as its loop last published it; {"configured": false} when there is none — or several
+            # (then it lists their names, `servers`). `servers`: EVERY server of the run by name. They were `cluster`
+            # and `clusters` until load balancers: `retired_keys` says so in the document itself.
+            "server": snap.extra.get("cluster") or {"configured": False},
+            "retired_keys": dict(RETIRED_STATUS_KEYS),
+            "servers": {n: {**v, "default": n in loose,
+                             "serves": self._serves(v, snap, n), **figures.get(n, {}), **self._engine_block(n, v),
+                             "kv_retention": self.kv_retention.view(n, v), "saved_default": self._saved_view(n),
+                             # the API families its server answers (protocols.py); null = nothing states them
+                             "protocols": self._protocols(snap, n),
+                             # the load balancer it is attached to in this run; null = none (no request reaches it)
+                             "load_balancer": attached.get(n)}
                          for n, v in (snap.extra.get("clusters") or {}).items()},
-            # EVERY cluster the fleet DECLARES — in the run or not, and whether it may join now (cluster_run.py).
-            "declared": self.run.declared() if self.run is not None else [],
+            # EVERY server the fleet DECLARES — in the run or not, and whether it may join now (cluster_run.py).
+            "declared": [{**d, "load_balancer": attached.get(d["name"]), "default": d["name"] in loose,
+                          "task": tasks.get(d["name"])}
+                         for d in (self.run.declared() if self.run is not None else [])],
+            # THE GATEWAY'S ROUTES in this run (routes.py): each load balancer, the servers attached to it, what it
+            # routed and refused — and whether they differ from the fleet file (the panel's "copy YAML").
+            "load_balancers": self._load_balancers_view(routes),
             # THE SWARM CONTROL (benchswarm.py), on the poll the page already makes rather than a
             # channel of its own: whether a deep-research session is running and how far into its
             # cap, what the host runner last answered, and whether a model is loaded to put under
@@ -1642,17 +2108,25 @@ class Proxy:
         that engine's settings and tiles, every engine its choices run, its card. {} for a cluster the fleet does not
         declare."""
         from vllm_lb.fleet import engine_block
-        cluster = self.cfg.fleet.clusters.get(name) if self.cfg.fleet is not None else None
+        cluster = self.cfg.fleet.servers.get(name) if self.cfg.fleet is not None else None
         return {} if cluster is None else engine_block(cluster, (view.get("desired") or {}).get("model"))
 
-    def _serves(self, view: dict) -> dict | None:
+    def _serves(self, view: dict, snap, name: str) -> dict | None:
         """The catalog model a server is SET to serve — what it loaded, else the choice it was started with, so one
         still coming up is known — and whether a chat may use it (the chat's server picker); None: the catalog
-        knows neither."""
+        knows neither. `row`: the catalog row of the ONE ref its head runs now, or is launching, by the routing rules
+        (`router.ref_of`) — the base weights or a twin — which is what the board names it by; null where that is not
+        known, never the row its fleet entry declares in its place."""
         loaded = view.get("loaded_model") or {}
         spec = self.catalog.get(loaded.get("spec")) or self.catalog.get((view.get("desired") or {}).get("model_choice"))
-        return None if spec is None else {"spec": spec.id, "served_name": spec.served_name, "label": spec.label,
-                                          "chat": spec.chat}
+        if spec is None:
+            return None
+        head = next((b for b in snap.backends if b.kind == CLUSTER and b.cluster == name), None)
+        ref = router.ref_of(head, snap, self.cfg, self.catalog) if head is not None else None
+        row_id, _, variant = (ref or "").partition("@")
+        row = self.catalog.get(row_id) if ref else None
+        return {"spec": spec.id, "served_name": spec.served_name, "label": spec.label, "chat": spec.chat,
+                "row": model_row(row, variant or None) if row is not None else None}
 
     def _models_block(self) -> dict:
         """What the page may choose from, in each ServingMode. `error` says why there is nothing to
@@ -1675,11 +2149,41 @@ class Proxy:
         # THE HOST ALLOWLIST FIRST (host_guard.py): before any route — the page, /lb/status, a control POST, a relayed
         # turn — a request must name this gateway by a name it is really reached by, and a write must come from such
         # an origin. A DNS-rebound page names itself; it is answered here and nowhere else.
-        refused = self.host_guard.refusal(h.command, h.headers.get("Host"), h.headers.get("Origin"))
+        guard = getattr(h.server, "host_guard", None) or self.host_guard
+        refused = guard.refusal(h.command, h.headers.get("Host"), h.headers.get("Origin"))
         if refused is not None:
             h.read_body()     # drain what was sent, so the reply is not raced by the rest of its body
             return h.send_json(*refused)
         path = urllib.parse.urlsplit(h.path).path
+        port = getattr(h.server, "lb_port", None)
+        if port is not None:
+            # A LOAD BALANCER'S OWN PORT (vllm_lb/endpoints.py): the inference API only — GET /v1/models, POST /v1/* —
+            # routed through that load balancer alone. Nothing of the gateway's own surface (its UI, /lb/*, a control
+            # POST) is served here: an endpoint handed to a client is an inference address, never a panel.
+            lb = self._lb_ports.get(port)
+            if lb is None:
+                h.read_body()
+                return h.send_json(503, {"error": {"type": "load_balancer_unknown", "message": (
+                    f"port {port} routes no load balancer any more: see GET /lb/load-balancers on the main port")}})
+            if endpoints.path_refusal(h.command, h.path):
+                h.read_body()
+                if path in endpoints.LB_PORT_POSTS and h.command != "POST":
+                    return h.send_own(405, json.dumps({"error": {
+                        "type": "method_not_allowed", "method": h.command, "path": path,
+                        "message": "this endpoint relays inference only, which is POST (and GET /v1/models)"}}).encode(),
+                        "application/json", (("Allow", "POST"),))
+                return h.send_json(404, {"error": {"type": "endpoint_inference_only", "message": (
+                    f"port {port} is load balancer {lb}'s endpoint: it answers GET /v1/models and POST "
+                    f"{', '.join(sorted(endpoints.LB_PORT_POSTS))} only — the gateway's panel and its /lb/ routes are "
+                    f"on its main port")}})
+            if (h.command == "POST" and path not in endpoints.LB_PORT_MULTIPART_POSTS
+                    and not _is_json_type(h.headers.get("Content-Type"))):
+                # JSON ONLY on a JSON path: what the priority refusal and every check of the body read is the parsed
+                # JSON — a body sent as text/plain or untyped would reach the engine unread (security re-check).
+                h.read_body()
+                return h.send_json(415, {"error": {"type": "json_required", "message": (
+                    f"POST {path} on this endpoint takes Content-Type: application/json")}})
+            h.via_lb = lb
         # ROLES (roles.py): the gate's word on who this is. No header = a caller inside the trust boundary
         # (the chat, the runners); an unknown role is refused here, before any route; a MEMBER reaches only what
         # roles.member_may lists, and what they reach is narrowed to their models below.
@@ -1705,17 +2209,45 @@ class Proxy:
         # OBSERVABILITY: /metrics, /lb/perf/daily, /lb/check, /lb/history.
         if path in observe_routes.ROUTES and h.command in ("GET", "HEAD"):
             return observe_routes.ROUTES[path](self, h, urllib.parse.urlsplit(h.path).query)
-        if path == "/lb/cluster" and h.command == "POST":
-            return self.cluster_switch_request(h)
-        # PER-CLUSTER (worklog/parallel-clusters.md): /lb/clusters/<name> (its switch), /activate, /deactivate (the run).
-        if h.command == "POST" and path.startswith("/lb/clusters/"):
-            return self.clusters_request(h, path)
-        # Before the static branch below, which answers every other GET: this is an API call, not a page.
-        if path == "/lb/cluster/estimate" and h.command in ("GET", "HEAD"):
-            return self.cluster_estimate(h, urllib.parse.urlsplit(h.path).query)
-        if path.startswith("/lb/clusters/") and path.endswith("/estimate") and h.command in ("GET", "HEAD"):
-            return self.clusters_estimate(h, path[len("/lb/clusters/"):-len("/estimate")],
-                                          urllib.parse.urlsplit(h.path).query)
+        # THE ROUTES BEFORE LOAD BALANCERS (docs/design/load-balancers.md, Migration): answered 410 naming the one
+        # that replaced each — never served, never proxied.
+        retired = retired_route(h.command, path)
+        if retired is not None:
+            h.read_body()
+            word = path.rsplit("/", 1)[-1]
+            how = ("nothing took its place under that method: every server, its state and its own routes are read"
+                   if retired == SERVERS_READ else
+                   f"a server is started and stopped by its switch, with the JSON body "
+                   f"{json.dumps({'enabled': SWITCH_WORDS[word]})}"
+                   if word in SWITCH_WORDS else "a server is switched, run and attached under its own name")
+            return h.send_json(410, {"error": {"type": "route_retired", "message": (
+                f"{h.command} {path} is retired (2026-12-02): {how} — {retired}")}})
+        # THE LAUNCHER WINDOW'S ROUTES (retired 2026-12-03): answered 410 naming where a server is started now.
+        if path == RETIRED_LAUNCHER or path.startswith(RETIRED_LAUNCHER + "/"):
+            h.read_body()
+            new = "POST /lb/servers" if h.command == "POST" else "GET /lb/board"
+            return h.send_json(410, {"error": {"type": "route_retired", "message": (
+                f"{h.command} {path} is retired (2026-12-03): the launcher window and its presets are gone — a server "
+                f"is started from a recipe on the Fleet board, its places read and started by the board's routes — "
+                f"{new}")}})
+        # PER SERVER: /lb/servers/<name> (its switch), /attach, /detach (its load balancer), /kv/clear, /default.
+        # Before the static branch below, which answers every other GET: these are API calls, not pages.
+        if path.startswith("/lb/servers/"):
+            return self.servers_request(h, path)
+        # THE FLEET BOARD (servers_api.py, board.py): a server started from a recipe, and the board's one document.
+        if path == "/lb/servers":
+            return self.servers_api.create(h)
+        if path == "/lb/board":
+            return board.request(self, h)
+        # A BOX'S FOLDERS (box_storage.py): the board's box drawer writes where models and images are kept on it.
+        if box_storage.owns(path):
+            return box_storage.request(self, h, path)
+        # THE LIVE FLEET SWAP (2026-12-03): the fleet file read again after a hand edit, taken without a restart.
+        if path == "/lb/fleet/reload":
+            return self.fleet_reload_request(h)
+        # THE LOAD BALANCERS (routes.py): read, create, edit, delete — every change saved to the fleet file.
+        if path == "/lb/load-balancers" or path.startswith("/lb/load-balancers/"):
+            return self.load_balancers_request(h, path)
         # THE OPERATOR'S KILL (request_kill.py): one turn, by its id on the REQUESTS card. Every POST shaped like one
         # is answered here, an id that names nothing included.
         if h.command == "POST" and path.startswith("/lb/requests/") and path.endswith("/kill"):
@@ -1769,8 +2301,10 @@ class Proxy:
         if path in ("/benchmarks", "/benchmarks/") and h.command in ("GET", "HEAD"):
             path = "/benchmarks.html"
         if path == "/v1/models" and h.command in ("GET", "HEAD"):
-            listed = models_payload(self.hub.snapshot(), self.cfg)
-            return h.send_json(200, listed if member is None else roles.member_models(listed, member))
+            now = self.hub.snapshot()
+            listed = models_payload(now, self.cfg, self.catalog, lb=getattr(h, "via_lb", None))
+            return h.send_json(200, listed if member is None else roles.member_models(
+                listed, member, self._covered(member, now)))
         # NOTHING BUT INFERENCE IS RELAYED FROM THE API. `forward()` opens with
         # `inference = h.command == "POST"`, so every OTHER method under /v1/ is a reply the LB writes, and
         # the frozen rule covers it. Fixing this one method at a time is what cost rounds 4, 5 and 6: round
@@ -1792,7 +2326,7 @@ class Proxy:
         # operator's cluster, and came back under `relaying` carrying the backend's
         # `access-control-allow-origin: *` and none of OWN_HEADERS, on a port published through a tunnel.
         # DELETE, PUT and PATCH did the same (worklog/vllm-gateway-deep-audit.md, G5, fourth audit).
-        # The LB's own POST endpoints — /lb/cluster, /lb/swarm/start and
+        # The LB's own POST endpoints — /lb/servers/<name>, /lb/swarm/start and
         # /lb/requests/<id>/kill — are answered above, so this branch never sees them.
         if not path.startswith("/v1/"):
             if h.command in ("GET", "HEAD"):
@@ -1855,13 +2389,14 @@ class Proxy:
     def _refuse_observed(self, h: _Handler) -> None:
         """A switch or an estimate for a node this LB cannot start, stop or reconfigure: 409, in the one sentence the
         page shows for it (`topology.OBSERVED_WHY`) — never accepted and dropped."""
-        return h.send_json(409, {"error": {"type": "cluster_observed_only", "message": topology.OBSERVED_WHY}})
+        return h.send_json(409, {"error": {"type": "server_observed_only", "message": topology.OBSERVED_WHY}})
 
     #: What a switch for a node the LB requests may name besides `enabled`: `force` and the figures an intent moves.
-    LOCAL_SWITCH_KEYS = ("enabled", "force")
+    #: `restart` (a retry, servers_api.retry): a new wish at the stored launch, so the applier applies it again.
+    LOCAL_SWITCH_KEYS = ("enabled", "force", "restart")
 
-    def _local_estimate(self, h: _Handler, query: str, cfg: Config | None = None) -> None:
-        """GET /lb/cluster/estimate?model=&max_model_len=&max_num_seqs=&gpu_memory_utilization=&max_num_batched_tokens=
+    def _local_estimate(self, h: _Handler, query: str, cfg: Config) -> None:
+        """GET /lb/servers/<name>/estimate?model=&max_model_len=&max_num_seqs=&gpu_memory_utilization=&max_num_batched_tokens=
         &kv_cache_memory=&kv_offload_ram_gib=&kv_cache_dtype= for a node the LB requests: what that selection needs on the card and the
         fleet's verdict on it (`topology.local_fit`), asked as the operator picks, so a refusal is read while it can
         still be changed — 200 either way. Left out, a figure is the stored wish's (else the boot default's); an
@@ -1869,7 +2404,6 @@ class Proxy:
         vLLM reads an empty value); a figure that is not a number is a 400 naming it."""
         from vllm_lb import node_control as nc
         from vllm_lb.fleet import CHUNK, COMPUTE, KV_DTYPE, OPTIONAL, PIN, QUEUE, RAM_TIER
-        cfg = self.cfg if cfg is None else cfg
         asked = {k: v[-1] for k, v in urllib.parse.parse_qs(query, keep_blank_values=True).items()}
         args = {k: v for k, v in asked.items() if v != ""}
         try:
@@ -1892,35 +2426,96 @@ class Proxy:
                                                    f"{'whole number' if kind is int else 'number'}"}})
         return h.send_json(200, topology.local_fit(cfg, overrides))
 
-    def _local_switch(self, h: _Handler, body: dict, cfg: Config | None = None) -> None:
-        """POST /lb/cluster for a node the LB REQUESTS and its host APPLIES (control `local`, node_control.py):
+    def _local_switch(self, h: _Handler, body: dict, cfg: Config) -> None:
+        """POST /lb/servers/<name> for a node the LB REQUESTS and its host APPLIES (control `local`, node_control.py):
         `{enabled, force?, <fleet.MOVABLE key>?…}` becomes the node's WISH — the stored one's figures, moved by what
         the body names — after the fleet's ONE validator took it (`fleet.validate_launch`: the launch block's own rules,
         the card's fit); the cluster loop releases it to the host once the node has finished what it serves (`force`:
         at once). Refused, in the validator's words and with nothing written: a key no intent may move or no launch
         key at all (400), a value out of bounds (400) — and the whole switch while no applier is listening on the
-        node's host (503, the report's own line), because nothing would ever apply it."""
+        node's host (503, the report's own line), because nothing would ever apply it.
+
+        A ONE-BOX RECIPE SERVER is applied by this gateway over its box's ssh (node_remote.py), never by a host's
+        applier, so no host report is asked for: its Start is refused instead (503 `box_not_ready`, naming the box)
+        while box setup has not passed over the box's fleet `ssh` — unreachable, a changed identity, no docker — since
+        nothing could start it there. Its Stop is always written: the gateway applies it once the box answers."""
         from vllm_lb import node_control as nc
         from vllm_lb.fleet import MOVABLE, validate_launch
-        cfg = self.cfg if cfg is None else cfg
         now = self.hub.clock()                         # the clock the loop and the report are read by
-        report = nc.read_report(nc.node_dir(cfg.cluster_state_path), now)
-        if not report["listening"]:
-            return h.send_json(503, {"error": {"type": "node_applier_not_listening", "message": report["error"]}})
+        cluster = topology.fleet_cluster(cfg)
+        if cluster.recipe is not None:
+            why = self._recipe_box_problem(cluster) if body.get("enabled") else ""
+            if why:
+                return h.send_json(503, {"error": {"type": "box_not_ready", "message": why}})
+        else:
+            report = nc.read_report(nc.node_dir(cfg.cluster_state_path), now)
+            if not report["listening"]:
+                return h.send_json(503, {"error": {"type": "node_applier_not_listening", "message": report["error"]}})
         force = body.get("force", False)
         if not isinstance(force, bool):
             return h.send_json(400, {"error": {"type": "invalid_request", "message": "`force` must be true or false"}})
+        if not isinstance(body.get("restart", False), bool):
+            return h.send_json(400, {"error": {"type": "invalid_request", "message": "`restart` must be true or false"}})
         store = nc.IntentStore(cfg.cluster_state_path)
         launch = self._local_launch(cfg, body)
+        if cluster.recipe is not None and not body["enabled"] and "image" not in launch:
+            # NEVER STARTED: every Start of a recipe server writes the image id into its wish, so a wish without one —
+            # or none at all — means this gateway never asked its box for a node. Nothing to stop, nothing written
+            # (a Remove of a server whose provisioning never finished goes on at once).
+            return h.send_json(200, {"desired": None, "detail": f"{cluster.name} was never started: nothing to stop"})
+        if cluster.recipe is not None and body["enabled"]:
+            # A RECIPE SERVER'S IMAGE, RESOLVED AT ITS START (servers_api `image_id`): the id its box holds the build's
+            # tag under — the intent carries it, so a rebuilt tag never runs bits the look did not find.
+            image, why = self.servers_api.image_id(cluster)
+            if image is None:
+                return h.send_json(409, {"error": {"type": "image_missing", "message": why}})
+            launch["image"] = image
         try:
-            validate_launch(topology.fleet_cluster(cfg), launch)
+            validate_launch(cluster, launch)
         except ValueError as exc:
             return h.send_json(400, {"error": {"type": "invalid_launch", "message": str(exc),
                                                "movable": list(MOVABLE)}})
+        why = self._start_memory(cluster, launch, cfg) if body["enabled"] else ""
+        if why:
+            return h.send_json(409, {"error": {"type": "box_memory_short", "message": why}})
         wish = store.write(nc.UP if body["enabled"] else nc.DOWN, launch, now=now, force=force)
         log.info("cluster: node wish #%d %s %s%s", wish["id"], wish["state"], wish["launch"],
                  " (force)" if force else "")
         return h.send_json(200, {"desired": wish})
+
+    #: The views of a node whose engine HOLDS its loaded memory on the box (counted as used in the box's report) — never
+    #: `starting`: a node still loading, or crash-looping between attempts, holds nothing it would free.
+    ENGINE_UP = ("running", "finishing")
+
+    def _start_memory(self, cluster, launch: dict, cfg: Config) -> str:
+        """Why a START of node `cluster` at `launch` cannot be had on its box NOW ("" when it can): the box's live
+        MemAvailable, as its hardware sender last reported it, against what the engine's start needs available
+        (fleet.start_memory_problem; TensorFold's pool + engine + startup reserve — a 2026-12-04 crash loop). A node
+        already up (`ENGINE_UP`) holds its own memory, which the report counts as used: a RELAUNCH is judged with what
+        it holds now added back (its pool need at the wish it runs), since it frees that before it starts. A FAILED
+        node holds nothing: a crash-looping container refused itself before it loaded anything."""
+        from vllm_lb import node_control as nc
+        from vllm_lb.fleet import pool_need, start_memory_problem
+        box = cluster.boxes[0].name
+        sample = (self.hw.snapshot() if self.hw is not None else {}).get(box)
+        try:
+            held = 0.0
+            if (self.hub.cluster_views.get(cfg.cluster_name) or {}).get("state") in self.ENGINE_UP:
+                # A RELAUNCH: its engine frees what it holds (its pool need at the wish it runs) before the new start.
+                current = nc.IntentStore(cfg.cluster_state_path).read()
+                held = pool_need(cluster, current["launch"] if current else {})
+            why_none = self.hw.dropped_why(box) if self.hw is not None else ""
+            return start_memory_problem(cluster, launch, sample, held_gib=held, no_report_why=why_none)
+        except ValueError as exc:
+            return str(exc)
+
+    def _recipe_box_problem(self, cluster) -> str:
+        """Why this gateway cannot start recipe server `cluster` on its box now ("" when it can): box setup's own
+        words for a box it has not passed over its fleet `ssh` (box_setup.BoxSetup.problem), each naming the box."""
+        box = cluster.boxes[0]
+        if self.box_setup is None:
+            return f"box {box.name}: this gateway runs no box setup, so it starts nothing on a box"
+        return self.box_setup.problem(box.name, box.ssh)
 
     def _local_launch(self, cfg: Config, body: dict) -> dict:
         """The launch keys a local node's switch `body` writes: the stored wish's, moved by what the body names."""
@@ -1948,56 +2543,338 @@ class Proxy:
         reads = {st.key for st in ENGINES[choice.spec.node_engine].settings(cluster.task)}
         return {k: v for k, v in launch.items() if k not in MOVABLE or k in reads}
 
-    def clusters_estimate(self, h: _Handler, name: str, query: str) -> None:
-        """GET /lb/clusters/<name>/estimate — `cluster_estimate` for THAT cluster (the page asks `${switch}/estimate`):
-        a local node's fit on its card, a pair's per-box estimate. 404 for a name the fleet does not declare; 409 for
-        one not in this run (it has no view to price against)."""
-        names = [c.name for c in self.cfg.clusters]
-        if name not in names:
-            return h.send_json(404, {"error": {"type": "cluster_unknown",
-                                               "message": f"no cluster {name!r}: the fleet declares {', '.join(names)}"}})
-        if name not in self.hub.cluster_cfgs:
-            return h.send_json(409, {"error": {"type": "cluster_inactive", "message": (
-                f"cluster {name!r} is not in this run: POST /lb/clusters/{name}/activate first")}})
-        return self.cluster_estimate(h, query, name=name)
+    def _server_unknown(self, h: _Handler, name: str) -> None:
+        names = [c.name for c in self.cfg.clusters] + [v.name for v in self.cfg.vllm_boxes if v.name]
+        return h.send_json(404, {"error": {"type": "server_unknown", "message": (
+            f"no server {name!r}: the fleet declares {', '.join(names) or 'none'}")}})
 
-    def clusters_request(self, h: _Handler, path: str) -> None:
-        """POST /lb/clusters/<name> — that cluster's switch (`cluster_switch_request` for it); /lb/clusters/<name>/activate
-        and /deactivate — the run's (cluster_run.ClusterRun), answered in its words and status. 404 for a name the fleet
-        does not declare; a switch for a cluster not in the run is a 409 saying to activate it first."""
-        name, _, action = path[len("/lb/clusters/"):].partition("/")
-        names = [c.name for c in self.cfg.clusters]
-        if name not in names:
-            return h.send_json(404, {"error": {"type": "cluster_unknown",
-                                               "message": f"no cluster {name!r}: the fleet declares {', '.join(names)}"}})
+    def servers_request(self, h: _Handler, path: str) -> None:
+        """EVERY ROUTE OF ONE SERVER (`SERVER_ACTIONS`), one lookup of the server whatever the method:
+        POST /lb/servers/<name> — its switch (`cluster_switch_request` for it); GET …/estimate — `cluster_estimate`
+        for it (the page asks `${switch}/estimate`: a local node's fit on its card, a pair's per-box estimate);
+        POST …/attach and …/detach — its load balancer, saved to the fleet file (routes.py); POST …/kv/clear, …/default[/clear].
+        404 for a name the fleet does not declare or an action there is none of; 405 for a route asked with the
+        other method, naming the one it takes; 410 for a retired one (`RETIRED_SERVER_ACTIONS`: …/activate,
+        …/deactivate), naming what replaced it; a switch or an estimate for a server not in the run (declared, not run:
+        its launch is refused) is a 409 saying why. A CLASSIC server (the broker starts it) is attached and detached
+        like any other and has no switch, estimate, run, KV or default of the gateway's: 409 for each."""
+        name, _, action = path[len("/lb/servers/"):].partition("/")
+        method = "GET" if h.command == "HEAD" else h.command
+        engines = [c.name for c in self.cfg.clusters]
+        classic = [v.name for v in self.cfg.vllm_boxes if v.name]
+        known = (name in engines or name in classic) and SERVER_ACTIONS.get(action) == method
+        if not known and method == "POST":
+            h.read_body()                                        # drained, so the refusal is not raced by its body
+        if name not in engines and name not in classic:
+            return self._server_unknown(h, name)
+        if action in RETIRED_SERVER_ACTIONS:                    # its body, if any, was drained above
+            return h.send_json(410, {"error": {"type": "route_retired", "message": (
+                f"{h.command} /lb/servers/{name}/{action} is retired (2026-12-03): "
+                + RETIRED_SERVER_ACTIONS[action].format(name=name))}})
+        if method == "DELETE" and action == "":
+            return self.servers_api.remove(h, name)                 # the bin (servers_api.py)
+        if action not in SERVER_ACTIONS:
+            return h.send_json(404, {"error": {"type": "not_found", "message": (
+                f"server {name!r} has no route {action!r}: its routes are "
+                + ", ".join(server_route(name, a) for a in SERVER_ACTIONS))}})
+        if SERVER_ACTIONS[action] != method:
+            return h.send_json(405, {"error": {"type": "method_not_allowed", "message": (
+                f"{h.command} /lb/servers/{name}{'/' + action if action else ''} is not a route: it is "
+                f"{server_route(name, action)}")}})
+        if action in ("attach", "detach"):
+            return self._routes_change(h, lambda r, body: r.attach(name, body) if action == "attach" else r.detach(name),
+                                       lambda r: {"server": name, "load_balancer": r.attachments.get(name)})
+        if name in classic:
+            if method == "POST":
+                h.read_body()
+            return h.send_json(409, {"error": {"type": "server_has_no_switch", "message": (
+                f"server {name!r} is a classic server: the broker starts and stops it on demand (control: broker) — "
+                f"the gateway attaches and detaches it (POST /lb/servers/{name}/attach, /detach), nothing more")}})
         if action == "kv/clear":
             return self.kv_clear(h, name)
         if action in ("default", "default/clear"):
             return self.saved_default_request(h, name, clear=action == "default/clear")
-        if action in ("activate", "deactivate"):
-            from vllm_lb.cluster_run import RunRefused
-            h.read_body()
-            if not _is_json_type(h.headers.get("Content-Type")):
-                return h.send_json(415, {"error": {
-                    "type": "unsupported_media_type",
-                    "message": f"an {action} is a POST with `Content-Type: application/json` (a body of {{}} or none); "
-                               f"any other type is one a cross-site page could send"}})
-            if self.run is None:
-                return h.send_json(503, {"error": {"type": "no_run", "message": "this LB keeps no run of clusters"}})
-            try:
-                return h.send_json(200, getattr(self.run, action)(name))
-            except RunRefused as exc:
-                return h.send_json(exc.status, {"error": {"type": exc.kind, "message": str(exc)}})
-        if action:
-            return h.send_json(404, {"error": {"type": "not_found", "message": f"no action {action!r}: activate, deactivate, "
-                                                                                f"or no action for the switch"}})
+        if action in ("keep", "label"):
+            return getattr(self.servers_api, action)(h, name)
         if name not in self.hub.cluster_cfgs:
-            return h.send_json(409, {"error": {"type": "cluster_inactive",
-                                               "message": f"cluster {name!r} is not in this run: POST /lb/clusters/{name}/activate first"}})
+            if method == "POST":
+                h.read_body()
+            return self._not_in_run(h, name)
+        if action in ("retry", "move"):
+            return getattr(self.servers_api, action)(h, name)
+        if action == "estimate":
+            return self.cluster_estimate(h, urllib.parse.urlsplit(h.path).query, name=name)
         return self.cluster_switch_request(h, name=name)
 
+    # ── the routes of this run (routes.py) ──────────────────────────────────────
+
+    def _set_routes(self, routes: Routes) -> None:
+        """`routes` becomes what this gateway routes by: the next request's table (`router.table_of`) reads them off
+        the Config. Turns in flight finish where they are."""
+        self.routes = routes
+        self.cfg = replace(self.cfg, load_balancers=routes.load_balancers, attachments=routes.attachments)
+
+    def _routes_change(self, h: _Handler, change, answer) -> None:
+        """One write to the routes: `change(routes, body)` → the next `Routes` (or RouteRefused, answered in its
+        words and status), SAVED to the fleet file (`fleet_store.write`: the loader reads the result, the old file is
+        kept as a dated backup — a refusal answers in the loader's words and writes nothing) and only then swapped in;
+        `answer(routes)` is the 200's body. Under ClusterRun.lock, then the store's — the one lock order of every fleet
+        write. The CSRF rule of every LB write: the media type is application/json, exactly."""
+        raw = h.read_body()
+        if not _is_json_type(h.headers.get("Content-Type")):
+            return h.send_json(415, {"error": {
+                "type": "unsupported_media_type",
+                "message": "a change to the routes is sent with `Content-Type: application/json`; any other type is "
+                           "one a cross-site page could send"}})
+        if self.routes is None or self.fleet_store is None:
+            return h.send_json(503, {"error": {"type": "no_routes", "message": (
+                "this gateway has no fleet file whose load balancers it can change (LB_FLEET names none, or it keeps "
+                "no run)")}})
+        try:
+            body = json.loads(raw) if raw.strip() else {}
+        except ValueError:
+            return h.send_json(400, {"error": {"type": "bad_request", "message": "the body is not JSON"}})
+        try:
+            routes = self.save_routes(lambda r: change(r, body))
+        except (RouteRefused, FleetRefused) as exc:
+            return h.send_json(exc.status, {"error": {"type": exc.kind, "message": str(exc)}})
+        return h.send_json(200, answer(routes))
+
+    def save_routes(self, change) -> Routes:
+        """THE ONE WAY THE ROUTES CHANGE: `change(routes)` → the next `Routes` (RouteRefused to refuse), written into
+        the fleet file (`fleet_store.write`; FleetRefused when the loader refuses the result or the file cannot be
+        written — nothing written, nothing swapped) and only then swapped in. Under ClusterRun.lock, then the store's.
+        Returns the routes now routed by — the file's, read back. Every route writer calls this (the API above), so no
+        change lives in memory only."""
+        if self.routes is None or self.fleet_store is None:
+            raise RouteRefused(503, "no_routes", "this gateway has no fleet file whose load balancers it can change "
+                                                 "(LB_FLEET names none, or it keeps no run)")
+        made: list[Routes] = []
+
+        def edit(doc) -> None:
+            nxt = change(self.routes)                # after `adopt`: on the routes the file states now
+            nxt.apply_to(doc)
+            made.append(nxt)
+        with self.run.lock:
+            written = self.save_fleet(edit, parked=lambda: made[-1].parked)
+            nxt = made[-1]
+            routes = self.routes
+        log.info("[routes] saved to the fleet file%s",
+                 f" (the old file: {written.backup})" if written.backup else " (nothing changed)")
+        if (dict(routes.load_balancers), dict(routes.attachments)) != (dict(nxt.load_balancers), dict(nxt.attachments)):
+            # The file was written and the loader read it, yet it routes otherwise than the change: a bug in
+            # `apply_to`. The gateway routes by what the FILE states (what a restart reads) and says so, loudly.
+            raise RouteRefused(500, "fleet_write_mismatch", (
+                f"the fleet file was written ({written.backup} is the old one) but routes otherwise than the change "
+                f"asked for — the gateway routes by the file; see GET /lb/load-balancers"))
+        return routes
+
+    def save_fleet(self, edit, parked=None):
+        """THE ONE WAY THE GATEWAY CHANGES ITS FLEET: `edit(doc)` made on the fleet file's round-trip document
+        (fleet_store.write: a hand edit on disk adopted first, the loader's word, the swap the result would make
+        planned — `plan_fleet` — a dated backup, an atomic write), and only then taken live (`apply_fleet`). Under
+        ClusterRun.lock, then the store's. `parked()`: the routes' parked places to keep (a route write's). FleetRefused
+        for a gateway with no fleet file it writes, a file the loader refuses, a swap the run refuses — nothing written,
+        nothing swapped. Returns the store's `Written`."""
+        if self.fleet_store is None or self.run is None:
+            raise FleetRefused(503, "no_fleet_file", "this gateway has no fleet file it writes (LB_FLEET names none, "
+                                                     "or it keeps no run)")
+        planned: list = []
+        with self.run.lock:
+            try:
+                written = self.fleet_store.write(edit, adopt=self.swap_fleet,
+                                                 check=lambda fleet, text: planned.append(self.plan_fleet(fleet, text)))
+            except BaseException:
+                for one in planned:
+                    self.drop_planned(one)            # the ports a refused write had bound are given back
+                raise
+            for one in planned[:-1]:
+                self.drop_planned(one)
+            try:
+                self.apply_fleet(planned[-1], parked=parked() if parked is not None else None)
+            except BaseException:
+                self.drop_planned(planned[-1])        # a listener the plan bound is never left orphaned
+                raise
+        return written
+
+    # ── the live fleet swap ──────────────────────────────────────────────────
+
+    def swap_fleet(self, fleet, text: str) -> None:
+        """TAKE FLEET `fleet` (the fleet file's `text`) WITHOUT A RESTART — the operator's hand edit, read by
+        POST /lb/fleet/reload or before the gateway's next write over it (fleet_store.py step 1): planned
+        (`plan_fleet`: FleetRefused, nothing changed) and applied (`apply_fleet`). Under ClusterRun.lock — the
+        caller holds it, as every fleet writer does (AssertionError otherwise: a caller's bug)."""
+        self.apply_fleet(self.plan_fleet(fleet, text))
+
+    def plan_fleet(self, fleet, text: str) -> "_FleetSwap":
+        """What taking `fleet` would do — or FleetRefused naming why it cannot be taken live, with nothing changed:
+        a part only a restart rebuilds (`_restart_bound`, 409 fleet_needs_restart); a Config the fleet cannot make
+        (409 fleet_refused); the run's own refusal (cluster_run.ClusterRun.plan_swap: a server not off, wanted up,
+        blocked, its address taken), in its status, type and words."""
+        from vllm_lb.cluster_run import RunRefused
+        from vllm_lb.fleet_store import held
+        if self.run is None or not held(self.run.lock):
+            raise AssertionError("swap_fleet without ClusterRun.lock held by this thread: every fleet writer holds "
+                                 "the run's lock first (vllm_lb/fleet_store.py)")
+        bound = self._restart_bound(fleet, text)
+        if bound:
+            raise FleetRefused(409, "fleet_needs_restart", (
+                f"the fleet file changes {'; '.join(bound)} — the running gateway takes that only at a restart, and "
+                f"nothing of this file was taken or written; restart the gateway to run it"))
+        try:
+            cfg = self.cfg.with_fleet(fleet)
+        except ValueError as exc:
+            raise FleetRefused(409, "fleet_refused", f"the gateway cannot run this fleet file: {exc}") from None
+        try:
+            planned = self.run.plan_swap(cfg)
+        except RunRefused as exc:
+            raise FleetRefused(exc.status, exc.kind, f"{exc} — nothing of this fleet file was taken or written") \
+                from None
+        # THE NEW PORTS ARE BOUND NOW, before anything is written: a port the host refuses refuses the write in the
+        # host's words, and the file never says a load balancer answers where it cannot.
+        opened: dict = {}
+        try:
+            for port, lb in self._wanted_ports(fleet.load_balancers).items():
+                if port not in self._lb_listeners:
+                    opened[port] = self._open_listener(port, lb)
+        except FleetRefused:
+            for server in opened.values():
+                self._close_listener(server)
+            raise
+        return _FleetSwap(fleet, text, cfg, planned, opened)
+
+    def drop_planned(self, planned: "_FleetSwap") -> None:
+        """A planned swap that will never be applied (the write failed after the plan): the listeners it opened close."""
+        for server in planned.opened.values():
+            self._close_listener(server)
+        planned.opened.clear()
+
+    def apply_fleet(self, planned: "_FleetSwap", parked=None) -> None:
+        """Take a planned swap: the run (servers leave, join, are kept — cluster_run.ClusterRun.apply_swap), this
+        gateway's Config and routes (each parked place the new file leaves usable kept; `parked`: the places a route
+        write made), and every follower (`fleet_followers`)."""
+        self.run.apply_swap(planned.run)
+        self.cfg = planned.cfg
+        self._fleet_text = planned.text
+        self._set_routes(Routes.of_fleet(planned.fleet, self.routes.parked if parked is None else parked))
+        # THE LISTENERS FOLLOW THE ROUTES: the swap's new ports were opened by its plan; a port no load balancer
+        # states any more stops accepting (its turns in flight run to their end); a port moved to another load
+        # balancer keeps its listener and routes by the new name from the next request.
+        wanted = self._wanted_ports(planned.fleet.load_balancers)
+        with self._stop_lock:
+            listening = {**self._lb_listeners, **planned.opened}
+            gone = [listening.pop(p) for p in [p for p in listening if p not in wanted]]
+            self._lb_listeners = listening if self._server is not None else {}
+            self._lb_ports = wanted if self._server is not None else {}
+            if self._server is None:
+                gone += list(listening.values())        # stopped meanwhile: nothing stays open
+        planned.opened.clear()
+        for server in gone:
+            log.info("[proxy] stopped listening on %s (no load balancer states it)", server.server_address[1])
+            self._close_listener(server)
+        for follow in self.fleet_followers:
+            follow(planned.cfg)
+
+    def _restart_bound(self, fleet, text: str) -> list[str]:
+        """What `fleet` changes that this process built ONCE, when it started, and cannot rebuild under itself — each
+        named: the classic servers (control: broker), whose lanes the broker and the controller dial as the boot
+        read them; and the model catalog's deployment (`checkpoints:` and the cards its profiles resolve onto,
+        fleet.catalog_deployment), which the catalog, every switch and the hardware listener's model folders were
+        assembled for. [] when it may all be taken live."""
+        from vllm_lb.config import topology_of
+        out = []
+        if topology_of(fleet)["vllm_boxes"] != self.cfg.vllm_boxes:
+            out.append("its classic servers (control: broker), which the broker's lanes are dialled by")
+        if self._deployment(text) != self._deployment(self._fleet_text):
+            out.append("its checkpoints or the cards the model catalog resolves onto (checkpoints:, the servers' "
+                       "cards), which the model catalog is assembled for")
+        return out
+
+    def _deployment(self, text: str):
+        """The model catalog's deployment the fleet file `text` states (`_deployment_of`)."""
+        return _deployment_of(text, pathlib.Path(self.cfg.fleet_path).name)
+
+    def fleet_reload_request(self, h: _Handler) -> None:
+        """POST /lb/fleet/reload — read the fleet file again after a hand edit and take it live (`swap_fleet`):
+        200 {changed: true}, or {changed: false} for a file as this gateway last left it; 409 in the loader's words
+        for a file it refuses, or the swap's refusal (a running server re-described, a restart-bound part). Admin only
+        (roles.py: no member POSTs here); the media type is application/json, exactly — the CSRF rule of every LB
+        write. Under ClusterRun.lock, then the store's."""
+        h.read_body()
+        if h.command != "POST":
+            return h.send_json(405, {"error": {"type": "method_not_allowed", "message": (
+                f"{h.command} /lb/fleet/reload is not a route: it is POST /lb/fleet/reload")}})
+        if not _is_json_type(h.headers.get("Content-Type")):
+            return h.send_json(415, {"error": {"type": "unsupported_media_type", "message": (
+                "a reload is a POST with `Content-Type: application/json` (a body of {} or none); any other type is "
+                "one a cross-site page could send")}})
+        if self.fleet_store is None:
+            return h.send_json(503, {"error": {"type": "no_fleet_file", "message": (
+                "this gateway has no fleet file it reads again (LB_FLEET names none, or it keeps no run)")}})
+        try:
+            with self.run.lock:
+                changed = self.fleet_store.reload(self.swap_fleet)
+        except FleetRefused as exc:
+            return h.send_json(exc.status, {"error": {"type": exc.kind, "message": str(exc)}})
+        return h.send_json(200, {"changed": changed})
+
+    def _load_balancers_view(self, routes: Routes | None = None) -> list[dict]:
+        """Each load balancer as the routes state it, with its ENDPOINT (endpoints.view): its port and, per network
+        LB_ENDPOINT_URLS names, the base URLs a client sets — or, with no port, why there is none."""
+        routes = self.routes if routes is None else routes
+        if routes is None:
+            return []
+        return [{**v, "endpoint": endpoints.view(routes.load_balancers[v["name"]], self.cfg.endpoint_urls,
+                                                 self.cfg.endpoint_bind)}
+                for v in routes.view(self._lb_routed, self._lb_refused)]
+
+    def endpoints_view(self) -> dict | None:
+        """The published range a load balancer's port is chosen from (LB_ENDPOINT_PORTS), where it is published
+        (LB_ENDPOINT_BIND), and the lowest port no load balancer holds — what the runner's "+ New" offers. None: a
+        gateway with no range (no port can be set)."""
+        rng = self.cfg.endpoint_ports
+        if rng is None:
+            return None
+        lbs = self.routes.load_balancers if self.routes is not None else {}
+        return {"first": rng[0], "last": rng[1], "bind": self.cfg.endpoint_bind,
+                "free": endpoints.free_port(lbs, rng, self.cfg.hw_port)}
+
+    def load_balancers_request(self, h: _Handler, path: str) -> None:
+        """GET /lb/load-balancers — the routes: each load balancer and every server's attachment (what the fleet file
+        states: every write is saved to it, so there is no "differs" and no YAML to paste any more). POST
+        /lb/load-balancers {task, name} creates one; POST /lb/load-balancers/<name> edits its default, names and
+        loose; DELETE removes one no server is attached to. Every write is saved to the fleet file and is refused in
+        the invariants' — or the loader's — own words."""
+        name = path[len("/lb/load-balancers"):].lstrip("/")
+
+        def one(of: str):
+            return lambda r: {"load_balancer": next(v for v in self._load_balancers_view(r) if v["name"] == of)}
+        if h.command in ("GET", "HEAD") and not name:
+            routes = self.routes
+            if routes is None:
+                return h.send_json(503, {"error": {"type": "no_routes", "message": (
+                    "this gateway has no fleet file's load balancers")}})
+            return h.send_json(200, {"load_balancers": self._load_balancers_view(routes),
+                                     "servers": dict(routes.attachments)})
+        if h.command == "POST" and not name:
+            created: dict = {}
+
+            def create(r, body):
+                nxt = r.create(body)
+                created["name"] = body["name"]
+                return nxt
+            return self._routes_change(h, create, lambda r: one(created["name"])(r))
+        if h.command == "POST" and "/" not in name:
+            return self._routes_change(h, lambda r, body: r.edit(name, body), one(name))
+        if h.command == "DELETE" and name and "/" not in name:
+            return self._routes_change(h, lambda r, body: r.delete(name), lambda r: {"deleted": name})
+        h.read_body()
+        return h.send_json(405, {"error": {"type": "method_not_allowed", "message": (
+            f"{h.command} {path}: GET /lb/load-balancers, POST /lb/load-balancers (create), "
+            f"POST /lb/load-balancers/<name> (edit), DELETE /lb/load-balancers/<name>")}})
+
     def kv_clear(self, h: _Handler, name: str) -> None:
-        """POST /lb/clusters/<name>/kv/clear {"scope": ...} (kv_scope.py) — drop what its server caches in that scope
+        """POST /lb/servers/<name>/kv/clear {"scope": ...} (kv_scope.py) — drop what its server caches in that scope
         (kv_retention.py): 200 `{cleared: {...}}`, 400 for a body naming no scope, or the refusal's own status and
         words. JSON only, the CSRF rule of every LB write route."""
         raw = h.read_body()
@@ -2009,7 +2886,7 @@ class Proxy:
             scope = kv_scope.parse(json.loads(raw or b"null"))
         except ValueError as exc:
             return h.send_json(400, {"error": {"type": "kv_bad_scope", "message": str(exc)}})
-        who = (h.headers.get(GATE_USER_HEADER) or "").strip()[:request_kill.WHO_CHARS] or "an unnamed caller"
+        who = request_kill.caller_or_unnamed(h.headers)
         try:
             return h.send_json(200, {"cleared": self.kv_retention.clear(name, who, scope)})
         except KvRefused as exc:
@@ -2031,7 +2908,7 @@ class Proxy:
         return saved.view() if saved is not None else None
 
     def saved_default_request(self, h: _Handler, name: str, *, clear: bool) -> None:
-        """POST /lb/clusters/<name>/default `{settings: {model_choice, uncensored, max_num_seqs, …}}` — keep that whole
+        """POST /lb/servers/<name>/default `{settings: {model_choice, uncensored, max_num_seqs, …}}` — keep that whole
         selection as THIS deployment's default for the cluster (saved_default.py): 200 `{saved_default: view}`; a value
         of the wrong type 400, a model the catalog cannot launch 400 `unknown_model_choice`, anything a Start of it
         would refuse 409 `default_refused`, in the Start's words — nothing written. POST …/default/clear `{}` — forget
@@ -2047,14 +2924,14 @@ class Proxy:
         saved = self._saved_default(name)
         if saved is None:
             return h.send_json(409, {"error": {"type": "default_refused", "message": (
-                f"cluster {name!r} has no switch on this gateway: there is no selection to keep as its default")}})
+                f"server {name!r} has no switch on this gateway: there is no selection to keep as its default")}})
         if clear:
             return h.send_json(200, {"cleared": saved.clear()})
         body = _as_json(raw, ctype)
         if not isinstance(body, dict) or not isinstance(body.get("settings"), dict):
             return h.send_json(400, {"error": {"type": "invalid_request",
                                                "message": "a JSON body with a `settings` object is required"}})
-        who = (h.headers.get(GATE_USER_HEADER) or "").strip()[:request_kill.WHO_CHARS] or "an unnamed caller"
+        who = request_kill.caller_or_unnamed(h.headers)
         try:
             view = saved.save(body["settings"], by=who, now=time.time())
         except UnknownModelChoice as exc:
@@ -2063,8 +2940,8 @@ class Proxy:
             return h.send_json(409, {"error": {"type": "default_refused", "message": str(exc)}})
         return h.send_json(200, {"saved_default": view})
 
-    def cluster_switch_request(self, h: _Handler, name: str | None = None) -> None:
-        """POST /lb/cluster `{enabled, restart?, model_choice?, max_num_seqs?, max_model_len?,
+    def cluster_switch_request(self, h: _Handler, name: str) -> None:
+        """POST /lb/servers/<name> `{enabled, restart?, model_choice?, max_num_seqs?, max_model_len?,
         max_num_batched_tokens?, num_speculative_tokens?, ple_replicate?, kv_cache_memory?,
         kv_offload_gib?, long_prefill_token_threshold?}` — writes the operator's intent and nothing else. The
         cluster loop acts on its next tick; the page watches /lb/status. The ModelChoice is validated by the ONE
@@ -2084,20 +2961,22 @@ class Proxy:
         taken the same way; 0 and null are vLLM's own default, off.
 
         `kv_cache_memory` also takes "auto": every Start while it is the choice sizes the pool to what the boxes
-        have left (`cluster_defaults.kv_auto`, the figure GET /lb/cluster/estimate shows as `auto`) and stores
+        have left (`cluster_defaults.kv_auto`, the figure GET /lb/servers/<name>/estimate shows as `auto`) and stores
         that number beside `kv_cache_auto: true`; a pool it cannot size is the switch's 409, in the gate's words."""
         body = _read_switch(h)
         if body is None:
             return None
-        if name is None and len(self.cfg.clusters) > 1:
-            # Several clusters: "the cluster" names none of them (worklog/parallel-clusters.md). Refused naming each
-            # one's own route — never applied to the first.
-            return h.send_json(409, {"error": {"type": "cluster_unnamed", "message": (
-                f"{len(self.cfg.clusters)} clusters: name the one to switch — "
-                + ", ".join(f"POST /lb/clusters/{c.name}" for c in self.cfg.clusters))}})
-        # THIS cluster's config and switch: the named one's (`clusters_request`), else the one cluster's.
-        cfg = self.hub.cluster_cfgs[name] if name is not None else self.cfg
-        switch = self._switch_for(name) if name is not None else self.cluster_switch
+        return self._switch_body(h, body, name)
+
+    def _switch_body(self, h: _Handler, body: dict, name: str) -> None:
+        """`cluster_switch_request` past the reading of its body: the switch `body` asks for, for server `name` — what
+        the board's drop calls too (servers_api.py), so a Start has ONE code path whoever sends it."""
+        # THIS server's config and switch (`servers_request` named it). A live fleet swap may have taken it out of the
+        # run since (`swap_fleet`, under the run's lock): said, never a KeyError.
+        cfg = self.hub.cluster_cfgs.get(name)
+        if cfg is None:
+            return self._not_in_run(h, name)
+        switch = self._switch_for(name)
         # A BLUEPRINT IS NO SWITCH KEY (operator, 2026-10-30: "Blueprints meant to be only for agent to build their own
         # fleet settings, not something user chooses"): the reference setups are the setup wizard's, prefilled into a
         # deployment's own answers. A body still naming one is refused, never accepted with the key dropped.
@@ -2112,11 +2991,65 @@ class Proxy:
             # A local node's Start is judged at the launch it would write (`_local_launch`): its memory on a shared box.
             launch = self._local_launch(cfg, body) if cfg.cluster_control == topology.LOCAL else None
             with self.run.start_guard(cfg.cluster_name, launch) as blocked:
+                why = self._redescribed(name, cfg)
+                if why:
+                    return h.send_json(409, {"error": {"type": "server_changed", "message": why}})
                 if blocked:
-                    return h.send_json(409, {"error": {"type": "cluster_blocked", "message": (
-                        f"cluster {cfg.cluster_name!r} cannot start: " + "; ".join(b["reason"] for b in blocked))}})
-                return self._switch_apply(h, body, cfg, switch)
+                    return h.send_json(409, {"error": {"type": "server_blocked", "message": (
+                        f"server {cfg.cluster_name!r} cannot start: " + "; ".join(b["reason"] for b in blocked))}})
+                # A START DISARMS A PENDING REMOVAL (servers_api.py `disarm`; review r22): only the Remove flow
+                # deletes, so a Start after a bin — inside its Undo window or past it — is that bin's Keep, and a
+                # later ordinary Stop never takes the entry out.
+                self.servers_api.disarm(name)
+                # A START OF A SERVER WHOSE PROVISIONING WAS STOPPED (or failed) PLANS IT AGAIN (provision.py
+                # `restart`): its job runs from the top and switches it up once its checkpoints are in place.
+                again = self.servers_api.provisioner.restart(name)
+                if again is not None:
+                    return h.send_json(*again)
+                # THE BOXES IT TAKES, recorded before the wish that takes them (cluster_run `record_boxes`): every up
+                # wish on disk says its boxes, so it still holds them if the fleet file stops declaring the server.
+                # A Start its switch then refuses wrote no wish: the boxes it recorded are taken back (unless an earlier
+                # Start's were there already), so a server never started here never holds by boxes.json.
+                had = self.run.recorded_boxes(cfg.cluster_name)
+                try:
+                    self.run.record_boxes(cfg.cluster_name)
+                except OSError as exc:
+                    return h.send_json(503, {"error": {"type": "state_unwritable", "message": (
+                        f"server {cfg.cluster_name!r} cannot start: the boxes it takes cannot be recorded ({exc})")}})
+                try:
+                    return self._switch_apply(h, body, cfg, switch)
+                finally:
+                    if not had and not self.run.wants_up(cfg.cluster_name):
+                        self.run.forget_boxes(cfg.cluster_name)
+        if body.get("enabled") is False and self.run is not None:
+            # A STOP CANCELS A RUNNING PROVISIONING JOB (provision.py `stop`): it never switches the server up after.
+            self.servers_api.provisioner.stop(name)
         return self._switch_apply(h, body, cfg, switch)
+
+    def _not_in_run(self, h: _Handler, name: str) -> None:
+        """409 server_inactive for declared server `name`, which is not in the run: DECLARED, NOT RUN — the fleet
+        refuses its launch (`unlaunchable`, its words) or does not complete it — or taken out by a fleet swap meanwhile.
+        Said why, never "activate it": every launchable server is in the run (cluster_run.py)."""
+        declared = next((c for c in self.cfg.clusters if c.name == name), None)
+        why = (f"the fleet cannot launch it: {declared.unlaunchable}" if declared is not None and declared.unlaunchable
+               else "the fleet file does not complete it" if declared is not None
+               else "the fleet file no longer declares it")
+        return h.send_json(409, {"error": {"type": "server_inactive", "message": (
+            f"server {name!r} is declared, not run: {why}")}})
+
+    def _redescribed(self, name: str, cfg: Config) -> str:
+        """Why a Start of server `name`, read as `cfg` before it took the run's lock, may not go on under it — "" when it
+        may: a live fleet swap (`swap_fleet`) took the server out of the run, or rebuilt it with another launch
+        (cluster_run.launch_changes), in between. A swap that changed only its routes changes nothing a Start reads."""
+        from vllm_lb.cluster_run import launch_changes
+        now = self.hub.cluster_cfgs.get(name)
+        if now is None:
+            return f"server {name!r} left this run while this Start was asked (the fleet file was read again)"
+        if now is not cfg and now.fleet is not None and cfg.fleet is not None and launch_changes(
+                cfg.fleet.servers[name], now.fleet.servers[name]):
+            return (f"server {name!r} was re-described by the fleet file while this Start was asked: ask it again, "
+                    f"for the server as it is now")
+        return ""
 
     def _switch_apply(self, h: _Handler, body: dict, cfg: Config, switch) -> None:
         """`cluster_switch_request` past the box check: the switch for THIS cluster (`cfg`, `switch`), written — for a
@@ -2137,22 +3070,26 @@ class Proxy:
             return h.send_json(400, {"error": {"type": "invalid_request",
                                                "message": "`restart` must be true or false"}})
         if switch is None or not cfg.cluster_configured:
-            return h.send_json(409, {"error": {"type": "cluster_rejected",
-                                               "message": "the cluster is not configured on this gateway"}})
+            return h.send_json(409, {"error": {"type": "server_rejected",
+                                               "message": "the server is not configured on this gateway"}})
         # AUTO is sized by the Start that stores it, from what the cluster loop last published — the same figures
-        # GET /lb/cluster/estimate showed the operator — and refused, with the gate's reason, when they do not fit.
+        # GET /lb/servers/<name>/estimate showed the operator — and refused, with the gate's reason, when they do not fit.
         view_of = lambda: self.hub.snapshot().cluster_views().get(cfg.cluster_name) or {}  # noqa: E731
         resolve = kv_auto_resolver(cfg, self.catalog, view_of)
         try:
             desired = switch.set(enabled=body["enabled"], restart=restart, resolve_kv_auto=resolve,
                                  admit=start_admission(cfg, self.catalog, view_of),
                                               **settings)
+        except NoModelToStart as exc:
+            # A server that never ran: said in the operator's words, on the API too (the board shows the API's).
+            return h.send_json(409, {"error": {"type": "no_model_to_start",
+                                               "message": f"{cfg.cluster_name} has {exc}"}})
         except UnknownModelChoice as exc:
             # The caller named something this gateway cannot launch: their mistake, and the message
             # says what it does have.
             return h.send_json(400, {"error": {"type": "unknown_model_choice", "message": str(exc)}})
         except ValueError as exc:
-            return h.send_json(409, {"error": {"type": "cluster_rejected", "message": str(exc)}})
+            return h.send_json(409, {"error": {"type": "server_rejected", "message": str(exc)}})
         # The most consequential write this LB takes — it takes both GB10 boxes from the fleet — so its line
         # names the caller (`_asked_by`), and WHICH MODEL it just committed them to, at which settings.
         log.info("[proxy] cluster %s: %s %s%s (generation %d, %d seqs, %d tokens, prefill budget %s, "
@@ -2316,8 +3253,8 @@ class Proxy:
                     "cluster_configured": self.cfg.cluster_configured})
         return h.send_json(200, out)
 
-    def cluster_estimate(self, h: _Handler, query: str, name: str | None = None) -> None:
-        """GET /lb/cluster/estimate?model_choice=&max_num_seqs=&max_model_len=&max_num_batched_tokens=
+    def cluster_estimate(self, h: _Handler, query: str, name: str) -> None:
+        """GET /lb/servers/<name>/estimate?model_choice=&max_num_seqs=&max_model_len=&max_num_batched_tokens=
         &num_speculative_tokens=&kv_cache_memory=&ple_replicate= — what a selection would need on each box, BEFORE
         anything is started, and (`auto`) the KV pool a Start at `kv_cache_memory: "auto"` would pin now. The page
         asks as the operator picks, so the cost of a choice is visible while it can still be changed (M8).
@@ -2325,13 +3262,8 @@ class Proxy:
         out, the model's own. `max_num_batched_tokens` left out is the budget a launch would really resolve to —
         tp-rank's own default — never "no budget": this endpoint is where a refusal has to be READABLE while the
         knob can still be turned, instead of afterwards from two hung boxes (2026-09-30)."""
-        if name is None and len(self.cfg.clusters) > 1:
-            # Several clusters: "the cluster" names none — refused naming each one's own route, never the first's.
-            return h.send_json(409, {"error": {"type": "cluster_unnamed", "message": (
-                f"{len(self.cfg.clusters)} clusters: name the one to estimate — "
-                + ", ".join(f"GET /lb/clusters/{c.name}/estimate" for c in self.cfg.clusters))}})
         # THIS cluster's one-cluster config and view (`clusters_estimate` named it; else the one cluster's).
-        cfg = self.hub.cluster_cfgs[name] if name is not None else self.cfg
+        cfg = self.hub.cluster_cfgs[name]
         if cfg.cluster_configured and cfg.cluster_control == topology.NONE:
             return self._refuse_observed(h)
         if cfg.cluster_configured and cfg.cluster_control == topology.LOCAL:
@@ -2394,7 +3326,7 @@ class Proxy:
         if dtype is not None:
             problem = spec.kv_cache_dtype_problem(dtype, self._switch_archs(cfg), int(drafts) if drafts else None)
             if problem:
-                return refuse(f"kv_cache_dtype: {spec.label}: {problem}", "cluster_rejected")
+                return refuse(f"kv_cache_dtype: {spec.label}: {problem}", "server_rejected")
         view = self.hub.snapshot().cluster_views().get(cfg.cluster_name) or {}
         # WHAT `auto` WOULD PIN NOW for this selection — the number a Start at auto stores, from the same
         # published figures — and, asked for as the pool, the size every box below is estimated at.
@@ -2407,14 +3339,14 @@ class Proxy:
         if pin is not None and pin_raw != KV_AUTO:
             problem = spec.profile(CLUSTER_MODE).kv_pin_problem(pin)
             if problem:
-                return refuse(f"kv_cache_memory: {spec.label}: {problem}", "cluster_rejected")
+                return refuse(f"kv_cache_memory: {spec.label}: {problem}", "server_rejected")
         # THE ENGINE'S OWN BLOCK COUNT, while the pair serves THIS model at THIS pin: its seats, not ours.
         engine_blocks = self._engine_blocks(cfg, view, spec, pin)
         try:                                             # what each box keeps free: the fleet's reserve needs MemTotal
             policies = {host.box: cfg.memory_policy(box_total(view, host.box)) for host in cfg.cluster_hosts}
             buffers = {host.box: tier_ram_gb(host, tier, spec) for host in cfg.cluster_hosts}
         except ValueError as exc:
-            return refuse(str(exc), "cluster_rejected")
+            return refuse(str(exc), "server_rejected")
         boxes = []
         for i, host in enumerate(cfg.cluster_hosts):
             role = RANK_ROLES[i] if i < len(RANK_ROLES) else RANK_ROLES[-1]
@@ -2456,7 +3388,7 @@ class Proxy:
         if want is None or eff.get("kv_cache_memory") != want:
             return None
         snap = self.hub.snapshot()
-        head = next((b for b in snap.backends if b.url == cfg.cluster_url), None)
+        head = head_of(snap.backends, cfg)
         if head is None or not head.live:
             return None
         blocks = (self.hub.throughput(head, snap.now).get("kv_pool") or {}).get("blocks")
@@ -2500,7 +3432,7 @@ class Proxy:
         if raw.strip() and not isinstance(_as_json(raw, ctype), dict):
             return h.send_json(400, {"error": {"type": "invalid_request",
                                                "message": "a kill's body is a JSON object ({}), or empty"}})
-        who = (h.headers.get(GATE_USER_HEADER) or "").strip()[:request_kill.WHO_CHARS] or None
+        who = request_kill.caller(h.headers)
         with self._turns_cv:
             turn = next((t for t in self._turns if t.id == rid), None) if _TURN_ID.match(rid) else None
             done = (next((r for r in reversed(self._recent) if r.get("id") == rid), None)
@@ -2583,9 +3515,9 @@ class Proxy:
         if applied is None:
             return h.send_json(409, {"error": {"type": "priority_locked", "message": (
                 f"request {rid}: " + (locked or router.priority_lock(turn.path, True)))}})
-        who = (h.headers.get(GATE_USER_HEADER) or "").strip()[:request_kill.WHO_CHARS] or None
+        who = request_kill.caller(h.headers)
         log.info("[proxy] priority: request %s %s (%s) by %s", rid, "on" if body["active"] else "off", applied,
-                 who or "an unnamed caller")
+                 who or request_kill.UNNAMED)
         return h.send_json(200, {"priority": {"id": rid, "active": body["active"], "value": value, "applied": applied}})
 
     @staticmethod
@@ -2624,7 +3556,7 @@ class Proxy:
             state = (", ".join(f"{n} {v.get('state')}" for n, v in views.items()) if len(views) > 1
                      else (next(iter(views.values())).get("state") if views else None))
             return False, (f"no vLLM is serving on this gateway"
-                           f"{f' (the cluster is {state})' if state else ''}")
+                           f"{f' (the server is {state})' if state else ''}")
         pick = next((b for b in live if b.kind == CLUSTER), live[0])
         served = ", ".join(sorted(pick.served_models)) or "a model it did not name"
         # Named from the fleet (`topology.named`), never a topology written here: "the two-box cluster" was said
@@ -2648,7 +3580,7 @@ class Proxy:
         `cap_min` is HOW LONG, in minutes, and it is the one argument this control takes (the operator,
         2026-10-05: keep 15 the default, allow 30 or more). Left out or null it is the host runner's own
         default — 15 min, and then the request file is byte for byte the one this endpoint has always
-        written — and out of range it is a 400 naming the field and its range, the same way /lb/cluster
+        written — and out of range it is a 400 naming the field and its range, the same way /lb/servers/<name>
         refuses a knob. The range is argued from measurements in `bench_session.CAP_MIN_RANGE`.
 
         There is no endpoint for the thirty-run matrix. It tears the pair down and rebuilds it per
@@ -2767,14 +3699,13 @@ class Proxy:
         Never with the broker off: no claim is ever on its way."""
         route = route or _Route()
         if (not self.cfg.broker_enabled or self.cfg.admission_wait_s <= 0 or not snap.db_ok
-                or router.choose(snap, self.cfg, require_lease=False, model=route.model, exact=route.exact,
-                                         task=route.task) is None):
+                or router.choose(snap, self.cfg, require_lease=False, **route.asks(), catalog=self.catalog) is None):
             return None
         deadline = time.monotonic() + self.cfg.admission_wait_s
         while (left := deadline - time.monotonic()) > 0 and turn.killed is None:
             time.sleep(min(_CLAIM_POLL_S, left))
             snap, backend = self.hub.route(turn, lambda s: router.choose(
-                s, self.cfg, exclude=frozenset(excluded), model=route.model, exact=route.exact, task=route.task))
+                s, self.cfg, exclude=frozenset(excluded), **route.asks(), catalog=self.catalog))
             if backend is not None or not snap.db_ok:
                 return backend
         return None
@@ -2788,6 +3719,12 @@ class Proxy:
             return None
         cfg = self.hub.cluster_cfgs.get(backend.cluster)
         return " + ".join(h.box for h in cfg.cluster_hosts) if cfg is not None else None
+
+    def _protocols(self, snap, name: str) -> list[str] | None:
+        """/lb/status `servers.<name>.protocols`: what that server's head answers (`router.protocols_of`)."""
+        head = next((b for b in snap.backends if b.kind == CLUSTER and b.cluster == name), None)
+        spoken = router.protocols_of(head, snap, self.cfg, self.catalog) if head is not None else None
+        return None if spoken is None else list(spoken)
 
     def _switch_for(self, name: str | None):
         """Cluster `name`'s switch (`cluster.DesiredStore`) — the run's, by name, when this proxy has a run; else the
@@ -2806,14 +3743,15 @@ class Proxy:
 
     def _hold_view(self, snap, route: "_Route") -> dict:
         """The cluster view a turn waits on: of the clusters that could serve it — those serving its model
-        (`router.serving`), or, for a model none serves yet, every active cluster not already serving another (any
+        (`router.route`), or, for a model none serves yet, every active cluster not already serving another (any
         of those may be the one bringing it up) — one on its way (`cluster_coming`), else one that needs the
         operator, whose words the 503 carries, else any, else `{}`. Each backend's OWN view; asked afresh on every wake, so a second cluster still coming is
         waited for after the first fails. Never the singular alias, which names no cluster once two run."""
         route = route or _Route()
         heads = [b for b in snap.backends if b.kind == CLUSTER and not (b.live and b.served_models)]
         views = [snap.cluster_view_of(b) for b in
-                 ([b for b in router.serving(snap, self.cfg, route.model, exact=route.exact, task=route.task) if b.kind == CLUSTER]
+                 ([b for b in router.offered(snap, self.cfg, router.route(snap, self.cfg, **route.asks(), catalog=self.catalog))
+                   if b.kind == CLUSTER]
                   or heads)]
         coming = [v for v in views if cluster_coming(v, self._stored_mode(v))]
         return (coming or [v for v in views if v.get("state") in CLUSTER_NEEDS_OPERATOR] or views or [{}])[0]
@@ -2825,7 +3763,7 @@ class Proxy:
         desired = (view.get("desired") or {}).get("mode") or self._stored_mode(view)
         state = view.get("state")
         if view.get("configured") and desired == CLUSTER_MODE and state in CLUSTER_NEEDS_OPERATOR:
-            return _Refusal(f"the cluster is {state}: {view.get('detail') or 'no detail'} — it needs the operator "
+            return _Refusal(f"the server is {state}: {view.get('detail') or 'no detail'} — it needs the operator "
                             f"(Stop, then Start), and nothing else is live", self.cfg.retry_after_s, retry=False)
         return _Refusal(self._none_live(), self.cfg.retry_after_s, retry=any(b.live for b in snap.backends))
 
@@ -2855,8 +3793,8 @@ class Proxy:
             return None, self._nothing_coming(snap, view)
         state = view.get("state") or "unknown"
         if cfg.cluster_hold_s <= 0:
-            return None, _Refusal(f"the cluster is {state} ({view.get('detail') or 'no detail'}); this gateway "
-                                  f"holds no request for it (LB_CLUSTER_HOLD_S=0)", cfg.retry_after_s)
+            return None, _Refusal(f"the server is {state} ({view.get('detail') or 'no detail'}); this gateway "
+                                  f"holds no request for it (LB_SERVER_HOLD_S=0)", cfg.retry_after_s)
         with self._turns_cv:
             if self._draining:
                 # Admitted before the drain, so counted in flight: leave the count as it starts waiting for the
@@ -2870,7 +3808,7 @@ class Proxy:
         if full:
             log.warning("[proxy] %s %s: %d request(s) are already held for the cluster (%s) — refused",
                         h.command, turn.path, cfg.hold_max, state)
-            return None, _Refusal(f"{cfg.hold_max} requests are already waiting for the cluster, which is {state} "
+            return None, _Refusal(f"{cfg.hold_max} requests are already waiting for the server, which is {state} "
                                   f"({view.get('detail') or 'no detail'}); retry shortly", cfg.retry_after_s)
         t0 = time.monotonic()
         deadline = t0 + cfg.cluster_hold_s
@@ -2888,7 +3826,7 @@ class Proxy:
                 if self._draining:
                     return None, _DRAINING        # still holding: the drain does not wait for it
                 _, backend = self.hub.route(turn, lambda s: router.choose(
-                    s, cfg, exclude=frozenset(excluded), model=route.model, exact=route.exact, task=route.task))
+                    s, cfg, exclude=frozenset(excluded), **route.asks(), catalog=self.catalog))
                 if backend is not None:
                     turn.holding = False          # in flight from here on: a drain waits for it
             if backend is not None:
@@ -2904,7 +3842,7 @@ class Proxy:
                 state = view.get("state") or "unknown"
                 log.warning("[proxy] %s %s: held %.0f s, the hold limit — the cluster is still %s (%s)",
                             h.command, turn.path, cfg.cluster_hold_s, state, view.get("detail") or "no detail")
-                return None, _Refusal(f"waited {cfg.cluster_hold_s:.0f} s for the cluster, which is still {state} "
+                return None, _Refusal(f"waited {cfg.cluster_hold_s:.0f} s for the server, which is still {state} "
                                       f"({view.get('detail') or 'no detail'}); retry shortly", cfg.retry_after_s)
             self.hub.wait_for_change(seen, min(left, _HOLD_RECHECK_S))
 
@@ -2942,6 +3880,16 @@ class Proxy:
             parsed = _as_json(body, h.headers.get("Content-Type"))
         # THE CALLER'S PRIORITY (router.PRIORITY_HEADER): the engine's own `priority` field, or refused before any
         # backend is chosen where the engine would drop it — never forwarded to be ignored.
+        if inference and getattr(h, "via_lb", None) is not None:
+            # A LOAD BALANCER'S PORT TAKES NO PRIORITY (security review 2026-12-04): a LAN client with no sign-in must
+            # not move its turns ahead of the operator's. Refused naming what was sent — never silently dropped.
+            said = [w for w, there in ((router.PRIORITY_HEADER, h.headers.get(router.PRIORITY_HEADER) is not None),
+                                       ("the body's `priority`", isinstance(parsed, dict) and "priority" in parsed))
+                    if there]
+            if said:
+                return h.send_json(400, {"error": {"type": "priority_not_allowed", "message": (
+                    f"{' and '.join(said)}: a load balancer's endpoint takes no priority — every request on it waits "
+                    f"its turn; send it without one")}})
         if inference:
             try:
                 turn.priority = router.priority_of(h.headers.get(router.PRIORITY_HEADER),
@@ -2950,36 +3898,51 @@ class Proxy:
                 return h.send_json(400, {"error": {"type": "invalid_priority", "message": str(exc)}})
 
         tried: list[str] = []
+        counted = False                 # this request is counted once on its load balancer, however it moves
         excluded: set[str] = set()
-        # THE MODEL THE REQUEST NAMES decides which clusters may answer it (router.serving): every routing decision of
+        # THE MODEL THE REQUEST NAMES decides which clusters may answer it (router.route): every routing decision of
         # this request — the first choice, the claim wait, the hold — is asked with it, and a catalog model no cluster
-        # serves is refused here, before any engine is chosen (router.eligible), never rewritten onto another's.
+        # serves is refused here, before any engine is chosen (load_balancers.resolve), never rewritten onto another's.
         model = parsed.get("model") if inference and isinstance(parsed, dict) else None
         task = router.task_of_path(urllib.parse.urlsplit(path).path) if inference else router.CHAT
         if task != router.CHAT:
-            # AN UPLOAD: its model is the form's field — routed by as a chat body's is (`router.serving`), then set to
+            # AN UPLOAD: its model is the form's field — routed by as a chat body's is (`router.route`), then set to
             # what the chosen backend serves (`multipart.set_field`) — so a body that is no form is refused here.
             try:
                 model = multipart.get_field(body, h.headers.get("Content-Type"), "model")
             except ValueError as exc:
                 return h.send_json(400, {"error": {"type": "invalid_request", "message": (
                     f"{urllib.parse.urlsplit(path).path} takes a multipart/form-data upload: {exc}")}})
-        route = _Route(model if isinstance(model, str) else None, model in self._exact_models[task], task)
+        protocol = protocols.of_path(path) if inference else None
+        via = getattr(h, "via_lb", None)
+        route = _Route(model if isinstance(model, str) else None, False, task, protocol, path, via)
         member = getattr(h, "member", None)
         if inference and member is not None:
             # A MEMBER'S TURN (roles.turn_refusal): one of their models, loaded now -- routed to exactly it, never
             # onto (or renamed to) another; refused by name, before any engine is chosen
-            live = any(b.live and route.model in b.served_models for b in self.hub.snapshot().backends)
-            refused = roles.turn_refusal(member, route.model, live)
+            now = self.hub.snapshot()
+            live = router.serving_now(now, self.cfg, route.model, self.catalog)
+            refused = roles.turn_refusal(member, route.model, live, self._covered(member, now),
+                                         router.weights_of(self.catalog))
             if refused is not None:
                 return h.send_json(*refused)
-            route = _Route(route.model, True, task)
+            route = _Route(route.model, True, task, protocol, path, via)
+        if inference:
+            # REFUSED BEFORE ANY ENGINE (load_balancers.resolve): a model only servers of another protocol serve —
+            # never relayed to be 404ed — and a request no load balancer takes without a served name.
+            first = router.route(self.hub.snapshot(), self.cfg, **route.asks(), catalog=self.catalog)
+            if first.error in ("protocol_not_served", "model_required", "task_not_served",
+                               "load_balancer_unknown"):
+                if first.load_balancer:
+                    self._lb_refused[first.load_balancer] += 1
+                log.warning("[proxy] %s %s: 400 %s: %s", h.command, path, first.error, first.message)
+                return h.send_json(400, {"error": {"type": first.error, "message": first.message}})
         while True:
             # KILLED with no connection open — before the first backend, or between two: answered here, never sent.
             if turn.killed is not None:
                 return self._answer_killed(h, turn)
             snap, backend = self.hub.route(turn, lambda s: router.choose(
-                s, self.cfg, exclude=frozenset(excluded), model=route.model, exact=route.exact, task=route.task))
+                s, self.cfg, exclude=frozenset(excluded), **route.asks(), catalog=self.catalog))
             if inference and not tried:
                 # STARVED ADMISSION, decided on the first choice for this request: nothing
                 # leased (shape 1), or settling for a demoted vLLM while the broker reports a box
@@ -3004,7 +3967,8 @@ class Proxy:
                     self.hub.note_starved()
             if backend is None:
                 break
-            if member is not None and route.model not in backend.served_models:
+            if member is not None and not any(route.model in own and own & member.models for own in
+                                              router.names_now(snap, self.cfg, self.catalog, backend)):
                 # the router chose a server of another model for a member's turn: never sent there (no substitute)
                 return h.send_json(*roles.routed_elsewhere(route.model))
             # …and refused where the CHOSEN engine would drop it (TensorFold reads only "background"): never sent.
@@ -3012,6 +3976,24 @@ class Proxy:
                        if turn.priority is not None else "")
             if dropped:
                 return h.send_json(400, {"error": {"type": "invalid_priority", "message": dropped}})
+            # A STATED TRANSLATION (protocols.translation, messages_via_chat.py): this server's build answers the
+            # OpenAI chat API and states that the gateway gives it Anthropic turns translated — the same request to
+            # the same model, every field mapped exactly or refused here, before the engine sees anything.
+            via = (protocols.translation(router.protocols_of(backend, snap, self.cfg, self.catalog), route.protocol)
+                   if inference else None)
+            translated: messages_via_chat.Translation | None = None
+            out_path = path
+            if via is not None:
+                bare = urllib.parse.urlsplit(path).path
+                if bare != protocols.PATHS[protocols.ANTHROPIC_MESSAGES][0]:
+                    return h.send_json(400, _anthropic_error("invalid_request_error", (
+                        f"{bare} is not translated: {router.server_name(backend, self.cfg)} answers "
+                        f"{protocols.PATHS[via][0]} and the gateway translates {protocols.PATHS[route.protocol][0]} to "
+                        f"it ({protocols.ANTHROPIC_MESSAGES_VIA_OPENAI_CHAT}); the OpenAI chat API has no token count, "
+                        f"so this one is refused rather than estimated")))
+                if not isinstance(parsed, dict):
+                    return h.send_json(400, _anthropic_error("invalid_request_error",
+                                                             "/v1/messages takes a JSON object"))
             turn.backend = backend.url
             turn.box = backend.box or self._cluster_boxes(backend)
             turn.sent_at = time.monotonic()
@@ -3020,9 +4002,22 @@ class Proxy:
                 rewritten = router.rewrite_effort(parsed, backend, self.cfg)
                 rewritten = router.rewrite_model(rewritten, backend, self.cfg)
                 rewritten = router.rewrite_priority(rewritten, turn.priority)
-                if rewritten is not parsed:
+                if via is not None:
+                    try:
+                        # the engine's priority is the HEADER's alone (turn.priority): the one rewrite_priority wrote
+                        # is passed apart; a `priority` the caller put in its own body is refused by the translation
+                        translated = messages_via_chat.translate_request(
+                            rewritten if "priority" in parsed else {k: v for k, v in rewritten.items()
+                                                                    if k != "priority"},
+                            priority=turn.priority)
+                    except messages_via_chat.Refused as exc:
+                        log.warning("[proxy] %s %s → %s: 400 untranslatable: %s", h.command, path, backend.url, exc)
+                        return h.send_json(400, _anthropic_error("invalid_request_error", str(exc)))
+                    rewritten, out_path = translated.chat, protocols.PATHS[via][0]
+                    out_body = translated.body       # encoded once, bounded (MAX_TRANSLATED_BYTES)
+                elif rewritten is not parsed:
                     out_body = json.dumps(rewritten).encode()
-                if inference and urllib.parse.urlsplit(path).path == "/v1/chat/completions":
+                if inference and urllib.parse.urlsplit(out_path).path == "/v1/chat/completions":
                     self._count_prompt(turn, backend.url, rewritten)
             elif route.task != router.CHAT and router.served_by(backend, self.cfg):
                 out_body = multipart.set_field(body, h.headers.get("Content-Type"), "model",
@@ -3044,7 +4039,7 @@ class Proxy:
                     pass
                 # Waiting for the first byte covers queueing, model load and prefill.
                 conn.sock.settimeout(self.cfg.first_byte_timeout_s)
-                conn.putrequest(h.command, path, skip_host=True, skip_accept_encoding=True)
+                conn.putrequest(h.command, out_path, skip_host=True, skip_accept_encoding=True)
                 conn.putheader("Host", netloc)
                 for k, v in headers.items():
                     conn.putheader(k, v)
@@ -3053,6 +4048,10 @@ class Proxy:
                 conn.endheaders(out_body or None)
                 body_delivered = True
                 resp = conn.getresponse()
+                if translated is not None:
+                    # the answer to the translated request, presented as the /v1/messages answer it is: everything
+                    # below — keepalives, the kill, the usage tap, the mid-stream error event — reads it unchanged
+                    resp = messages_via_chat.TranslatedResponse(resp, omit_thinking=translated.omit_thinking)
             except (OSError, http.client.HTTPException) as exc:
                 conn.close()
                 turn.detach()
@@ -3079,7 +4078,7 @@ class Proxy:
                                   "%.0fs; giving up", h.command, path, backend.url,
                                   self.cfg.first_byte_timeout_s)
                         return h.send_json(504, {"error": {
-                            "type": "backend_timeout", "backend": backend.url,
+                            "type": "backend_timeout", **self._backend_said(h, backend),
                             "message": f"no response started within "
                                        f"{self.cfg.first_byte_timeout_s:.0f}s (queueing, model "
                                        f"load and prefill are included in that budget)"}})
@@ -3089,7 +4088,7 @@ class Proxy:
                     log.warning("[proxy] %s %s → %s dropped the request after taking it (%s); "
                                 "not re-sent", h.command, path, backend.url, err)
                     return h.send_json(502, {"error": {
-                        "type": "backend_dropped_request", "backend": backend.url,
+                        "type": "backend_dropped_request", **self._backend_said(h, backend),
                         "message": "the backend accepted the request and hung up before "
                                    "answering; it was not re-sent elsewhere — retry if safe"}})
                 # Nothing — or only part — of the request reached it. A partial request starts
@@ -3165,7 +4164,7 @@ class Proxy:
                         if inference:
                             self._end_inference(backend.url, None, client_gone=False)
                         return h.send_json(504, {"error": {
-                            "type": "backend_timeout", "backend": backend.url,
+                            "type": "backend_timeout", **self._backend_said(h, backend),
                             "message": f"the backend accepted the request and answered "
                                        f"{resp.status}, then produced no output within "
                                        f"{self.cfg.first_byte_timeout_s:.0f}s; it was NOT "
@@ -3219,14 +4218,28 @@ class Proxy:
                     if k.lower() not in HOP_BY_HOP:
                         h.send_header(k, v)
                 h.send_header("Connection", "close")
-                h.send_header("X-LB-Backend", backend.url)
-                # WHICH BOX, not just which URL: 192.0.2.12 means box-b only to someone
-                # holding the topology in their head. The UI stamps every answer with this.
-                h.send_header("X-LB-Kind", backend.kind)
+                # A LOAD BALANCER'S PORT (a LAN client, no sign-in) is told the load balancer that answered and
+                # nothing of the gateway's insides — no backend address, box, server name or kind (security re-check).
+                inside = getattr(h, "via_lb", None) is None
+                if inside:
+                    h.send_header("X-LB-Backend", backend.url)
+                    # WHICH BOX, not just which URL: 192.0.2.12 means box-b only to someone
+                    # holding the topology in their head. The UI stamps every answer with this.
+                    h.send_header("X-LB-Kind", backend.kind)
+                # WHICH SERVER, by its fleet name, and the load balancer that routed the request to it.
+                served_by = router.server_name(backend, self.cfg)
+                via = self.routes.attachments.get(served_by) if self.routes is not None else None
+                if inside:
+                    h.send_header("X-LB-Server", served_by)
+                if via:
+                    h.send_header("X-LB-Load-Balancer", via)
+                    if inference and not counted:
+                        self._lb_routed[via] += 1
+                        counted = True
                 box = backend.box or self._cluster_boxes(backend)
-                if box:
+                if box and inside:
                     h.send_header("X-LB-Box", box)
-                if backend.host_label:
+                if backend.host_label and inside:
                     h.send_header("X-LB-Host-Label", backend.host_label)
                 h.end_headers()
                 writing = False
@@ -3328,32 +4341,60 @@ class Proxy:
         if refusal is None:
             refusal = _Refusal(self._none_live(), self.cfg.retry_after_s)
         snap = self.hub.snapshot()
-        other = router.elsewhere(snap, self.cfg, route.model, exact=route.exact, task=route.task)
+        found = router.route(snap, self.cfg, **route.asks(), catalog=self.catalog)
+        other = router.elsewhere(snap, self.cfg, found, route.task, protocol=route.protocol, catalog=self.catalog)
+        mute = [f"{b.cluster or b.host_label} (answers {', '.join(spoken)})" for b in snap.backends
+                if b.live and router.task_of(b, self.cfg) == route.task
+                and (spoken := router.protocols_of(b, snap, self.cfg, self.catalog)) is not None
+                and not protocols.speaks(spoken, route.protocol)]
+        if mute:
+            # LIVE, BUT NOT OVER THIS PROTOCOL: said, so the 503 never reads as "nothing is up".
+            refusal = _Refusal(f"{refusal.message}; live but not answering {route.protocol} "
+                               f"({protocols.PATHS[route.protocol][0]}): {', '.join(mute)}",
+                               refusal.retry_after_s, retry=refusal.retry)
         if route.task != router.CHAT:
             # NOTHING OF THIS TASK IS LIVE: never a cluster of another (a chat model answers no upload) — said so.
-            serving = sorted(c.name for c in (self.cfg.fleet.clusters.values() if self.cfg.fleet is not None else ())
+            serving = sorted(c.name for c in (self.cfg.fleet.servers.values() if self.cfg.fleet is not None else ())
                              if c.task == route.task)
             refusal = _Refusal(f"no {route.task} backend is live: {urllib.parse.urlsplit(path).path} goes only to a "
-                               f"cluster whose model's task is {route.task} "
+                               f"server whose model's task is {route.task} "
                                f"({', '.join(serving) if serving else 'this fleet declares none'}), never to a chat "
                                f"model — {refusal.message}", refusal.retry_after_s, retry=refusal.retry)
-        elif other:
-            # Live on ANOTHER cluster, never offered to this request (no model, a loose name: the default cluster's
-            # alone): the 503 says the default's state and what IS live — never "nothing is live" — so the client can
-            # name that model; it is never moved onto it.
-            name = self.cfg.default_cluster
-            view = snap.cluster_views().get(name) or {}
-            state = view.get("state") or "not in this run"
-            detail = f" ({view['detail']})" if view.get("detail") else ""
-            refusal = _Refusal(f"this request names no model a cluster serves, so it goes to the default cluster, and "
-                               f"the default cluster {name} is {state}{detail}; live elsewhere: {', '.join(other)} "
-                               f"(name that model to use it)", refusal.retry_after_s, retry=refusal.retry)
-        verdict = router.eligible(self.hub.snapshot(), self.cfg, model=route.model, catalog=self.catalog)
-        if verdict.why:
-            # A CATALOG MODEL NO CLUSTER SERVES, and nothing on its way brought it: refused naming what is live —
-            # never rewritten onto another cluster's model (worklog/parallel-clusters.md, decision 4).
-            log.warning("[proxy] %s %s: 503 model_not_served: %s", h.command, path, verdict.why)
-            return self._refuse(h, "model_not_served", verdict.why, refusal.retry_after_s, retry=refusal.retry)
+        elif found.load_balancer and not found.error and (other or any(
+                b.live for b in router.offered(snap, self.cfg, found))):
+            # SOMETHING IS LIVE and this request is not offered it, or is offered it and it is not ready: the 503
+            # says where THIS request's Route goes — its load balancer and the state of EVERY server on its way
+            # (there may be several) — and what is live elsewhere, never "nothing is live": the client can name
+            # that model; it is never moved onto it.
+            views = snap.cluster_views()
+
+            def state_of(name: str) -> str:
+                view = views.get(name)
+                if view is None:
+                    return f"{name} is not live"
+                return (f"{name} is {view.get('state') or 'not in this run'}"
+                        + (f" ({view['detail']})" if view.get("detail") else ""))
+            way = "; ".join(state_of(n) for n in found.servers) or "it lists no server for it"
+            refusal = _Refusal(
+                f"this request names no model a server serves, so it goes to load balancer {found.load_balancer}, "
+                f"where no server is ready: {way}"
+                + "".join(f"; {where}: {', '.join(said)}{hint}" for where, said, hint in (
+                    # ON THIS REQUEST'S OWN LOAD BALANCER, outside its loose order — never "elsewhere"
+                    (f"live on {found.load_balancer} by name only",
+                     [m for m, lb in other if lb == found.load_balancer], " (name that model to use it)"),
+                    ("live elsewhere", [m for m, lb in other if lb not in (None, found.load_balancer)],
+                     " (name that model to use it)"),
+                    # A DETACHED server takes no request, named or not: said as that, never offered
+                    ("detached (attached to no load balancer, takes no request)",
+                     [m for m, lb in other if lb is None], "")) if said),
+                refusal.retry_after_s, retry=refusal.retry)
+        if found.load_balancer and inference:
+            self._lb_refused[found.load_balancer] += 1
+        if found.error == "model_not_served":
+            # A FLEET MODEL NO SERVER SERVES, and nothing on its way brought it: refused naming what is live —
+            # never rewritten onto another server's model (load_balancers.resolve, step 3).
+            log.warning("[proxy] %s %s: 503 model_not_served: %s", h.command, path, found.message)
+            return self._refuse(h, "model_not_served", found.message, refusal.retry_after_s, retry=refusal.retry)
         log.warning("[proxy] %s %s: no backend is live — 503, Retry-After %s s%s: %s", h.command, path,
                     retry_after_header(refusal.retry_after_s), "" if refusal.retry else ", no retry",
                     refusal.message)

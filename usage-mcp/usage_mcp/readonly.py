@@ -4,7 +4,7 @@ Two chokepoints, both deliberately unparameterised in the direction that would m
 
 * `lb_get(path)` issues the *literal* string "GET". No function in this package accepts an HTTP
   method, builds one from a variable, or carries a request body, so there is no code path that
-  reaches `POST /lb/cluster` (start/stop the swarm), `POST /lb/power` or any other control route.
+  reaches `POST /lb/servers` (start/stop the swarm), `POST /lb/power` or any other control route.
   `path` is checked against `LB_PATHS`, a frozenset of three documented read endpoints.
 * `read_text(path)` opens the *literal* mode "r" after resolving the path inside a frozen root. The
   package imports no `subprocess`, `shutil`, `os.remove`, `tempfile` or `urllib.request`, and calls
@@ -19,7 +19,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlsplit, urlunsplit
@@ -33,13 +33,18 @@ READ_MODES = frozenset({"r", "rt"})
 
 DEFAULT_LB_URL = "http://127.0.0.1:8010"
 DEFAULT_STATE_DIR = "/data"
-#: The LB's MODEL LIBRARY directory (lb/vllm_lb/library, mounted read-only): models.json, recipes.json and
-#: measurements.json — the split of the retired catalog.json (2026-10-30).
+#: The LB's MODEL LIBRARY directory (lb/vllm_lb/library, mounted read-only): models.json, measurements.json and
+#: recipes/<model-id>/recipe.yml — the split of the retired catalog.json (2026-10-30); recipes.json became the recipe
+#: directory on 2026-12-03.
 DEFAULT_CATALOG = "/library"
 #: Environment names that are retired, each with what replaced it: refused, never silently ignored.
 RETIRED_ENV = {"USAGE_MCP_CATALOG": "USAGE_MCP_LIBRARY (the model library directory; catalog.json is split into "
-                                    "library/models.json, recipes.json, measurements.json)"}
+                                    "library/models.json, recipes/<model-id>/recipe.yml, measurements.json)"}
 DEFAULT_TIMEOUT_S = 8.0
+#: THE RECIPES ROOT (`<model-id>/recipe.yml` directories), as this container sees it: the directory the gateway reads
+#: (its LB_RECIPES_ROOT), mounted read-only. REQUIRED, no default: a recipes repository mounted into the gateway must
+#: be the one read here too, never the shipped copy beside the library.
+RECIPES_ENV = "USAGE_MCP_RECIPES"
 
 
 class ReadOnlyViolation(RuntimeError):
@@ -62,6 +67,8 @@ class Sources:
     state_dir: Path = Path(DEFAULT_STATE_DIR)
     catalog: Path = Path(DEFAULT_CATALOG)
     timeout_s: float = DEFAULT_TIMEOUT_S
+    #: The recipes root (RECIPES_ENV) — required: no Sources without it.
+    recipes: Path = field(kw_only=True)
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Sources":
@@ -69,7 +76,12 @@ class Sources:
         stale = [k for k in RETIRED_ENV if k in e]
         if stale:
             raise ValueError("; ".join(f"{k} is retired: use {RETIRED_ENV[k]}" for k in stale))
+        if not e.get(RECIPES_ENV):
+            raise ValueError(f"{RECIPES_ENV} is not set: name the recipes root the gateway reads (its LB_RECIPES_ROOT), "
+                             f"as this container sees it — compose mounts USAGE_MCP_RECIPES_ROOT there read-only "
+                             f"(usage-mcp/.env.example)")
         return Sources(
+            recipes=Path(e[RECIPES_ENV]),
             lb_url=e.get("USAGE_MCP_LB_URL", DEFAULT_LB_URL).rstrip("/"),
             state_dir=Path(e.get("USAGE_MCP_STATE_DIR", DEFAULT_STATE_DIR)),
             catalog=Path(e.get("USAGE_MCP_LIBRARY", DEFAULT_CATALOG)),
@@ -78,7 +90,7 @@ class Sources:
 
     @property
     def roots(self) -> tuple[Path, ...]:
-        return (self.state_dir, self.catalog)
+        return (self.state_dir, self.catalog, self.recipes)
 
 
 # ── outbound: GET, three paths, nothing else ──────────────────────────────────────────────────
@@ -136,6 +148,25 @@ def read_json(path: Path, src: Sources) -> Any:
         return json.loads(read_text(path, src))
     except ValueError as exc:
         raise SourceUnavailable(f"{path} is not JSON: {exc}") from exc
+
+
+def read_yaml(path: Path, src: Sources) -> Any:
+    """One confined YAML file (the LB's recipes are YAML since 2026-12-03). Safe-loaded: a tag that would build an
+    object is refused by the parser, so the file stays data."""
+    import yaml                                                # the image pins PyYAML (Dockerfile); lazy so the
+    try:                                                       # JSON-only readers import without it
+        return yaml.safe_load(read_text(path, src))
+    except yaml.YAMLError as exc:
+        raise SourceUnavailable(f"{path} is not YAML: {exc}") from exc
+
+
+def list_files(directory: Path, pattern: str, src: Sources) -> list[Path]:
+    """The files in one confined directory matching `pattern`, sorted. A missing directory is SourceUnavailable,
+    never an empty list: an empty library would read as a fleet with no recipes."""
+    target = _confine(directory, src)
+    if not target.is_dir():
+        raise SourceUnavailable(f"{target} is not a directory")
+    return sorted(_confine(f, src) for f in target.glob(pattern) if f.is_file())
 
 
 def jsonl(path: Path, src: Sources) -> Iterator[tuple[int, Any | None]]:

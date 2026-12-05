@@ -1,0 +1,35 @@
+# THE RECIPE for inkling-2-mini-tensorfold-nvfp4 (vllm_lb/recipes.py; docs/design/recipes.md). How it is launched, independent of the hardware
+# (`launch`: engine, build, parsers, flags — library/recipes.json's row until 2026-12-03, minus the knobs that moved
+# into its targets), and per hardware shape it runs on (`targets.<boxes>x-<type>`) the stated settings for every knob a
+# Start takes, each with its source. A null knob is one the engine refuses: it is not sent. Every key is required.
+model: inkling-2-mini-tensorfold-nvfp4
+name: inkling2
+node_engine: tensorfold
+node_draft_checkpoint: true
+launch:
+  node:
+    build: inkling2
+overrides: {}
+targets:
+  1x-gb10:
+    type: gb10
+    boxes: 1
+    cards_per_box: 1
+    link: null
+    variant: null
+    settings:
+      max_model_len: 262144
+      max_num_seqs: 8
+      gpu_memory_utilization: null
+      max_num_batched_tokens: null
+      kv_cache_memory: 42949672960
+      kv_offload_ram_gib: null
+      kv_cache_dtype: null
+      max_queue: null
+      compute_type: null
+      reasoning_parser: null
+      tool_call_parser: null
+    source:
+      "max_num_seqs, max_model_len": "the published recipe's defaults (https://mia-ai.net/models/Inkling-2-Mini-DGX-Spark-TensorFold, read 2026-12-04: PARALLEL 8, CONTEXT 262144 — '8 full windows at fp8 KV', the same in its repository MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold @ 3c1c460cc9e0d1aeee97060f99c76ea45c8de92d scripts/config.sh, still its head on 2026-12-04), on one DGX Spark (sparkDash, its v3 = patches 0001-0049, Inkling-2-Mini-Derisked, temperature 0.7, thinking on, DFlash2 drafts): decode 72.5 tok/s at 1 stream (TTFT 77 ms), 99.7 at 2, 149.8 at 4, 229.9 at 8 (TTFT 784 ms); prefill 6,953.5 tok/s at 4K, 5,624.8 at 32K, 4,576.9 at 128K; the upstream checkpoint ~69 tok/s at 1 stream. Not measured on this fleet. This image is that repository's tree at its head (images/tensorfold.yml inkling2: TF dc2ca8a + the 50 patches @ 3c1c460c = v3.5, image_hash 1cc8894236e5) with the page's serving defaults baked in (fp8 KV, TF_INKLING2_ATTN_FP8/PREFILL_TC/ATTN_FP8_TC 1, thinking on, reserve 9 GiB: deploy/images/tensorfold/Dockerfile stage inkling2)"
+      kv_cache_memory: "40 GiB = 42,949,672,960 bytes: what the ENGINE allocates for 8 streams at 262,144 tokens on this fleet — its start line, read 2026-12-04 on one GB10 (box-a, the inkling2 image, TensorFold 1.3.2): '8 streams at once, 4.91 GiB each at a 262144-token window (fp8 caches)' = 39.28 GiB, rounded UP to whole GiB (TensorFold pins whole GiB; below what the engine allocates the fit would pass a start that runs short). The published recipe states 4.59 GiB a stream, 36.7 GiB (https://mia-ai.net/models/Inkling-2-Mini-DGX-Spark-TensorFold 'KV cache & memory budget', read 2026-12-04) — under what this build allocates. The native engine sizes every stream's caches at load from --parallel x --context and reads no TENSORFOLD_KV_POOL_GIB (absent from tensorfold-native's own environment names, read 2026-12-04 in the inkling2 image); the node still passes the variable, which this engine ignores. Was 35 GiB (the repository's provisional formula) and 37 GiB (the page's figure) on 2026-12-04 before the run; library/measurements.json holds what the engine holds beside it"
+    estimated: false

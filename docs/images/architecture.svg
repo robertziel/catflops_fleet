@@ -79,7 +79,7 @@
   <rect x="640" y="306" width="420" height="34" rx="3" class="route"/>
   <text x="652" y="328" class="rtext"><tspan class="verb">GET </tspan> /lb/status</text>
   <rect x="640" y="346" width="420" height="34" rx="3" class="route"/>
-  <text x="652" y="368" class="rtext"><tspan class="verb">POST</tspan> /lb/clusters/{name}</text>
+  <text x="652" y="368" class="rtext"><tspan class="verb">POST</tspan> /lb/servers/{name}</text>
   <rect x="640" y="386" width="420" height="34" rx="3" class="route"/>
   <text x="652" y="408" class="rtext"><tspan class="verb">GET </tspan> /  the panel</text>
   <text x="640" y="458" class="note">no backend live → 503 with the reason, never a stand-in</text>

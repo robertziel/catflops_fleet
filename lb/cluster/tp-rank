@@ -26,7 +26,17 @@
 #   child can swallow part of the script.
 # * No state of its own. The container and its labels ARE the state: `lb.cluster.gen` names the
 #   generation a rank belongs to, `lb.cluster.model_choice` the model it was launched for, and together
-#   they make `up` idempotent and a stale rank recognisable. What `up` leaves on disk decides nothing and
+#   they make `up` idempotent and a stale rank recognisable. `catflops.server` names the fleet's server that
+#   launched it (CLUSTER_SERVER): the container NAME is one for every server — the boxes' GPU guard allows only it —
+#   so the label is what tells two servers declared on the same boxes apart. `up`, `halt` and `down` refuse a rank
+#   labelled with another server's name; an unlabeled one (launched before the label) is the LB's to judge.
+#   THE FLEET'S LABEL SET (vllm_lb/box_setup.py `labels`): every rank also carries catflops.fleet (the gateway's fleet
+#   id), catflops.box (THIS box's id, CLUSTER_BOX_ID) and catflops.role=rank, by which the gateway's box setup
+#   reconciles a box's containers. `up` checks the box's own identity file (~/.catflops/box.json, written by
+#   lb/cluster/box-setup) says that same fleet and box before it labels anything: a connection that now reaches
+#   another machine never labels a rank there as the old one. The server label was `lb.cluster.server` until then
+#   (S9): it is neither written nor read — a rank carrying only it is an unlabeled rank (the first deploy restarts
+#   every server, which relabels its ranks). What `up` leaves on disk decides nothing and
 #   may be deleted whenever no rank runs: vLLM's caches, one dir per profile key, and the drafter view
 #   beside the checkpoint. The next start rebuilds either.
 # * "Absent" is only what docker calls absent ("no such object"). Every other docker failure is a
@@ -49,7 +59,11 @@ IFS=$' \t\n'
 
 readonly NAME=qwen38-cluster-vllm      # the one name both GB10 boxes' GPU-container guard allows
 readonly BROKER_VLLM=vllm              # broker_parrot's classic vLLM: observed here, never touched
-readonly RANK_FORMAT='{{.State.Running}}|{{.State.ExitCode}}|{{.State.StartedAt}}|{{index .Config.Labels "lb.cluster.gen"}}|{{index .Config.Labels "lb.cluster.model_choice"}}'
+readonly RANK_FORMAT='{{.State.Running}}|{{.State.ExitCode}}|{{.State.StartedAt}}|{{index .Config.Labels "lb.cluster.gen"}}|{{index .Config.Labels "lb.cluster.model_choice"}}|{{index .Config.Labels "catflops.server"}}'
+#: A fleet or box id (vllm_lb/box_setup.py `new_id`), and the identity file's one line as lb/cluster/box-setup writes it
+#: — the same pattern there and in box_setup.IDENTITY_LINE (tests/test_box_setup.py pins all three).
+readonly FLEET_ID='^[0-9a-f]{16}$'
+readonly IDENTITY_LINE='^\{"fleet": "([0-9a-f]{16})", "box": "([0-9a-f]{16})"\}$'
 readonly USAGE='status | availability | shape <model> | up <rank> <gen> <max_num_seqs> <max_model_len> [<model_choice>] | halt | down | logs [n] | heal'
 # THE TOPOLOGY IS FACTS THE LB SENDS, never this script's assumptions (docs/design/engines.md, phase 5): until 2026-10-30
 # tp-rank was written for ONE shape — two DGX Sparks, one GB10 each, joined by RoCE, unified memory, arm64 — and said
@@ -143,7 +157,7 @@ readonly MTP_DRAFTER='{"method":"mtp","num_speculative_tokens":4}'
 # chunk. Every chunk re-reads the MoE weights it touches, so a bigger chunk shares each 2.76 MB expert
 # read among more tokens: 8192 is ~48 % of the compute ridge by the roofline, 16384 ~96 %. A
 # scheduling budget, not a model setting: the KV a prompt leaves behind is the same whatever the
-# chunking. The FLEET's setting (lb/fleet.yml clusters.<name>.max_num_batched_tokens, sent by the LB on every call:
+# chunking. The FLEET's setting (lb/fleet/fleet.yml servers.<name>.max_num_batched_tokens, sent by the LB on every call:
 # cluster_run.tp_rank_env), so both ranks launch alike — and NO default here: an `up` without it is refused by name.
 # The most prompt tokens ONE request may take in one step (vLLM --long-prefill-token-threshold): below the
 # prefill budget it spreads a long prompt's prefill over more, smaller steps, and the budget still bounds the
@@ -175,6 +189,11 @@ unset _flag
 # An engine's own settings with no vLLM equivalent arrive as CLUSTER_ENGINE_ARGS, a flat JSON object.
 : "${CLUSTER_ENGINE:=vllm}"
 : "${CLUSTER_ENGINE_ARGS:=}"
+# THE ENGINES THAT TAKE NO PREFILL BUDGET (2026-12-03): each chooses its own prompt chunk, so the LB sends no
+# CLUSTER_MAX_NUM_BATCHED_TOKENS for a server that runs only them, and `check_launch_settings` does not ask for one.
+# The LB's list is catalog.ENGINE_REFUSES (every engine naming max_num_batched_tokens); tests/test_tp_rank.py pins the
+# two equal. Spaces around each name, so `[[ $BUDGET_FREE_ENGINES == *" $CLUSTER_ENGINE "* ]]` matches whole words.
+readonly BUDGET_FREE_ENGINES=' tensorfold '
 # THE PAIR'S RoCE PORTS, for an engine that opens them itself (TensorFold's one-shot all-gather, `tensorfold_cmd`):
 # NCCL_IB_HCA's device list and the GID index their RoCE v2 IPv4 GID sits at, a deployment's own (lb/.env, sent to every
 # rank by the LB). NO DEFAULT: nothing on a bonded link can find them, and a guess would put the gather on another port.
@@ -297,6 +316,8 @@ readonly DOT_PART='(^|/)\.\.?(/|$)'
 # A ModelChoice, spelled as the catalog spells its ids (vllm_lb/catalog.py) — and a value docker takes
 # as a label.
 readonly CHOICE_ID='^[a-z0-9][a-z0-9._-]{0,63}$'
+# A fleet server's name, as vllm_lb/fleet.py spells it (`_NAME`) — and a value docker takes as a label.
+readonly SERVER_NAME='^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
 # A vLLM parser name, and a FLAT JSON object: `up` splices the drafter view into the speculative config,
 # and only a flat object survives that.
 readonly PARSER_NAME='^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'
@@ -405,10 +426,17 @@ check_launch_settings() {
   if [[ ! $CLUSTER_MODEL_NAME =~ $MODEL_PATH ]]; then
     fail 1 "CLUSTER_MODEL_NAME must be a dir name, or a plain path of dir names, under a models dir: names of [A-Za-z0-9_.-] that start with a letter or digit, joined by single slashes; not '${CLUSTER_MODEL_NAME:0:64}'"
   fi
-  [[ -n ${CLUSTER_MAX_NUM_BATCHED_TOKENS:-} ]] \
-    || fail 1 "CLUSTER_MAX_NUM_BATCHED_TOKENS must be set: the LB sends the cluster's prefill budget (the fleet file's clusters.<name>.max_num_batched_tokens, or the launch's own) — tp-rank defaults none"
-  int_in "$CLUSTER_MAX_NUM_BATCHED_TOKENS" 2048 65536 \
-    || fail 1 "CLUSTER_MAX_NUM_BATCHED_TOKENS must be 2048..65536, not '${CLUSTER_MAX_NUM_BATCHED_TOKENS:0:32}'"
+  # The prefill budget: REQUIRED for an engine that takes one (vLLM's --max-num-batched-tokens, SGLang's chunk), never
+  # asked of one that chooses its own (BUDGET_FREE_ENGINES) — a server running only TensorFold states none, and the
+  # LB sends none. Sent anyway (a server that also offers vLLM rows sends it on every call), it is checked and unused.
+  if [[ $BUDGET_FREE_ENGINES != *" $CLUSTER_ENGINE "* ]]; then
+    [[ -n ${CLUSTER_MAX_NUM_BATCHED_TOKENS:-} ]] \
+      || fail 1 "CLUSTER_MAX_NUM_BATCHED_TOKENS must be set: the LB sends the cluster's prefill budget (the fleet file's servers.<name>.max_num_batched_tokens, or the launch's own) — tp-rank defaults none"
+  fi
+  if [[ -n ${CLUSTER_MAX_NUM_BATCHED_TOKENS:-} ]]; then
+    int_in "$CLUSTER_MAX_NUM_BATCHED_TOKENS" 2048 65536 \
+      || fail 1 "CLUSTER_MAX_NUM_BATCHED_TOKENS must be 2048..65536, not '${CLUSTER_MAX_NUM_BATCHED_TOKENS:0:32}'"
+  fi
   int_in "$CLUSTER_LONG_PREFILL_TOKEN_THRESHOLD" 0 65536 \
     || fail 1 "CLUSTER_LONG_PREFILL_TOKEN_THRESHOLD must be 0..65536 (0 is off), not '${CLUSTER_LONG_PREFILL_TOKEN_THRESHOLD:0:32}'"
   for name in "${VLLM_NAME_FLAGS[@]}"; do
@@ -578,10 +606,11 @@ no_such() {
 # Our rank as docker sees it: RANK_PRESENT and RANK_RUNNING (true|false), RANK_GEN and RANK_EXIT
 # (a JSON integer or null), RANK_STARTED (a JSON string or null), RANK_CHOICE (the ModelChoice it was
 # LAUNCHED for, as a JSON string, or null) and RANK_CHOICE_LABEL, that label exactly as it stands, which
-# is what the next `up` compares its own choice against.
+# is what the next `up` compares its own choice against; RANK_SERVER (the server it was launched for, a JSON
+# string or null) and RANK_SERVER_LABEL, its catflops.server label as it stands ('' = launched without one).
 observe_rank() {
   RANK_PRESENT=false RANK_RUNNING=false RANK_GEN=null RANK_EXIT=null RANK_STARTED=null
-  RANK_CHOICE=null RANK_CHOICE_LABEL=''
+  RANK_CHOICE=null RANK_CHOICE_LABEL='' RANK_SERVER=null RANK_SERVER_LABEL=''
   dock inspect -f "$RANK_FORMAT" "$NAME"
   if (( DRC != 0 )); then
     if no_such; then
@@ -589,8 +618,8 @@ observe_rank() {
     fi
     fail 1 "docker inspect $NAME failed (exit $DRC): $DOUT"
   fi
-  local running code started gen choice
-  IFS='|' read -r running code started gen choice <<<"${DOUT##*$'\n'}" || true
+  local running code started gen choice server
+  IFS='|' read -r running code started gen choice server <<<"${DOUT##*$'\n'}" || true
   RANK_PRESENT=true
   if [[ $running == true ]]; then
     RANK_RUNNING=true                   # a running container's exit code means nothing: null
@@ -606,6 +635,42 @@ observe_rank() {
   fi
   if [[ -n $started ]]; then
     RANK_STARTED=$(json_str "$started")
+  fi
+  RANK_SERVER_LABEL=$server
+  if [[ $server =~ $SERVER_NAME ]]; then
+    RANK_SERVER=$(json_str "$server")   # not a server name is no server at all
+  fi
+}
+
+# CLUSTER_SERVER: the fleet name of the server this call is for (the LB sends it on every call, cluster_run.tp_rank_env).
+# No default — a rank launched or removed for nobody in particular is exactly what the label exists to rule out.
+# UNSET is refused the same way as empty: `set -u` would otherwise turn this message's own `${CLUSTER_SERVER:0:64}` into
+# bash's "unbound variable" and no JSON at all, so the value is read once with a default of nothing.
+need_server() {
+  local given=${CLUSTER_SERVER-}
+  [[ $given =~ $SERVER_NAME ]] \
+    || fail 1 "CLUSTER_SERVER must be the fleet name of the server this call is for (the LB sends it), not '${given:0:64}'"
+}
+
+# CLUSTER_FLEET_ID / CLUSTER_BOX_ID: the gateway's fleet id and THIS box's id (vllm_lb/box_setup.py, sent per box by
+# SshExecutor.up) — and this box's identity file must say exactly those two, or nothing is labelled: refused (2), naming
+# both, because the connection reaches a machine that is not that box (or one box setup has not claimed yet).
+need_identity() {
+  local fleet=${CLUSTER_FLEET_ID-} box=${CLUSTER_BOX_ID-} path="$HOME/.catflops/box.json" line
+  [[ $fleet =~ $FLEET_ID && $box =~ $FLEET_ID ]] \
+    || fail 1 "CLUSTER_FLEET_ID and CLUSTER_BOX_ID must be the gateway's fleet id and this box's id (16 hex each; the LB sends them once box setup has passed), not '${fleet:0:20}' / '${box:0:20}'"
+  [[ -f $path ]] || fail 2 "this host has no box identity ($path): box setup has not claimed it for box $box"
+  line=$(head -c 256 "$path")
+  [[ $line =~ $IDENTITY_LINE ]] || fail 2 "$path is not a box identity: '${line:0:64}'"
+  [[ ${BASH_REMATCH[1]} == "$fleet" && ${BASH_REMATCH[2]} == "$box" ]] \
+    || fail 2 "this host is box ${BASH_REMATCH[2]} of fleet ${BASH_REMATCH[1]}, the gateway asked for box $box of fleet $fleet"
+}
+
+# A rank labelled with ANOTHER server's name is never this call's to replace, stop or remove: refused (2), naming it.
+# An unlabeled rank passes — it predates the label, and the LB decides which server owns it (cluster.owned_rank).
+refuse_foreign_rank() {
+  if [[ $RANK_PRESENT == true && -n $RANK_SERVER_LABEL && $RANK_SERVER_LABEL != "$CLUSTER_SERVER" ]]; then
+    fail 2 "the rank on this box belongs to server '${RANK_SERVER_LABEL:0:64}', not '$CLUSTER_SERVER': stop it from its own server"
   fi
 }
 
@@ -1444,8 +1509,9 @@ tf_flag() {
 #   vision              the native engine's image and video helper on rank 0 (--vision)
 #   memory reserve      TENSORFOLD_MEMORY_RESERVE_GIB: what the engine keeps free when it budgets its sequence memory
 #   roce / l2pf / yarn  the native engine's TF_FLASHNEXT_* switches (scripts/config.sh): the one-shot RoCE all-gather on
-#                       the ports NCCL_IB_HCA names at NCCL_IB_GID_INDEX, the L2 prefetch, no YaRN (the LB's windows are
-#                       all within the native 262,144)
+#                       the ports NCCL_IB_HCA names at NCCL_IB_GID_INDEX (on exactly when CLUSTER_LINK is roce — the
+#                       fleet's link, never an engine arg), the L2 prefetch, no YaRN (the LB's windows are all within
+#                       the native 262,144)
 #
 # NO KV POOL, NO PREFILL BUDGET, NO DRAFTER DEPTH: TensorFold sizes all three itself, and the LB refuses each before a
 # launch is built (catalog.ENGINE_REFUSES). Sets TF_CMD and TF_ENV.
@@ -1484,7 +1550,8 @@ tensorfold_cmd() {
   [[ $TF_FLAG == 1 ]] || TF_CMD+=(--no-drafts)
   [[ $(engine_arg vision 0) == 1 ]] && TF_CMD+=(--vision)
   TF_ENV=(-e "TENSORFOLD_MEMORY_RESERVE_GIB=$reserve" -e TENSORFOLD_NO_UPDATE_CHECK=1)
-  # The fabric, where the box names it (lb/.env CLUSTER_IB_HCA / CLUSTER_IB_GID_INDEX, sent to every rank): the RoCE
+  # The fabric, where the group names it (the fleet's box_groups.<group>.roce, sent to every rank as CLUSTER_IB_HCA /
+  # CLUSTER_IB_GID_INDEX): the RoCE
   # ports and the GID index their RoCE v2 IPv4 GID sits at. The spike's bond has no /sys/class/net/<bond>/device, so
   # nothing can find them by itself — and both engines' NCCL ran on exactly these.
   if [[ -n $CLUSTER_IB_HCA ]]; then
@@ -1499,18 +1566,20 @@ tensorfold_cmd() {
     [[ $channels =~ ^[1-9][0-9]?$ ]] || fail 2 "tensorfold_cmd: engine_args.nccl_channels must be 1..99, not '${channels:0:16}'"
     TF_ENV+=(-e "NCCL_MIN_NCHANNELS=$channels" -e "NCCL_MAX_NCHANNELS=$channels")
   fi
-  roce=$(engine_arg roce 0)
-  if [[ $cli == tensorfold ]]; then
-    [[ $roce == 0 ]] || fail 2 "engine_args.roce: the one-shot RoCE all-gather is the native engine's (tensorfold-native); 0.6.6's ranks talk over NCCL"
-    return 0
-  fi
+  # THE RoCE GATHER FOLLOWS THE FLEET'S LINK (2026-12-03). How two boxes are joined is the box group's `link`, sent as
+  # CLUSTER_LINK (`need_topology`) — never a recipe's: engine_args.roce is refused, naming where the link is set. The
+  # native engine opens its one-shot all-gather on a roce group and stays on NCCL on an ethernet one; 0.6.6's ranks
+  # always talk over NCCL (the gather is the native engine's).
+  [[ -z $(engine_arg roce '') ]] \
+    || fail 2 "engine_args.roce: how two boxes are joined is the fleet's — the box group's link (box_groups.<group>.link, sent as CLUSTER_LINK) — never a recipe's"
+  [[ $cli == tensorfold ]] && return 0
+  if [[ $CLUSTER_LINK == roce ]]; then roce=1; else roce=0; fi
   # THE RoCE GATHER NEVER DEGRADES IN SILENCE. A rank that cannot open it (no NCCL_IB_HCA, no RDMA device) leaves BOTH
   # ranks on NCCL and serves on (the patch's comm.zig: "a rank that cannot open it ... leaves both on NCCL") — the
   # engine's own fallback. So a launch that asks for it and has no ports to give is refused here, naming the setting.
   if [[ $roce == 1 && -z $CLUSTER_IB_HCA ]]; then
-    fail 1 "engine_args.roce 1 needs the RoCE ports: set CLUSTER_IB_HCA and CLUSTER_IB_GID_INDEX in lb/.env (NCCL_IB_HCA's device list and their RoCE v2 GID index) — without them TensorFold falls back to NCCL for every gather without saying so"
+    fail 1 "a roce link needs the RoCE ports: state the fleet file's box_groups.<group>.roce {hcas, gid_index} (NCCL_IB_HCA's device list and their RoCE v2 GID index) — without them TensorFold falls back to NCCL for every gather without saying so"
   fi
-  [[ $roce =~ ^[01]$ ]] || fail 2 "tensorfold_cmd: engine_args.roce must be 0 or 1, not '${roce:0:16}'"
   tf_flag l2pf
   l2pf=$TF_FLAG
   yarn=$(engine_arg yarn '')
@@ -1597,8 +1666,8 @@ cmd_status() {
   observe_net
   observe_kv_offload
   observe_exit_reason
-  printf '{"rank": {"present": %s, "running": %s, "gen": %s, "exit_code": %s, "started_at": %s, "model_choice": %s, "exit_reason": %s}, ' \
-    "$RANK_PRESENT" "$RANK_RUNNING" "$RANK_GEN" "$RANK_EXIT" "$RANK_STARTED" "$RANK_CHOICE" "$RANK_REASON"
+  printf '{"rank": {"present": %s, "running": %s, "gen": %s, "exit_code": %s, "started_at": %s, "model_choice": %s, "server": %s, "exit_reason": %s}, ' \
+    "$RANK_PRESENT" "$RANK_RUNNING" "$RANK_GEN" "$RANK_EXIT" "$RANK_STARTED" "$RANK_CHOICE" "$RANK_SERVER" "$RANK_REASON"
   printf '"broker_vllm_running": %s, "mem_available_gib": %s, "mem_total_gib": %s, "port": %s, "ollama": %s, "gpu": %s, "net": %s, "boot_at": %s, "kv_offload": %s}\n' \
     "$BROKER_RUNNING" "$MEM_GIB" "$MEM_TOTAL_GIB" "$CLUSTER_PORT" "$OLLAMA_JSON" "$GPU_JSON" "$NET_JSON" "$BOOT_AT" "$KV_JSON"
 }
@@ -2061,6 +2130,8 @@ cmd_up() {
     || fail 1 "CLUSTER_HOST_IP is not set: NCCL and vLLM need this box's own interconnect address"
   [[ -n ${CLUSTER_IFACE:-} ]] \
     || fail 1 "CLUSTER_IFACE is not set: NCCL and Gloo need the interface the ranks talk over (the fleet file's iface)"
+  need_server
+  need_identity
   int_in "$CLUSTER_PORT" 1 65535 || fail 1 "CLUSTER_PORT is not a port number: $CLUSTER_PORT"
   check_launch_settings
   (( CLUSTER_LONG_PREFILL_TOKEN_THRESHOLD <= len )) \
@@ -2068,6 +2139,7 @@ cmd_up() {
   profile_key
 
   observe_rank
+  refuse_foreign_rank
   # A generation alone cannot tell two models apart: a rank launched for another ModelChoice is stale.
   if [[ $RANK_RUNNING == true && $RANK_GEN == "$gen" && $RANK_CHOICE_LABEL == "$choice" ]]; then
     printf '{"ok": true, "action": "already-running"}\n'
@@ -2252,6 +2324,8 @@ PATCH
   fi
   local run=(run -d --restart no --name "$NAME"
     --label "lb.cluster.gen=$gen" --label "lb.cluster.rank=$rank"
+    --label "catflops.fleet=$CLUSTER_FLEET_ID" --label "catflops.box=$CLUSTER_BOX_ID" --label "catflops.role=rank"
+    --label "catflops.server=$CLUSTER_SERVER"
     ${choice_label[@]+"${choice_label[@]}"}
     --gpus "$CLUSTER_GPUS" --ipc=host --network host --cap-add SYS_PTRACE
     ${link[@]+"${link[@]}"} ${seccomp[@]+"${seccomp[@]}"}
@@ -2384,7 +2458,9 @@ arm_mem_guard() {
 end_rank() {
   local needed=$1 key=$2
   shift 2
+  need_server
   observe_rank
+  refuse_foreign_rank
   if [[ ${!needed} != true ]]; then
     printf '{"ok": true, "%s": false}\n' "$key"
     return 0

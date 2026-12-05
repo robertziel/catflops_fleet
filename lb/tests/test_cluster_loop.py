@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -79,14 +81,17 @@ def writes(broker_db, monkeypatch) -> Writes:
 class World:
     def __init__(self, tmp_path, writes: Writes) -> None:
         self.writes = writes
-        self.cfg = Config(
+        self.cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", 
             broker_enabled=True,
             vllm_boxes=(VllmBox("box-a-gpu", "box-a", S1), VllmBox("box-b-gpu", "box-b", S2)),
             probe_interval_s=0, idle_release_s=600,
             cluster_name="pair", cluster_hosts=parse_hosts("box-a-gpu=box-a=user@10.0.0.1=10.9.200.1,"
                                       "box-b-gpu=box-b=user@10.0.0.2=10.9.200.2"),
             cluster_url=TP, cluster_state_path=str(tmp_path / "cluster.json"), cluster_max_num_batched_tokens=8192,
-            cluster_observe_s=0.0, cluster_idle_observe_s=60.0, cluster_logs_every_s=15.0)
+            cluster_observe_s=0.0, cluster_idle_observe_s=60.0, cluster_logs_every_s=15.0).for_cluster("pair")
+        # The pair's own Config, as `__main__` hands the loop and the switch one (`Hub.cluster_cfgs`): its switch is
+        # <state dir>/servers/pair/cluster.json, never the root file — the root layout is refused (state_path_for).
+        os.makedirs(os.path.dirname(self.cfg.cluster_state_path), exist_ok=True)
         self.clock = Clock()
         self.executor = FakeClusterExecutor()
         self.prober = FakeProber({S1: OFF, S2: OFF, TP: OFF})
@@ -355,9 +360,9 @@ def test_a_hold_that_reaches_its_ceiling_takes_the_ranks_down_and_is_not_asked_f
 def test_a_boot_that_finds_ranks_with_no_reservation_takes_them_down_and_never_holds_them(world, tmp_path, mode):
     """The migration: generation 3 ran under the OLD park design — ranks up, no reservation row. This LB
     cannot undo those parks (it writes no worker_controls); what it must never do is adopt the ranks."""
-    (tmp_path / "cluster.json").write_text(json.dumps({"mode": mode, "generation": 3, "max_num_seqs": 16,
-                                                      "max_model_len": 262144}))
-    world.executor.ranks = {b: {"running": True, "gen": 3, "exit_code": None} for b in BOXES}
+    Path(world.cfg.cluster_state_path).write_text(json.dumps({"mode": mode, "generation": 3, "max_num_seqs": 16,
+                                                             "max_model_len": 262144}))
+    world.executor.ranks = {b: {"running": True, "gen": 3, "exit_code": None, "server": "pair"} for b in BOXES}
     world.prober.table[TP] = LIVE_TP
     world.boot()
     v = world.tick()
@@ -629,7 +634,9 @@ def test_the_published_view_carries_the_contract_the_page_reads(world):
         # …and WHY a rank that exited did (49d280c): nothing, for one that runs. `lost` is a rank whose box
         # rebooted under it (its container older than the box's boot): not this one.
         "rank": {"present": True, "running": True, "gen": 1, "exit_code": None, "model_choice": FLASH,
-                 "exit_reason": "", "lost": False},
+                 "exit_reason": "", "lost": False,
+                 # …the server it was launched for (its catflops.server label), and it is this server's own.
+                 "server": "pair", "foreign": ""},
         # The last heal of its broker worker: none — its lane never went quiet.
         "heal": None,
         # What the GPU under the rank is doing: null here, the fake GB10 box has no nvidia-smi — and an
@@ -1110,7 +1117,7 @@ def replay(world, log, start: str, end: str, step: int = 15) -> list[dict]:
 
 
 def no_relaunches(world) -> None:
-    """An LB told never to relaunch a hung start (LB_CLUSTER_START_RETRIES=0): the rule before rescues."""
+    """An LB told never to relaunch a hung start (LB_SERVER_START_RETRIES=0): the rule before rescues."""
     world.cfg = replace(world.cfg, cluster_start_retries=0)
     world.boot()
 
@@ -1282,7 +1289,7 @@ def test_the_operators_knobs_reach_both_ranks_and_effective(world):
 def test_the_box_default_is_what_effective_says_when_the_operator_set_nothing(world):
     """The LB's own CLUSTER_MAX_NUM_BATCHED_TOKENS is the box's default: it travels with every call (never
     re-sent by the loop), and effective resolves it the way tp-rank does."""
-    world.executor.env = {"CLUSTER_MAX_NUM_BATCHED_TOKENS": "4096"}
+    world.executor.env = {**world.executor.env, "CLUSTER_MAX_NUM_BATCHED_TOKENS": "4096"}
     world.run_to_running()
     assert _effective(world)["max_num_batched_tokens"] == 4096
     assert world.view()["defaults"]["max_num_batched_tokens"] == 4096
@@ -1368,9 +1375,9 @@ def test_a_restarted_lb_says_what_the_running_pair_was_launched_with_not_what_it
     still runs what it was launched with — so effective comes from the launch record the LB keeps beside the
     switch, not from resolving the defaults again."""
     world.run_to_running(max_num_seqs=8, max_model_len=262144, max_num_batched_tokens=2048)
-    record = json.loads((tmp_path / "cluster-launch.json").read_text())
+    record = json.loads(Path(world.cfg.cluster_state_path).with_name("cluster-launch.json").read_text())
     assert (record["generation"], record["max_num_batched_tokens"], record["num_speculative_tokens"]) == (1, 2048, 4)
-    world.executor.env = {"CLUSTER_MAX_NUM_BATCHED_TOKENS": "16384"}      # the redeploy changed the default …
+    world.executor.env = {**world.executor.env, "CLUSTER_MAX_NUM_BATCHED_TOKENS": "16384"}      # the redeploy changed the default …
     world.boot()                                                          # … and restarted the LB
     v = world.tick()
     assert v["effective"]["max_num_batched_tokens"] == 2048, "effective re-resolved a default instead of the launch"
@@ -1383,7 +1390,7 @@ def test_a_pair_launched_before_the_lb_kept_a_record_is_resolved_from_its_own_sw
     """Generation 52 was launched before this record existed: its switch (frozen while it runs) resolved the
     way the launch resolved it is what it runs — the same 8 / 262,144 / its own 4,096 / 4."""
     world.run_to_running(max_num_seqs=8, max_model_len=262144)
-    (tmp_path / "cluster-launch.json").unlink()
+    Path(world.cfg.cluster_state_path).with_name("cluster-launch.json").unlink()
     world.boot()
     assert world.tick()["effective"] == {"model_choice": FLASH, "generation": 1, "max_num_seqs": 8,
                                          "max_model_len": 262144,
@@ -1427,8 +1434,9 @@ def test_the_view_publishes_the_defaults_a_knob_left_at_null_resolves_to(world):
     assert (dense["num_speculative_tokens"], dense["ple_replicate"], dense["kv_cache_memory"]) == (
         4, None, 48_000_000_000), "the dense model's own: its drafter, no PLE table, its own pool"
     # NOTHING BENCHED FOR THE DENSE 27B: its row still states the seats it is offered (6, the figure the gateway's
-    # former default gave it, with that source) and no budget, so the box's stands.
-    assert _tuned("max_num_batched_tokens", DENSE) is None
+    # former default gave it, with that source) and, since its recipe target (2026-12-03), the budget it ran at — the
+    # reference pair's fleet-level 8,192, stated NOT A BENCH — so the launch is the one it was.
+    assert _tuned("max_num_batched_tokens", DENSE) == 8192
     assert (dense["max_num_seqs"], dense["max_num_batched_tokens"]) == (_tuned("max_num_seqs", DENSE), 8192) == (6, 8192)
 
 

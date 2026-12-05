@@ -16,7 +16,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from typing import Callable
 
-from vllm_lb.config import Config
+from vllm_lb.config import Config, broker_words
 from vllm_lb.hub import Hub
 from vllm_lb.leases import BrokerLeases
 from vllm_lb.scaler import pressure_sample, Create, PressureTracker, Release, plan_actions, serving_now
@@ -87,8 +87,8 @@ class Controller:
             log.info("[control] loop up: tick every %.1fs, release after %.0fs idle, max %d lease(s)",
                      self.cfg.tick_s, self.cfg.idle_release_s, self.cfg.max_leases)
         else:
-            log.info("[control] loop up: tick every %.1fs; broker_parrot off (LB_BROKER_ENABLED unset) — "
-                     "no leases, every live configured backend is routable", self.cfg.tick_s)
+            log.info("[control] loop up: tick every %.1fs; broker_parrot %s — "
+                     "no leases, every live configured backend is routable", self.cfg.tick_s, broker_words(self.cfg))
         # THE PERIOD IS `tick_s`: what is LEFT of it after the tick is slept, so a 1 s tick is one event a
         # second on /lb/stream. A tick longer than `tick_s` (its probes wait up to `tick_s`, its other phases add
         # theirs) is followed at once by the next — a period of the tick's own length, never tick + tick_s.

@@ -114,7 +114,7 @@ def stack():
     created = []
 
     def make(v):
-        cfg = Config(vllm_boxes=(VllmBox("gpu-a", "box-a", v.url),), 
+        cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("gpu-a", "box-a", v.url),), 
                      listen_host="127.0.0.1", listen_port=0, connect_timeout_s=2.0,
                      first_byte_timeout_s=30.0, admission_wait_s=0)
         hub = Hub(cfg)

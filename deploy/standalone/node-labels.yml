@@ -1,0 +1,13 @@
+# deploy/standalone/node-labels.yml -- THE FLEET'S LABELS on a node the GATEWAY starts (a one-box recipe server:
+# lb/vllm_lb/node_remote.py renders EDGE_NODE_LABEL_* into the server file it sends with this directory). up.sh adds
+# this file when the server file names EDGE_NODE_LABEL_FLEET, and compose then refuses the node unless all three are
+# set. The same four labels every container the fleet starts on a box carries (lb/vllm_lb/box_setup.py `labels`), so
+# the gateway's reconcile-by-label removes the node once its server leaves the fleet file. A node a host's own applier
+# starts (a declared local server) carries none: reconcile never touches a container without its fleet's label.
+services:
+  node:
+    labels:
+      catflops.fleet: "${EDGE_NODE_LABEL_FLEET:?set by the gateway: its fleet id}"
+      catflops.box: "${EDGE_NODE_LABEL_BOX:?set by the gateway: the box id of the box the node runs on}"
+      catflops.role: node
+      catflops.server: "${EDGE_NODE_LABEL_SERVER:?set by the gateway: the server the node runs}"

@@ -10,7 +10,7 @@
 #   - the LB joins EDGE_NODE_NETWORK, the network the model container (EDGE_NODE_NAME) is on, so it
 #     dials the node by name while the node's own port stays on loopback
 #   - WHAT this server is -- its box, cards and which one serves, and its one-host cluster -- is the
-#     LB's fleet file (lb/fleet.yml, LB_FLEET, mounted by the base compose; lb/fleet.one-host.example.yml
+#     LB's fleet file (lb/fleet/fleet.yml, LB_FLEET, mounted by the base compose; lb/fleet.one-host.example.yml
 #     is its shape). The env settings that used to say it (LB_VLLM_BOXES, LB_HW_HOSTS, ...) are RETIRED:
 #     the LB refuses to boot on them, so none is set here (deploy/tests pin it against config.py)
 #   - the lease window is the lease model's catalog context (config.py lease_context_length), never an env number:
@@ -18,7 +18,11 @@
 services:
   vllm-lb:
     ports: !override
-      - "${EDGE_LB_PUBLISH:?set in deploy/standalone/.env}:8010"
+      - "${EDGE_LB_PUBLISH:?set in deploy/standalone/.env}:${EDGE_LB_LISTEN_PORT:?set in deploy/standalone/.env}"
+      # each load balancer's own endpoint range (lb/vllm_lb/endpoints.py), on loopback like every port here: this
+      # server file's EDGE_LB_ENDPOINT_BIND / _PORTS, which up.sh also hands the LB as LB_ENDPOINT_BIND / _PORTS (one
+      # place per value: lb/.env must not set them — up.sh refuses it there)
+      - "${EDGE_LB_ENDPOINT_BIND:?set in deploy/standalone/.env}:${EDGE_LB_ENDPOINT_PORTS:?set in deploy/standalone/.env}:${EDGE_LB_ENDPOINT_PORTS:?set in deploy/standalone/.env}"
     environment:
       # the catalog refuses to load without the folders checkpoints live under; the fleet's cluster names
       # a catalog model, so the LB cannot boot without it. The node's own mount, written once.

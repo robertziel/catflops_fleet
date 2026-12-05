@@ -84,17 +84,17 @@ const STALLED = { configured: true, state: 'stalled', since: 1791009075.0, held:
   eq(api.clusterTrack(FAILED).steps.filter((s) => s.status === 'failed').length, 1, 'one red step');
   const html = api.clusterStateRow(FAILED, { now: 1791009300.0 });
   ok(html.includes('class="diode bad"') && html.includes('class="what failed"'), 'a failure is red');
-  eq(api.clusterStatusOf({ cluster: FAILED }, { live: false }).label, 'FAILED');
-  eq(api.clusterStatusOf({ cluster: FAILED }, { live: false }).tone, 'bad');
+  eq(api.clusterStatusOf({ server: FAILED }, { live: false }).label, 'FAILED');
+  eq(api.clusterStatusOf({ server: FAILED }, { live: false }).tone, 'bad');
 }
 
 // ── 4. the cluster backend's badge ────────────────────────────────────────────────────────────────
 {
-  const st = api.clusterStatusOf({ cluster: STALLED }, { live: false });
+  const st = api.clusterStatusOf({ server: STALLED }, { live: false });
   eq(st.label, 'STALLED', 'its own word');
   eq(st.tone, 'warn', 'amber');
   for (const state of ['unknown', 'checking', 'blocked', 'freeing']) {
-    const s = api.clusterStatusOf({ cluster: { ...STALLED, state } }, { live: false });
+    const s = api.clusterStatusOf({ server: { ...STALLED, state } }, { live: false });
     eq(s.tone, 'warn', `${state} is NOT HELD, amber: ${s.label}`);
   }
 }

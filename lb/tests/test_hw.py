@@ -25,6 +25,7 @@ import pytest
 from vllm_lb.config import Config
 from vllm_lb.fleet import parse_fleet
 from vllm_lb.hw import HwCollector
+from tests.wiring import WIRING
 
 # ── verbatim off the wire; do not tidy ────────────────────────────────────────
 BOX_A = ('{"sampled_at": "2026-09-12T23:00:14.136027+00:00", "host": "box-a-host", '
@@ -61,18 +62,25 @@ TWO_CARDS = json.dumps({"host": "site-b-host", "cpu_percent": 4.0, "ram_percent"
 FLEET = parse_fleet("""
 panel:
   style: vibe
+gateway: {box: site-b}
+memory_free: {ram_gib: 5, vram_gib: 0.5}
+box_groups:
+  box-a: {boxes: [box-a]}
+  box-b: {boxes: [box-b]}
+  box-c: {boxes: [box-c]}
+  site-b: {boxes: [site-b]}
 boxes:
   box-a: {hostname: box-a-host, platform: linux/arm64, cards: [{index: 0, type: gb10, serves: false}]}
   box-b: {hostname: box-b-host, platform: linux/arm64, cards: [{index: 0, type: gb10, serves: false}]}
   box-c: {hostname: box-c, platform: linux/amd64, cards: [{index: 0, type: radeon8060s, serves: false}]}
   site-b: {hostname: site-b-host, platform: linux/amd64, cards: [{index: 0, type: rtx3090, serves: false},
                                                                 {index: 1, type: rtx5090, serves: false}]}
-clusters: {}
-backends: {}
+servers: {}
+load_balancers: {}
 """, "fleet.yml")
 
 def _c(**over):
-    return HwCollector(Config(**{"hw_hosts": dict(FLEET.hw_hosts), "fleet": FLEET, **over}))
+    return HwCollector(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", **{"hw_hosts": dict(FLEET.hw_hosts), "fleet": FLEET, **over}))
 
 
 # ── the wire ──────────────────────────────────────────────────────────────────
@@ -126,14 +134,19 @@ def test_a_bad_packet_is_counted_and_never_raises(junk):
 
 def test_the_host_map_comes_from_the_fleet_file(tmp_path):
     from tests.fleet_files import write
-    cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, """
+    cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, """
 panel:
   style: vibe
+gateway: {box: box-b}
+memory_free: {ram_gib: 5, vram_gib: 0.5}
+box_groups:
+  box-c: {boxes: [box-c]}
+  box-b: {boxes: [box-b]}
 boxes:
   box-c: {hostname: nuc-7, platform: linux/amd64, cards: [{index: 0, type: radeon8060s, serves: false}]}
   box-b: {hostname: box-b-host, platform: linux/arm64, cards: [{index: 0, type: gb10, serves: false}]}
-clusters: {}
-backends: {}
+servers: {}
+load_balancers: {}
 """)})
     assert cfg.hw_hosts == {"nuc-7": "box-c", "box-b-host": "box-b"}
     c = HwCollector(cfg)
@@ -236,7 +249,7 @@ def test_a_stale_box_keeps_its_rows_and_withdraws_their_readings():
 
 def test_a_box_the_fleet_does_not_name_claims_no_memory_model():
     """No auto-detection: a sender mapped by hand with no fleet entry says nothing about its GPU's memory."""
-    c = HwCollector(Config(hw_hosts={"box-a-host": "box-a"}))
+    c = HwCollector(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", hw_hosts={"box-a-host": "box-a"}))
     box = c.ingest_and_snapshot(BOX_A, now=NOW)
     assert (box["memory"], box["mem_unified"], box["mem_used_mb"], box["mem_total_mb"]) == (None, None, None, None)
     assert box["rows"] == [] and box["cards"] == []
@@ -353,7 +366,7 @@ def test_history_survives_a_page_reload_because_it_lives_here():
 def test_lb_status_carries_a_hardware_block_per_box():
     from vllm_lb.hub import Hub
     from vllm_lb.proxy import Proxy
-    cfg = Config(hw_hosts=dict(FLEET.hw_hosts), fleet=FLEET, listen_host="127.0.0.1", listen_port=0)
+    cfg = Config(endpoint_bind="", hw_hosts=dict(FLEET.hw_hosts), fleet=FLEET, listen_host="127.0.0.1", listen_port=0)
     hw = HwCollector(cfg)
     hw.ingest(BOX_A)        # the REAL clock: /lb/status ages the sample against its own `now`,
                             # and a sample stamped in 1970 is correctly reported as stale

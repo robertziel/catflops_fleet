@@ -1,7 +1,7 @@
 """WHAT THE FLEET DECLARES A NODE RUNS, beside what the node says it runs (worklog/standalone-cluster-panel.md).
 
 A node this LB only observes (control `none`) cannot say which catalog model it is, nor its seats, its parsers or its
-image: vLLM publishes none of them. Its fleet file declares them — `clusters.<name>.model` (`<catalog id>[@<variant>]`,
+image: vLLM publishes none of them. Its fleet file declares them — `servers.<name>.model` (`<catalog id>[@<variant>]`,
 validated against the catalog by the loader) and a `launch:` block the server file renders into the node's command
 line (vllm_lb/fleet.py `ClusterModel`, `NodeLaunch`). The LB publishes that declaration as `cluster.declared` and
 CROSS-CHECKS the keys the node also reports — its window (/v1/models), its GPU memory fraction (vllm:cache_config_info)
@@ -41,24 +41,30 @@ def declared_fleet(model: str = f"{MODEL}@uncensored", launch: bool = True, **ov
     return parse_fleet(f"""
 panel:
   style: vibe
+gateway: {{box: node-a}}
+memory_free: {{ram_gib: 5, vram_gib: 0.5}}
+box_groups:
+  node-a: {{boxes: [node-a]}}
 boxes:
   node-a:
     hostname: node-a-host
     label: node-a-gpu
     platform: linux/amd64
-    node_limits: {{memory_gib: 24, cpus: 16, pids: 4096, nice: 10}}
+    node_limits: {{memory_gib: 24, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}}
     cards:
       - {{index: 0, type: rtx3090, serves: false}}
       - {{index: 1, type: rtx5090, serves: true}}
-clusters:
+servers:
   node:
+    load_balancer: chat
     control: none
+    protocols: [anthropic_messages, openai_chat]
     model: {model}
     url: {NODE}
-    ranks:
-      - {{box: node-a}}{f'''
+    boxes: [node-a]{f'''
     launch:{block}''' if launch else ''}
-backends: {{}}
+load_balancers:
+  chat: {{port: none, task: chat, default: true, names: [], loose: [node]}}
 """, "fleet.yml")
 
 
@@ -79,7 +85,7 @@ def checks(**over) -> dict:
 
 def test_the_fleet_declares_which_catalog_model_the_node_is_and_what_it_runs_with():
     view = Node(REPORTS, fleet=declared_fleet()).tick()
-    assert view["declared"] == {"source": "fleet.yml", "cluster": "node", "model": f"{MODEL}@uncensored",
+    assert view["declared"] == {"source": "fleet.yml", "server": "node", "model": f"{MODEL}@uncensored",
                                 "model_choice": MODEL, "uncensored": True, "launch": {**LAUNCH, "engine": "vllm"},
                                 "checks": checks()}
     eff = view["effective"]
@@ -141,7 +147,7 @@ def test_an_undeclared_node_and_the_pair_publish_no_declaration():
     from tests.fleet_files import gb10_pair
     from vllm_lb.cluster import parse_hosts
     from vllm_lb.config import Config
-    pair = Config(cluster_hosts=parse_hosts("box-a-gpu=box-a=op@192.0.2.10=198.51.100.1,"
+    pair = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", cluster_hosts=parse_hosts("box-a-gpu=box-a=op@192.0.2.10=198.51.100.1,"
                                             "box-b-gpu=box-b=op@192.0.2.11=198.51.100.2"),
                   cluster_url="http://192.0.2.10:8100", fleet=gb10_pair())
     assert topology.declaration(pair) is None

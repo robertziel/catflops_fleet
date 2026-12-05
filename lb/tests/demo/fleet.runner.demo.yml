@@ -1,0 +1,154 @@
+# THE RECIPE RUNNER'S DEMO FLEET (runner_audit.sh): the board's demo fleet (fleet.board.demo.yml) plus what the runner
+# needs that the board's audit must not see — a recipe-started server (its "+" enabled), one on no load balancer ("+"
+# disabled, saying why), the broker's classic lane on box-b (offered as a SHARED box) and both pair boxes able to head a
+# one-box server. A separate file: the board (fleet_board.js) is frozen, and its audit pins its own fleet's layout.
+# THE BOARD DEMO FLEET (lb/tests/demo/up.sh with DEMO_FLEET=fleet.board.demo.yml): what the panel's Fleet board is
+# audited against — one server per control and task, so the board shows more than one of each, and its picker and
+# placing have more than one answer: an ssh-controlled pair (chat; its Start names the model), a local GUI/vision node and a local
+# speech node sharing one unified-memory box (in the run from boot, off until a Start writes a wish). No host is
+# reached: ssh is ssh-stand-in, and no node applier listens, so a node's Start is refused in the applier's words.
+
+panel:
+  style: vibe
+
+boxes:
+  box-a:
+    hostname: box-a-host
+    label: box-a-gpu
+    platform: linux/arm64
+    ssh: demo@192.0.2.10
+    cards:
+      - {index: 0, type: gb10, serves: true}
+    interconnect: 198.51.100.1
+    api_address: 127.0.0.1
+    node_limits: {memory_gib: 110, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}
+    node_ports: {first: 18100, last: 18103}   # the ports a one-box recipe server on it answers on (servers.tf, tf-spare)
+    storage: {models: /srv/models, images: /srv/images}   # its recipe node mounts the checkpoints from here
+  box-b:
+    hostname: box-b-host
+    label: box-b-gpu
+    platform: linux/arm64
+    ssh: demo@192.0.2.11
+    cards:
+      - {index: 0, type: gb10, serves: true}
+    interconnect: 198.51.100.2
+    api_address: 127.0.0.1             # it heads a one-box server too (the runner's "+" on tf offers it)
+    node_limits: {memory_gib: 110, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}
+    node_ports: {first: 18110, last: 18113}
+    storage: {models: /srv/models, images: /srv/images}   # its recipe node mounts the checkpoints from here
+  apu-box:                            # the AMD APU: its GPU's pool IS this box's RAM (unified memory)
+    hostname: apu-box-host
+    label: apu-box-gpu
+    platform: linux/amd64
+    node_limits: {memory_gib: 24, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}   # the node container's bounds on this shared box (no defaults)
+    # The most GiB of THIS box's RAM its nodes' GPU pools may take — the operator's bound (no default). vLLM's own start
+    # check reads the pool's free figure, which on an APU overstates the box's free RAM, so the fit bounds the pool by
+    # this: gpu_memory_utilization × the type's visible_gib must be within it. It is ONE pool the box's clusters share:
+    # gui (12.4) and stt (6.2 on vLLM, 2.59 on faster-whisper) run at once while their sum is within it; a Start past
+    # it is refused naming the box, its holders and the GiB.
+    ram_gib: 37
+    cards:
+      - {index: 0, type: radeon8060s, serves: true}
+
+gateway: {box: apu-box}                # the box the load balancers run on (its group is the root cluster)
+memory_free: {ram_gib: 5, vram_gib: 0.5}
+box_groups:
+  pair:
+    boxes: [box-a, box-b]
+    link: roce   # how the ranks' GPUs are joined: roce (NCCL over RDMA) or ethernet (NCCL sockets) — tp-rank opens /dev/infiniband only for roce
+    iface: eth0   # the NIC the ranks talk over (NCCL_SOCKET_IFNAME); its address is each rank's interconnect
+    ram_usable_fraction: 0.98   # what a start may take of each box's MemTotal; the rest is the one reserve
+    api_port: 8102
+    roce: {hcas: [mlx5_0, mlx5_1], gid_index: 3}   # NCCL_IB_HCA's RDMA devices, their RoCE v2 GID index (show_gids)
+  apu-box: {boxes: [apu-box]}
+
+load_balancers:                       # the gateway's routes (lb/fleet.example.yml documents every key)
+  chat: {port: none, task: chat, default: true, names: [], loose: [pair]}
+  transcription: {port: none, task: transcription, default: true, names: [], loose: [stt]}
+
+servers:
+  # A RECIPE-STARTED server (the runner's "+" is enabled on it), one on no load balancer ("+" disabled, saying why),
+  # and the broker's classic lane on box-b (the runner offers box-b as a SHARED box: "not reserved").
+  tf:
+    load_balancer: chat
+    control: local
+    boxes: [box-a]
+    recipe: qwen3.8-27b-tensorfold-nvfp4
+    target: 1x-gb10
+    port: 18100
+  tf-spare:
+    load_balancer: none
+    control: local
+    boxes: [box-a]
+    recipe: qwen3.8-27b-tensorfold-nvfp4
+    target: 1x-gb10
+    port: 18101
+  box-b-classic: {load_balancer: chat, control: broker, url: http://127.0.0.1:18199, boxes: [box-b]}
+  pair:
+    load_balancer: chat
+    control: ssh
+    max_num_batched_tokens: 8192
+    boxes: [box-a, box-b]
+  gui:
+    load_balancer: chat
+    control: local
+    protocols: [anthropic_messages, openai_chat]   # the API families its server answers
+    model: mai-ui-2b                  # a model only a fleet launches (its recipe has no launch mode: library/recipes/mai-ui-2b.yml)
+    # The node's OpenAI API as the LB dials it. A node on the LB's OWN box is reached by its container name on the
+    # node's network (EDGE_NODE_NAME / EDGE_NODE_NETWORK of its server file; lb/docker-compose.node.yml joins the LB
+    # to it): http://<EDGE_NODE_NAME>:8000. A node on another box: that box's address and published port.
+    url: http://127.0.0.1:8103
+    launch:
+      image: rocm/vllm@sha256:0000000000000000000000000000000000000000000000000000000000000000   # a ROCm vLLM build for the card's arch, pinned
+      max_model_len: 32768
+      max_num_seqs: 4
+      gpu_memory_utilization: 0.10    # 0.10 × 124.0 GiB = 12.4 GiB of the box's RAM, within its pool (ram_gib less memory_free)
+      tool_call_parser: hermes
+      # reasoning_parser: left out — the model has no thinking format; absent passes no flag
+      choices: [mai-ui-2b]
+    boxes: [apu-box]
+  stt:
+    load_balancer: transcription
+    control: local
+    protocols: [openai_transcriptions]
+    model: whisper-large-v3-turbo     # the boot default: vLLM's (catalog node_engine vllm)
+    url: http://127.0.0.1:8104       # its OWN node: another container name / port than the gui node's
+    launch:
+      image:                          # one per engine its choices run, each pinned (a local build: its image id);
+                                      # an engine with a build per model maps it: {<engine>: {<row id>: <pinned>}}
+        vllm: sha256:0000000000000000000000000000000000000000000000000000000000000000            # deploy/standalone/images/vllm-audio.Dockerfile
+        faster-whisper: sha256:0000000000000000000000000000000000000000000000000000000000000000  # .../images/faster-whisper-rocm.Dockerfile
+      # Each engine reads only its own settings (fleet.py ENGINES: the panel shows those, node-env renders those):
+      max_model_len: 448              # vLLM's: Whisper's decoder window
+      max_num_seqs: 4                 # both: seats (faster-whisper: MAX_ACTIVE_REQUESTS)
+      gpu_memory_utilization: 0.05    # vLLM's: 0.05 × 124.0 GiB = 6.2 GiB of the box's RAM (faster-whisper: its measured
+                                      # engine_memory instead, catalog)
+      # faster-whisper's, optional and only on a launch whose model is faster-whisper's (vLLM refuses them):
+      # max_queue (realtime requests queued behind busy seats; absent = a busy request is answered 503) and
+      # compute_type (CTranslate2's: float16, bfloat16, int8_float16, int8_bfloat16, int8; absent = the image's own)
+      # no tool_call_parser: a transcription node serves no tools (the fleet refuses one)
+      choices: [whisper-large-v3-turbo, faster-whisper-large-v3-turbo, faster-whisper-large-v3]
+    boxes: [apu-box]
+
+# WHERE EACH MODEL'S FILES SIT, relative to the models roots (lb/.env MODELS_SEARCH_DIRS; a standalone node's
+# EDGE_MODELS_DIR) — the deployment's, never the model library's (lb/fleet.example.yml says more). A model not
+# named here is not staged: not offered, and a Start of it is refused naming this key.
+checkpoints:
+  qwen3.8-flash-next-hibrid48: {path: qwen38-flash-next-cluster/Qwen3.8-Flash-Next-hibrid48, uncensored: qwen38-flash-next-cluster/Qwen3.8-Flash-Next-hibrid48_uncensored}
+  qwen3.8-flash-next-sglang: {path: qwen38-flash-next-cluster/Qwen3.8-Flash-Next-hibrid48, uncensored: qwen38-flash-next-cluster/Qwen3.8-Flash-Next-hibrid48_uncensored}
+  qwen3.8-flash-next-tensorfold-nvfp4: {path: tensorfold-hf/hub/models--nvidia--Qwen3.8-Flash-Next-NVFP4/snapshots/fc694b54fb0174e0913e6adf86691ef85a4ead47}
+  qwen3.8-flash-next-tensorfold-mlx-mtp: {path: tensorfold-hf/hub/models--TensorFold--Qwen3.8-Flash-Next-MLX-4bit-MTP/snapshots/2b170fa6309d5d1ee380b35636075fac7945f286}
+  qwen3.8-27b-tensorfold-nvfp4: {path: Qwen3.8-27B-NVFP4, uncensored: Qwen3.8-27B-NVFP4_uncensored, draft: Qwen3.8-27B-DFlash2}
+  qwen3.8-27b-tensorfold-mlx: {path: Qwen3.8-27B-MLX-4bit, draft: Qwen3.8-27B-DFlash2}
+  inkling-2-mini-tensorfold-nvfp4: {path: Inkling-2-Mini, uncensored: Inkling-2-Mini-Derisked, draft: Inkling-2-Mini-DFlash2}
+  qwen3.8-27b-nvidia-nvfp4: {path: Qwen3.8-27B-NVFP4, uncensored: Qwen3.8-27B-NVFP4_uncensored}
+  qwen3.8-27b-nvfp4: {path: base.qwen3.8-dense-nvfp4-vllm}
+  qwen3.8-27b-dflash2: {path: dflash2-27b-tp2/Qwen3.8-27B-NVFP4-bf16head, draft: dflash2-27b-tp2/Qwen3.8-27B-DFlash2}
+  qwen3.8-27b-sglang-dflash2: {path: Qwen3.8-27B-NVFP4, uncensored: Qwen3.8-27B-NVFP4_uncensored, draft: Qwen3.8-27B-DFlash2}
+  glm-5.3-flash-nvfp4: {path: glm53-flash-cluster/GLM-5.3-Flash-NVFP4}
+  deepseek-v4-flash-nvfp4: {path: deepseek-v4-flash-cluster/DeepSeek-V4-Flash-0731-NVFP4}
+  mai-ui-2b: {path: MAI-UI-2B}
+  whisper-large-v3-turbo: {path: whisper-large-v3-turbo}
+  faster-whisper-large-v3-turbo: {path: faster-whisper-large-v3-turbo}
+  faster-whisper-large-v3: {path: faster-whisper-large-v3}
+  parakeet-tdt-0.6b-v3: {path: parakeet-tdt-0.6b-v3}

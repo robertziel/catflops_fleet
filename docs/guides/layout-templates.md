@@ -84,7 +84,7 @@ must follow:
    what it is for in one line.
 5. **Prove it** before calling it done:
    ```bash
-   cd lb && docker build -t vllm-lb:dev . \
+   cd lb && docker build -t vllm-lb:dev --build-context pins=../deploy/images --build-context standalone=../deploy/standalone . \
      && docker run --rm -v "$PWD":/app -w /app vllm-lb:dev python -m pytest -q tests/test_layouts.py
    docker run --rm -v "$PWD":/repo:ro -w /repo/lb node:22-slim node tests/layout.node.js
    ```

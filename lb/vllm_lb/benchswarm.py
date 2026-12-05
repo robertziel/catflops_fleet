@@ -95,7 +95,7 @@ def check_cap(cap_min) -> float:
     """The minutes a click asked for, as a float — or ValueError with the words the 400 carries.
 
     Here as well as in `proxy.swarm_start` on purpose: the proxy's check is what gives the caller a 400
-    naming the field and its range (the same shape /lb/cluster's knobs are refused with), and this one
+    naming the field and its range (the same shape /lb/servers/<name>'s knobs are refused with), and this one
     is so that NO path writes a request file this LB would not accept back. `bool` is excluded before
     the numeric test because `isinstance(True, int)` is true in Python, and a request carrying
     `cap_min: true` would otherwise be written as one minute."""
@@ -260,7 +260,7 @@ class BenchSwarm:
         if loaded is False:
             raise SwarmRefused(f"no model is loaded: {detail}. A swarm puts the model that is "
                                f"already there under load and never loads one — start the pair on "
-                               f"the cluster panel first")
+                               f"the server panel first")
         with self._lock:
             write_json(os.path.join(self.state_dir, REQUEST),
                        {"id": uuid.uuid4().hex, "at": now, "by": GATEWAY_MARK, "action": ACTION,

@@ -184,6 +184,11 @@ const row = h.eventRowHtml({ t: 1800000000, kind: 'cluster.state', subject: '<b>
 assert.ok(!row.includes('<b>pair') && row.includes('&lt;b&gt;pair'));
 assert.ok(!row.includes('<script>') && row.includes('&quot;rank&quot;'));
 assert.ok(row.includes('ev-bad'), 'a failed cluster is drawn in the fault tone');
+// THE ROW'S TAG SAYS `server.state`, as its chip says `server`: the kind is STORED `cluster.state` (the feed's record
+// keeps its name) and is displayed in the panel's word.
+assert.ok(/<span class="ev-k ev-bad">server\.state<\/span>/.test(row) && !row.includes('cluster.state'), row);
+assert.strictEqual(h.kindSaid('cluster.state'), 'server.state');
+assert.strictEqual(h.kindSaid('finding.firing'), 'finding.firing', 'every other kind is shown as it is stored');
 assert.ok(/\d\d:\d\d:\d\d/.test(row), 'today: the time of day');
 assert.strictEqual(h.eventTone({ kind: 'cluster.state', state: 'running' }), 'ok');
 assert.strictEqual(h.eventTone({ kind: 'finding.cleared' }), 'ok');
@@ -245,6 +250,9 @@ assert.deepStrictEqual(h.selectedKinds(new Set(['finding', 'kill'])), ['request.
 const kinds = fs.readFileSync(path.join(__dirname, '..', 'vllm_lb', 'events.py'), 'utf8')
   .match(/KINDS = frozenset\(\(([\s\S]*?)\)\)/)[1].match(/"([a-z.]+)"/g).map((s) => s.slice(1, -1));
 assert.deepStrictEqual(h.EVENT_GROUPS.flatMap(([, ks]) => ks).sort(), kinds.sort());
+// THE CHIP SAYS WHAT THE PANEL CALLS IT: a server. The kind it filters keeps its recorded name (`cluster.state`).
+assert.deepStrictEqual(h.selectedKinds(new Set(['server'])), ['cluster.state']);
+assert.ok(!h.EVENT_GROUPS.some(([g]) => /cluster/i.test(g)), 'no chip of the feed is labelled "cluster"');
 
 // the page wires it: the band host, the tile with its layout id, the script before gateway.js, the hook in renderStatus
 const html = fs.readFileSync(path.join(STATIC, 'index.html'), 'utf8');

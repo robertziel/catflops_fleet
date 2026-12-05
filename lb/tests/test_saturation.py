@@ -31,6 +31,9 @@ from vllm_lb.state import CLUSTER, VLLM
 from vllm_lb.throughput import Throughput
 from tests.fleet import GB10_PEAK_GBPS
 
+#: The cluster loop's view of a box carries this server's rank there (cluster_loop._box_view): present = its own.
+OWN_RANK = {"present": True, "running": True}
+
 #: One GB10 under a serving pair, exactly as `tp-rank status` reported box-a at 2026-09-29 19:0x:
 #: SM pinned, the memory duty-cycle flat at 0, the clock 81 % of its own ceiling.
 BOX_A_GPU = {"count": 1, "sm_pct": 96, "mem_duty_pct": 0, "pwr_w": 57, "gtemp_c": 71,
@@ -109,7 +112,7 @@ def test_bandwidth_near_the_boxs_peak_is_the_verdict_and_names_the_compute_left_
     assert "81 % of the 273 GB/s" in v["because"]
     assert "compute headroom exists" in v["because"]
     assert v["bandwidth"] == {"rate": 220.0, "peak": 273.0, "pct": 80.6, "why": None}
-    assert v["cluster_gbps"] == 440.0 and v["cluster_tflops"] == 24.0
+    assert v["server_gbps"] == 440.0 and v["server_tflops"] == 24.0
 
 
 def test_bandwidth_bound_still_reports_the_compute_rate_when_no_compute_peak_is_configured():
@@ -264,7 +267,7 @@ def fleet(**over):
     from vllm_lb.proxy import Proxy
     from tests.fleet_files import gb10_pair
     # The pair's cards are GB10s (the fleet names them): their type states the 273 GB/s bus.
-    cfg = Config(probe_interval_s=5.0, vllm_boxes=(), fleet=gb10_pair(),
+    cfg = Config(endpoint_bind="", probe_interval_s=5.0, vllm_boxes=(), fleet=gb10_pair(),
                  cluster_hosts=parse_hosts(HOSTS), cluster_url=HEAD, listen_host="127.0.0.1", listen_port=0, **over)
     hub = Hub(cfg)
     return cfg, hub, Proxy(cfg, hub)
@@ -272,7 +275,7 @@ def fleet(**over):
 
 def published(hub, box_a_gpu, box_b_gpu) -> None:
     hub.set_cluster({"configured": True, "state": "running",
-                     "boxes": {"box-a": {"gpu": box_a_gpu}, "box-b": {"gpu": box_b_gpu}}})
+                     "boxes": {"box-a": {"rank": OWN_RANK, "gpu": box_a_gpu}, "box-b": {"rank": OWN_RANK, "gpu": box_b_gpu}}})
 
 
 def probe(hub, at: float, **families) -> None:
@@ -301,7 +304,7 @@ def test_lb_status_carries_the_verdict_built_from_the_boxes_and_the_engines_own_
     assert sat["compute"]["pct"] is None, "no dense peak has been measured on this fleet"
     assert sat["sm_fill_pct"] == 96.0
     assert [b["box"] for b in sat["boxes"]] == ["box-a", "box-b"]
-    assert sat["gpu_count"] == 2 and sat["cluster_gbps"] == pytest.approx(440.0, abs=0.2)
+    assert sat["gpu_count"] == 2 and sat["server_gbps"] == pytest.approx(440.0, abs=0.2)
 
 
 def test_an_lb_with_no_cluster_has_no_saturation_block_at_all():
@@ -309,7 +312,7 @@ def test_an_lb_with_no_cluster_has_no_saturation_block_at_all():
     from vllm_lb.config import Config
     from vllm_lb.hub import Hub
     from vllm_lb.proxy import Proxy
-    cfg = Config(probe_interval_s=5.0, vllm_boxes=(), listen_host="127.0.0.1", listen_port=0)
+    cfg = Config(endpoint_bind="", probe_interval_s=5.0, vllm_boxes=(), listen_host="127.0.0.1", listen_port=0)
     assert Proxy(cfg, Hub(cfg)).status()["saturation"] is None
 
 

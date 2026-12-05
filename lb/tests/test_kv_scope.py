@@ -169,17 +169,17 @@ def test_an_evict_the_engine_did_not_do_is_said_in_its_words(answer, status, kin
 def test_the_route_takes_the_scope_and_refuses_a_body_without_one(served):              # noqa: F811
     _, proxy = served()
     proxy.kv_retention = sglang(retention(e := Evicting())[0])
-    status, body = call(proxy, "POST", "/lb/clusters/pair/kv/clear", {"scope": {"idle_min": 30}})
+    status, body = call(proxy, "POST", "/lb/servers/pair/kv/clear", {"scope": {"idle_min": 30}})
     assert status == 200 and body["cleared"]["scope"] == "unused 30 min" and e.bodies == [{"older_than_s": 1800}]
     for bad in ({}, {"scope": {"share": 2}}, {"scope": "everything"}):
-        status, body = call(proxy, "POST", "/lb/clusters/pair/kv/clear", bad)
+        status, body = call(proxy, "POST", "/lb/servers/pair/kv/clear", bad)
         assert status == 400 and body["error"]["type"] == "kv_bad_scope", bad
     assert len(e.asked) == 1
 
 
 def test_the_status_carries_the_menu_with_each_scopes_refusal(served):                  # noqa: F811
     _, proxy = served()
-    clusters = call(proxy, "GET", "/lb/status")[1]["clusters"]
+    clusters = call(proxy, "GET", "/lb/status")[1]["servers"]
     for c in clusters.values():
         got = c["kv_retention"]["scopes"]
         assert [s["key"] for s in got] == [s.key for s in MENU]
@@ -217,7 +217,7 @@ def test_the_fleets_hours_reach_back_a_day_at_most():
     from tests.fleet_files import PAIR
     from tests.test_fleet import _fleet as parse
     line = "    control: ssh\n"
-    assert parse(PAIR.replace(line, line + "    kv_idle_clear_hours: 24\n", 1)).clusters["pair"].kv_idle_clear_hours == 24
+    assert parse(PAIR.replace(line, line + "    kv_idle_clear_hours: 24\n", 1)).servers["pair"].kv_idle_clear_hours == 24
     with pytest.raises(ValueError, match="kv_idle_clear_hours.*24"):
         parse(PAIR.replace(line, line + "    kv_idle_clear_hours: 25\n", 1))
     # just past a day: rounds to 1440 minutes, still refused (the clause beside the rounding)

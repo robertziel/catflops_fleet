@@ -1,0 +1,31 @@
+# vllm-lb WITH CHECKPOINT FETCHING — what the gateway needs to download a dropped recipe's model itself
+# (vllm_lb/provision.py: a recipe whose model is in no box's store is fetched, copied into the head's store, checked
+# from every other box, then started).
+#
+# Turn it on in lb/.env (gitignored), after any other override in the chain:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.fetch.yml
+#   MODELS_DIR=<the download disk>          # the folder deploy/models-env.sh names: where checkpoints are downloaded
+#   HF_TOKEN_FILE=/run/secrets/hf_token     # only for a gated source: the file lb/secrets/hf_token, mode 600
+#
+# What it adds, and why:
+#   * MODELS_DIR mounted at THE SAME PATH inside the gateway. The download lands where the deploy scripts download
+#     (never a new location), and the head box then copies it from that same path — the download disk is mounted on
+#     the boxes at that path, as deploy/stage-checkpoint.sh has always required. Required here, and only here.
+#   * lb/secrets/ READ-ONLY at /run/secrets: where the Hugging Face token file lives (gitignored, never in an image,
+#     never in lb/.env). `create_host_path: false`: a missing lb/secrets/ fails `docker compose up` instead of
+#     becoming an empty root-owned directory — `mkdir -m 700 lb/secrets` first, even with no token in it.
+# Without this file the gateway still runs; a drop whose model must be fetched fails naming MODELS_DIR.
+services:
+  vllm-lb:
+    volumes:
+      - type: bind
+        source: ${MODELS_DIR:?set MODELS_DIR in lb/.env when docker-compose.fetch.yml is in COMPOSE_FILE}
+        target: ${MODELS_DIR:?set MODELS_DIR in lb/.env when docker-compose.fetch.yml is in COMPOSE_FILE}
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./secrets
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false

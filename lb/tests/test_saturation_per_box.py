@@ -23,6 +23,9 @@ import pytest
 from vllm_lb.probe import SCRAPE_FAMILIES
 from vllm_lb.saturation import History, gpu_view, judge
 
+#: The cluster loop's view of a box carries this server's rank there (cluster_loop._box_view): present = its own.
+OWN_RANK = {"present": True, "running": True}
+
 BOX_A_GPU = {"count": 1, "sm_pct": 96, "mem_duty_pct": 0, "pwr_w": 44, "gtemp_c": 71,
              "pclk_mhz": 2437, "pclk_max_mhz": 3003}
 BOX_B_GPU = {"count": 1, "sm_pct": 81, "mem_duty_pct": 0, "pwr_w": 36, "gtemp_c": 66,
@@ -144,7 +147,7 @@ def fleet():
     from vllm_lb.config import Config
     from vllm_lb.hub import Hub
     from vllm_lb.proxy import Proxy
-    cfg = Config(vllm_boxes=(), cluster_name="pair", cluster_hosts=parse_hosts(HOSTS),
+    cfg = Config(endpoint_bind="", vllm_boxes=(), cluster_name="pair", cluster_hosts=parse_hosts(HOSTS),
                  cluster_url=HEAD, listen_host="127.0.0.1", listen_port=0)
     hub = Hub(cfg)
     return hub, Proxy(cfg, hub)
@@ -161,7 +164,7 @@ def probe(hub, at: float, **families) -> None:
 def test_lb_status_shows_both_ranks_head_first_each_with_its_own_history():
     hub, proxy = fleet()
     hub.set_cluster({"configured": True, "state": "running",
-                     "boxes": {"alpha": {"gpu": gpu_view(BOX_B_GPU)}, "zeta": {"gpu": gpu_view(BOX_A_GPU)}}})
+                     "boxes": {"alpha": {"rank": OWN_RANK, "gpu": gpu_view(BOX_B_GPU)}, "zeta": {"rank": OWN_RANK, "gpu": gpu_view(BOX_A_GPU)}}})
     probe(hub, 0.0, est_flops_total=1e15, est_read_bytes_total=1e13, est_write_bytes_total=1e11,
           gen_tokens_total=10)
     probe(hub, 5.0, est_flops_total=1.02e15, est_read_bytes_total=1e13 + 1e12,
@@ -178,7 +181,7 @@ def test_lb_status_shows_both_ranks_head_first_each_with_its_own_history():
 def test_lb_status_keeps_an_unobserved_rank_in_its_place():
     hub, proxy = fleet()
     hub.set_cluster({"configured": True, "state": "running",
-                     "boxes": {"alpha": {"gpu": None}, "zeta": {"gpu": gpu_view(BOX_A_GPU)}}})
+                     "boxes": {"alpha": {"rank": OWN_RANK, "gpu": None}, "zeta": {"rank": OWN_RANK, "gpu": gpu_view(BOX_A_GPU)}}})
     sat = proxy.status()["saturation"]
     assert [b["box"] for b in sat["boxes"]] == ["zeta", "alpha"]
     assert sat["boxes"][1]["sm_pct"] is None

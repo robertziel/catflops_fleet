@@ -11,6 +11,8 @@
   <link rel="stylesheet" href="/observe.css">
   <link rel="stylesheet" href="/hwextra.css">
   <link rel="stylesheet" href="/health.css">
+  <link rel="stylesheet" href="/fleet_board.css">
+  <link rel="stylesheet" href="/recipe_runner.css">
   <!-- THE STYLE (styles.js): runs here, in <head>, before the body paints — this browser's stored style, else the
        deployment's default (the fleet's panel.style, which the LB stamps on <html> above), its key on <html> and its
        sheet linked render-blocking, so the page never opens in another style first. A choice is this browser's alone
@@ -90,35 +92,44 @@
     <div id="events-health" class="ev-health"></div>
   </details>
 
-  <!-- THE CLUSTER — the operator's word for the hardware: every box of this fleet, one card each (cores · CPU · GPU ·
-       MEM rings with the memory figures, then the three histories), tagged with the server whose rank it holds, the
-       selected server's cards marked (gateway.js `renderMachines`). Over the server tabs (operator, 2026-10-18): the
-       fleet first, then the server the tab selects; NOT switched by the tabs. The power control (/power/button.js) is
-       added to these cards' heads. -->
-  <details id="cluster-section" data-ly="cluster" data-ly-label="Cluster" class="section" open>
-    <summary><h2>Cluster</h2></summary>
+  <!-- THE FLEET — every box (operator, 2026-12-04: the FLEET is all boxes; a CLUSTER is a smaller group of boxes in it,
+       a box_group — the board below is titled Cluster): one card each (cores · CPU · GPU · MEM rings with the memory
+       figures, then the three histories), tagged with the server whose rank it holds, the selected server's cards
+       marked (gateway.js `renderMachines`). Over the server tabs (operator, 2026-10-18): the fleet first, then the
+       server the tab selects; NOT switched by the tabs. The power control (/power/button.js) is added to these cards'
+       heads. Its id and layout key stay `cluster-section` / `cluster`: saved layouts keep placing it. -->
+  <details id="cluster-section" data-ly="cluster" data-ly-label="Fleet" class="section" open>
+    <summary><h2>Fleet</h2></summary>
     <section id="lb-backends" class="machines" aria-label="the boxes of this fleet"></section>
   </details>
 
-  <!-- THE SERVER TABS (clusters.js; worklog/parallel-clusters.md, "Servers, not clusters"): one tab per server in this
-       run (clusters.js draws them from /lb/status.clusters) — a tab only SELECTS which server the server card, the
-       engine, the requests and the saturation show — and "+", the one tab with a panel: the fleet's declared servers,
-       to activate one for this run. WAI-ARIA tablist: arrow keys move and select; the hash keeps the selection. To the
-       operator an engine is a SERVER; the boxes are the CLUSTER (the section above). Ids and API fields keep `cluster`
-       for the engine (the domain's name). The tabs and the + panel move as one tile. -->
+  <!-- THE SERVER TABS (clusters.js): one tab per server of this run — a tab SELECTS which server the server card, the
+       engine, the requests and the saturation show. Nothing beside them starts a server: the board's "+ Add recipe"
+       does (fleet_board.js). WAI-ARIA tablist: arrow keys move and select; the hash keeps the selection. To the
+       operator an engine is a SERVER; every box is the FLEET (the section above), and a CLUSTER is a group of boxes in
+       it (the board below). Ids and API fields keep `cluster` for the engine (the domain's name). -->
   <div id="server-tabs" data-ly="tabs" data-ly-label="Server tabs">
   <nav class="tabs">
-    <div id="tablist" role="tablist" aria-label="servers">
-      <button id="tab-btn-add" role="tab" type="button" aria-selected="false" aria-controls="tab-add" tabindex="-1" aria-label="declared servers">+<span id="tab-n-add" class="tab-n" aria-hidden="true"></span></button>
-    </div>
+    <div id="tablist" role="tablist" aria-label="servers"></div>
   </nav>
 
-  <!-- THE FLEET'S DECLARED SERVERS (clusters.js `renderAdd`, from /lb/status.declared): activate an available one for
-       this run (in memory: gone after a restart; never written to the fleet file), see why a blocked one cannot run,
-       deactivate an off one. -->
-  <section id="tab-add" class="tabpanel" role="tabpanel" aria-labelledby="tab-btn-add" tabindex="0" hidden>
-    <p id="add-empty" class="tab-empty" hidden>no server declared</p>
-    <div id="add-panel" class="clusters" aria-label="the servers this fleet declares"></div>
+  <!-- THE BOARD, titled Cluster (fleet_board.js / fleet_board.css; the accepted board design, 2026-12-03; operator,
+       2026-12-04: the section of every box is the Fleet, this card the Cluster — names swapped, layout kept): the
+       boxes as one compact card — the gateway and its load balancers, a wire per load balancer, the boxes in their groups, a
+       pill per server — drawn as SVG from GET /lb/board alone. Click for details; "+ Add recipe" shows on the board
+       where a model can run (one box, two boxes = two servers, or across the linked pair) and which load balancer it
+       answers on before Start. It is the fleet's ONE entry surface: where servers are started, routed, stopped and
+       removed. The phone layout at every width: a wide screen centres it. Part of the servers tile,
+       so every layout places it. -->
+  <section id="fleet-board" class="fb" aria-label="Cluster" hidden>
+    <header class="fb-head"><h2>Cluster</h2><span class="fb-sum" id="fb-sum"></span>
+      <button class="fb-btn fb-pri" id="fb-add" type="button" aria-haspopup="dialog" aria-controls="fb-picker">+ Add recipe</button></header>
+    <div class="fb-stage" id="fb-stage"><svg id="fb-net" class="fb-net" role="group" aria-label="Cluster network" tabindex="-1"></svg></div>
+    <div class="fb-bar" id="fb-bar" aria-live="polite"></div>
+    <div class="fb-fail" id="fb-fail" role="alert" hidden></div>
+    <div class="fb-scrim" id="fb-scrim" hidden></div>
+    <div class="fb-pop" id="fb-pop" role="dialog" aria-label="Details" hidden></div>
+    <div class="fb-picker" id="fb-picker" role="dialog" aria-label="Add recipe" hidden></div>
   </section>
   </div>
 
@@ -129,13 +140,28 @@
     <!-- The SELECTED server, as ONE card. Static markup on purpose: a poll re-renders its state
          every 3 s, and rebuilding the inputs would reset a number the operator is half-way through
          typing. Hidden until /lb/status says this LB has a server at all. -->
-    <section id="cluster-panel" data-ly="server" data-ly-label="Server" class="cluster" role="tabpanel" aria-labelledby="cluster-title" hidden>
+    <section id="cluster-panel" data-ly="server" data-ly-label="Recipe runner" class="cluster" role="tabpanel" aria-labelledby="cluster-title" hidden>
       <!-- Written per poll (gateway.js `renderClusterHead`): titled by the selected server's fleet name; its TP and
            boxes from `topology`; its own pages — performance and sessions scoped to it (`?server=`), connect for its
            served model (gateway.js `openConnect(server)`). -->
-      <!-- EVERY DECLARED SERVER'S STATE (gateway.js `renderServerStates`): running, loading with its own count, or not
-           in this run. Hidden with one declared. -->
-      <ul id="server-states" class="server-states" aria-label="every declared server" hidden></ul>
+      <!-- THE RECIPE RUNNER (recipe_runner.js / recipe_runner.css; operator 2026-12-04: "rename it to a
+           recipe runner wizard"): load balancer tabs, each listing its servers (Stop / Start, "+" a box running the same
+           recipe, "⋯"), and "+ Run recipe" — a recipe, the options it can run on (one or several, each a server), Start.
+           Drawn from GET /lb/board (the board's document, no second poll); a row selects the server shown below. -->
+      <section id="recipe-runner" class="rr" aria-labelledby="rr-title">
+        <h2 id="rr-title">Recipe runner</h2>
+        <div id="rr-top"></div>
+        <div id="rr-wiz" class="rr-wiz" hidden>
+          <div class="rr-wiz-head" id="rr-wiz-head"></div>
+          <div class="rr-steps">
+            <div class="rr-step"><h4><span class="rr-n">1</span> Recipe</h4>
+              <input id="rr-q" type="search" data-act="q" placeholder="Search recipes…" aria-label="Search recipes" aria-controls="rr-recipes" autocomplete="off" spellcheck="false">
+              <div id="rr-recipes" class="rr-recipes" role="group" aria-label="Recipes"></div></div>
+            <div class="rr-step"><h4><span class="rr-n">2</span> Where — pick one or more</h4><div id="rr-options" class="rr-options" role="group" aria-label="Where it runs"></div></div>
+            <div class="rr-step"><h4><span class="rr-n">3</span> Start</h4><div id="rr-start" aria-live="polite"></div></div>
+          </div>
+        </div>
+      </section>
       <div class="cluster-head">
         <h2 id="cluster-title">Server</h2>
         <span id="cluster-sub" class="sub"></span>
@@ -186,9 +212,12 @@
            drafter depth, pool and PLE placement — and each note says "measured" with the run it came from
            in its `title`. A model nobody has A/B'd shows the gateway's configured defaults, as every model
            did before. -->
-      <details id="cluster-settings" class="cluster-settings" open>
-        <summary id="cluster-settings-summary">Next start</summary>
+      <details id="cluster-settings" class="cluster-settings">
+        <summary id="cluster-settings-summary">Settings</summary>
         <div class="choosers">
+          <!-- A RECIPE SERVER runs its recipe: said here as text, the Model picker hidden (recipe_runner.js
+               `rrModelChooser`); the picker stays for a server written by hand. -->
+          <p id="rr-recipe-said" class="rr-recipe-said" hidden></p>
           <!-- THE MODEL PICKER is a select-only combobox (WAI-ARIA APG), not a native <select>: the trigger
                shows the picked checkpoint — name, engine and twin badges, its figures as chips — and the
                listbox under it the rows grouped by model family, the ✓ row, the row the pair RUNS, and a
@@ -496,7 +525,7 @@
            box's GPU is doing, what the engine is producing in tokens, and the bandwidth and compute that costs.
            The LB's reasoning (`because`) and what each group measures are titles on the verdict and the
            groups, never rows. Hidden until the SELECTED server's view carries a `saturation` block — its own
-           figures (/lb/status.clusters[name], gateway.js `figureOf`), never another server's. The operator was once misled by a
+           figures (/lb/status.servers[name], gateway.js `figureOf`), never another server's. The operator was once misled by a
            96 % GPU tile, so this panel never states a ceiling it has not measured — it says which one is missing. -->
       <details id="sat-section" data-ly="saturation" data-ly-label="Saturation" class="section" open hidden>
         <summary><h2>Saturation</h2></summary>
@@ -522,6 +551,8 @@
   <dialog id="access" class="ac" aria-labelledby="access-title"></dialog>
 
   <script src="/clusters.js"></script>
+  <script src="/fleet_board.js"></script>
+  <script src="/recipe_runner.js"></script>
   <!-- palette.js: the colours gateway.js computes (the load and rate scales) are read from the style's tokens. -->
   <script src="/palette.js"></script>
   <script src="/status_delta.js"></script>

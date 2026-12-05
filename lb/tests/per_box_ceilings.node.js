@@ -54,8 +54,8 @@ function pair() {
       boxes: [box('box-a', 12.0, 323.2, 3.7), box('box-b', 12.0, 323.2, 3.7)] },
     bandwidth: { rate: 220.0, peak: 273, pct: 80.6, why: null,
       boxes: [box('box-a', 220.0, 273, 80.6), box('box-b', 220.0, 273, 80.6)] },
-    bandwidth_model: null, compute_model: null, per_gpu: true, gpu_count: 2, cluster_tflops: 24.0,
-    cluster_gbps: 440.0, window_s: 5, window_widened: null, rates_from: 'box-a', rates_means: 'means', boxes: [],
+    bandwidth_model: null, compute_model: null, per_gpu: true, gpu_count: 2, server_tflops: 24.0,
+    server_gbps: 440.0, window_s: 5, window_widened: null, rates_from: 'box-a', rates_means: 'means', boxes: [],
     sm_fill_gap_pts: null, history: { tflops: [11, 12], gbps: [210, 220] },
     network: { rate: null, peak: null, pct: null, why: 'x' }, cores: null };
 }

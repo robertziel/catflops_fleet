@@ -40,7 +40,7 @@ def test_the_compose_names_no_fleet_address_as_a_default():
 
 def test_the_code_defaults_name_no_fleet_and_no_fallback_box():
     from vllm_lb.config import Config
-    cfg = Config()
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="")
     assert cfg.vllm_boxes == ()
     assert not [f for f in Config.__dataclass_fields__ if f.startswith("fallback_")], "the fallback tier is retired"
     assert cfg.hw_hosts == {}

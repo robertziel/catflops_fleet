@@ -10,9 +10,9 @@ The pins:
   * THE LIBRARY: the shipped blueprints are the project's two production setups, each checked against the library —
     explicit-complete (every knob present, null only where the engine does not take it; a node's null is vLLM's own),
     the model and its twin, the image matrix, measured or explicitly estimated.
-  * NOT THE RUNTIME: no LB module imports blueprints.py; a fleet naming `clusters.<name>.blueprint` or `blueprints:` is
+  * NOT THE RUNTIME: no LB module imports blueprints.py; a fleet naming `servers.<name>.blueprint` or `blueprints:` is
     refused at boot naming what replaced it (and so is `node-env`, the host applier's entry point); a switch body naming
-    `blueprint` is a 400; GET /lb/clusters/<name>/blueprints is gone; /lb/status carries no blueprint, drift or list;
+    `blueprint` is a 400; GET /lb/servers/<name>/blueprints is gone; /lb/status carries no blueprint, drift or list;
     the panel ships no picker.
   * THE STORED STATE an LB of the blueprint era wrote — a pair's switch file or a node's wish carrying the provenance
     field `blueprint` — still loads: the field is removed from the file ONCE, with a log line naming it, and nothing
@@ -30,6 +30,7 @@ import pytest
 
 from vllm_lb import blueprints as bps
 from vllm_lb.blueprints import Blueprint, check_library, parse
+from tests.wiring import WIRING
 
 PAIR_BP = "2x-gb10-qwen3.8-flash-next-hibrid48"
 NODE_BP = "1x-rtx5090-qwen3.8-27b-nvfp4"
@@ -107,7 +108,7 @@ def test_the_node_blueprints_image_is_in_the_matrix_for_its_accelerator():
     (NODE_BP, lambda r: r["knobs"].pop("kv_offload_ram_gib"), "missing kv_offload_ram_gib"),
     (NODE_BP, lambda r: r.pop("fixed"), "missing fixed"),
     (NODE_BP, lambda r: r["fixed"].pop("tool_call_parser"), "fixed names exactly reasoning_parser, tool_call_parser"),
-    (NODE_BP, lambda r: r["target"].update(accelerator="amd-gfx1151"), "no vllm image for amd-gfx1151"),
+    (NODE_BP, lambda r: r["target"].update(accelerator="nvidia-sm86"), "no vllm image for nvidia-sm86"),
 ])
 def test_a_bad_blueprint_is_refused_naming_it_and_why(bid, edit, says):
     raw = raw_of(bid)
@@ -149,9 +150,9 @@ def test_no_runtime_module_imports_the_blueprints():
 
 @pytest.mark.parametrize("edit, says", [
     (lambda t: t.replace("    control: ssh\n", f"    control: ssh\n    blueprint: {PAIR_BP}\n", 1),
-     "clusters.pair.blueprint is retired"),
+     "servers.pair.blueprint is retired"),
     (lambda t: t.replace("    control: local\n", f"    control: local\n    blueprint: {NODE_BP}\n", 1),
-     "clusters.gui.blueprint is retired"),
+     "servers.gui.blueprint is retired"),
     (lambda t: t + "blueprints:\n  mine: {label: x}\n", "blueprints is retired"),
 ])
 def test_a_fleet_still_naming_a_blueprint_is_refused_at_boot_naming_what_replaced_it(edit, says):
@@ -173,7 +174,7 @@ def test_the_node_env_command_refuses_a_fleet_naming_a_blueprint(tmp_path):
     r = subprocess.run([sys.executable, "-m", "vllm_lb.fleet", "node-env", path, "gui"],
                        capture_output=True, text=True, cwd=LB_DIR, env=dict(os.environ))
     assert r.returncode != 0
-    assert "clusters.gui.blueprint is retired" in r.stderr
+    assert "servers.gui.blueprint is retired" in r.stderr
 
 
 @pytest.fixture
@@ -191,8 +192,8 @@ def lb(tmp_path):
     started = []
 
     def make(*, state: dict | None = None, wish: dict | None = None):
-        cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, PARALLEL),
-                               "LB_CLUSTER_STATE": str(tmp_path / "cluster.json")})
+        cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, PARALLEL),
+                               "LB_SERVER_STATE": str(tmp_path / "cluster.json")})
         cfg = replace(cfg, listen_host="127.0.0.1", listen_port=0)
         for name, doc in {**(state or {}), **({"gui": wish} if wish else {})}.items():
             path = Path(cfg.for_cluster(name).cluster_state_path)
@@ -226,7 +227,7 @@ def lb(tmp_path):
 def test_a_switch_body_naming_a_blueprint_is_a_400_saying_where_blueprints_went(lb, cluster):
     """Accepted-and-ignored is not allowed (no fallbacks): the key is refused, naming the wizard, and nothing is stored."""
     cfg, _, _, call = lb()
-    status, body = call("POST", f"/lb/clusters/{cluster}", {"enabled": True, "blueprint": PAIR_BP})
+    status, body = call("POST", f"/lb/servers/{cluster}", {"enabled": True, "blueprint": PAIR_BP})
     assert status == 400, body
     assert body["error"]["type"] == "blueprint_retired"
     assert "deploy/setup" in body["error"]["message"]
@@ -235,8 +236,8 @@ def test_a_switch_body_naming_a_blueprint_is_a_400_saying_where_blueprints_went(
 
 def test_the_blueprints_route_and_the_status_fields_are_gone(lb):
     _, _, _, call = lb()
-    assert call("GET", "/lb/clusters/pair/blueprints")[0] == 404
-    clusters = call("GET", "/lb/status")[1]["clusters"]
+    assert call("GET", "/lb/servers/pair/blueprints")[0] == 404
+    clusters = call("GET", "/lb/status")[1]["servers"]
     assert clusters, "the status names its clusters"
     for name, c in clusters.items():
         assert not {"blueprint", "blueprints", "drift", "blueprint_missing"} & set(c), name

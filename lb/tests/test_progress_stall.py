@@ -21,7 +21,7 @@ from vllm_lb.probe import SCRAPE_FAMILIES
 from vllm_lb.proxy import Proxy
 
 URL = "http://s1:8000"
-CFG = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", URL),), 
+CFG = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", URL),), 
              listen_host="127.0.0.1", listen_port=0)
 WEDGED_AFTER_S = 120      # gateway.js draws the line here
 

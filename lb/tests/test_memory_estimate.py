@@ -763,7 +763,7 @@ def test_the_gateways_load_headroom_is_never_under_what_load_took_at_the_budget_
     the 0.8-4.2 GiB band that hung both GB10 boxes on 2026-09-30."""
     from vllm_lb.config import Config
 
-    cfg = Config()
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="")
     at_4096 = [LOAD[g]["load_gib"][b] for g in ("generation_99", "generation_98") for b in ("box-a", "box-b")]
     assert cfg.cluster_kv_auto_load_gib >= max(at_4096) > estimate(max_num_batched_tokens=4096).load_gib
     at_8192 = [v for g in LOAD["budget_8192"]["load_gib"].values() for v in g.values()]

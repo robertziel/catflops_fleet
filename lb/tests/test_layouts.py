@@ -138,7 +138,7 @@ def test_the_default_template_is_the_panel_as_it_was():
 @pytest.fixture
 def proxy():
     b = FakeBackend()
-    cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", b.url),), listen_host="127.0.0.1", listen_port=0)
+    cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", b.url),), listen_host="127.0.0.1", listen_port=0)
     p = Proxy(cfg, Hub(cfg))
     p.start()
     yield p

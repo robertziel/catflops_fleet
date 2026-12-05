@@ -10,6 +10,7 @@ import json
 import pytest
 
 from vllm_lb.catalog import document, ModelCatalog, UnknownModelChoice
+from vllm_lb.cluster import NoModelToStart
 from vllm_lb.cluster import CLASSIC, CLUSTER_MODE, KV_AUTO, Desired, DesiredStore
 
 FLASH, DENSE, SEEDED = "qwen3.8-flash-next-hibrid48", "qwen3.8-27b-nvidia-nvfp4", "qwen3.8-27b-nvfp4"
@@ -45,8 +46,10 @@ def without_drafter() -> ModelCatalog:
     decoding, which is what a checkpoint without an MTP head is (the fleet's own llm-compressor build of the
     27B lost its head; NVIDIA's, the one shipped, keeps it)."""
     doc = document()
-    next(m for m in doc["models"] if m["id"] == DENSE)["launch"]["cluster"].update(speculative_config=None,
-                                                                                 mtp_prefix="")
+    cluster = next(m for m in doc["models"] if m["id"] == DENSE)["launch"]["cluster"]
+    # …and no depth in its tuned settings: a model without a drafter states none (catalog._tuned refuses one).
+    cluster.update(speculative_config=None, mtp_prefix="",
+                   tuned={k: v for k, v in cluster["tuned"].items() if k != "num_speculative_tokens"})
     return ModelCatalog.from_dict(doc)
 
 
@@ -114,7 +117,7 @@ def test_settings_outside_the_limits_are_refused_and_nothing_is_written(tmp_path
 def test_settings_cannot_change_under_a_running_cluster_but_may_ride_on_a_stop(tmp_path):
     s = store(tmp_path)
     s.set(enabled=True, max_num_seqs=8)
-    with pytest.raises(ValueError, match="stop the cluster"):
+    with pytest.raises(ValueError, match="stop the server"):
         s.set(enabled=True, max_num_seqs=16)
     assert s.set(enabled=False, max_num_seqs=16).max_num_seqs == 16
 
@@ -166,10 +169,32 @@ def test_an_unknown_model_choice_is_refused_as_unknown_and_nothing_is_written(tm
     assert not (tmp_path / "state" / "cluster.json").exists()
 
 
+class NoDefaultRow(ModelCatalog):
+    """The shipped catalog where no cluster row is the default: a server that never ran has no model stored."""
+    def default(self, mode):
+        return None
+
+
+def no_default_catalog() -> NoDefaultRow:
+    shipped = ModelCatalog.load()
+    return NoDefaultRow(shipped.specs, cluster_roots=shipped.cluster_roots)
+
+
+def test_a_start_with_no_model_stored_and_none_named_says_there_is_none_to_start(tmp_path):
+    """A server that never ran, on a catalog with no default row: its Start names no model and there is none to
+    keep. That is not an unknown choice — the caller chose nothing — and the refusal says what to do first."""
+    s = store(tmp_path, catalog=no_default_catalog())
+    with pytest.raises(NoModelToStart, match=r"no model to start yet: start one from a recipe on the Fleet board \(\+ Add recipe\)") as info:
+        s.set(enabled=True)
+    assert not isinstance(info.value, UnknownModelChoice) and "model_choice" not in str(info.value)
+    assert not (tmp_path / "state" / "cluster.json").exists()
+    assert s.set(enabled=True, model_choice=DENSE).model_choice == DENSE, "a Start that names one is taken"
+
+
 def test_the_model_choice_cannot_change_under_a_running_cluster_but_may_ride_on_a_stop(tmp_path):
     s = store(tmp_path)
     s.set(enabled=True, model_choice=FLASH)
-    with pytest.raises(ValueError, match="stop the cluster before changing its model choice"):
+    with pytest.raises(ValueError, match="stop the server before changing its model choice"):
         s.set(enabled=True, model_choice=DENSE)
     assert s.set(enabled=True, model_choice=FLASH).generation == 1, "the same choice again is no change"
     assert s.set(enabled=False, model_choice=DENSE).model_choice == DENSE
@@ -200,7 +225,7 @@ def test_a_restart_needs_no_change_and_a_change_still_needs_the_restart_flag(tmp
     s = store(tmp_path)
     s.set(enabled=True, max_num_seqs=2)
     assert s.set(enabled=True, restart=True).generation == 2, "a restart at the same settings is a restart"
-    with pytest.raises(ValueError, match="stop the cluster before changing its model choice"):
+    with pytest.raises(ValueError, match="stop the server before changing its model choice"):
         s.set(enabled=True, max_num_seqs=8)
     assert s.load().max_num_seqs == 2, "the refused change was not written"
 
@@ -415,7 +440,7 @@ def test_auto_does_not_ride_across_a_model_change_either(tmp_path):
 def test_a_restart_onto_another_model_resets_its_knobs_too(tmp_path):
     s = store(tmp_path)
     s.set(enabled=True, kv_cache_memory=30_000_000_000, ple_replicate=False, max_num_batched_tokens=2048)
-    with pytest.raises(ValueError, match="stop the cluster before changing its model choice"):
+    with pytest.raises(ValueError, match="stop the server before changing its model choice"):
         s.set(enabled=True, model_choice=DENSE)
     again = s.set(enabled=True, restart=True, model_choice=DENSE)
     assert (again.generation, again.model_choice, again.kv_cache_memory, again.ple_replicate,
@@ -497,7 +522,7 @@ def test_the_knobs_are_frozen_under_a_running_pair_and_a_restart_applies_them(tm
     s = store(tmp_path)
     on = s.set(enabled=True)
     for kw in ({"max_num_batched_tokens": 16384}, {"num_speculative_tokens": 2}):
-        with pytest.raises(ValueError, match="stop the cluster before changing its model choice"):
+        with pytest.raises(ValueError, match="stop the server before changing its model choice"):
             s.set(enabled=True, **kw)
     assert s.load() == on, "a refused change was written"
     again = s.set(enabled=True, restart=True, max_num_batched_tokens=16384, num_speculative_tokens=2)
@@ -581,7 +606,7 @@ def test_a_start_at_auto_that_cannot_be_sized_is_refused_and_nothing_is_written(
 def test_auto_is_frozen_under_a_running_pair_like_every_other_setting(tmp_path):
     s = store(tmp_path)
     on = s.set(enabled=True, kv_cache_memory=35_000_000_000)
-    with pytest.raises(ValueError, match="stop the cluster before changing"):
+    with pytest.raises(ValueError, match="stop the server before changing"):
         s.set(enabled=True, kv_cache_memory=KV_AUTO, resolve_kv_auto=Resolver(36_000_000_000))
     assert s.load() == on
     auto = s.set(enabled=True, restart=True, kv_cache_memory=KV_AUTO, resolve_kv_auto=Resolver(36_000_000_000))
@@ -625,7 +650,7 @@ CEILING_WORDS = r"safe 0.85 ceiling \(maximum 19,918,363,626 B\)"
 
 
 def test_a_pin_past_the_profiles_safe_ceiling_is_the_switchs_refusal_before_a_generation_is_made(tmp_path):
-    """GENERATION 187 (2026-10-10 20:55:20Z): POST /lb/cluster restart with KV pool 24,000,000,000 on the SGLang
+    """GENERATION 187 (2026-10-10 20:55:20Z): POST /lb/servers/pair restart with KV pool 24,000,000,000 on the SGLang
     Flash-Next row was ACCEPTED (202, a generation bumped, the serving pair torn down), and only the launch refused
     it — `SGLang KV pin 24,000,000,000 B needs mem_fraction_static 0.885, above this profile's safe 0.85 ceiling
     (maximum 19,918,363,626 B)` — 131 times in six minutes. The ceiling is the profile's; the switch asks it."""
@@ -722,7 +747,8 @@ def test_a_row_stating_no_tuned_seats_or_context_is_refused_by_name_never_given_
     cat = ModelCatalog.from_dict(document())
     s = store(tmp_path, catalog=cat)
     real = cat.get
-    bare = SimpleNamespace(id=DENSE, profile=lambda mode: SimpleNamespace(tuned=SimpleNamespace(stated=dict(stated))))
+    bare = SimpleNamespace(id=DENSE, profile=lambda mode: SimpleNamespace(tuned=SimpleNamespace(stated=dict(stated)),
+                                                                         unlit=""))
     monkeypatch.setattr(cat, "get", lambda ref: bare if ref == DENSE else real(ref))
     with pytest.raises(ValueError, match=f"{DENSE} states no tuned max_num_seqs and max_model_len"):
         s.defaults_for(DENSE)

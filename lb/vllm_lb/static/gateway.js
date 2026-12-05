@@ -755,7 +755,7 @@ function ranksOf(s, view) {
 /** A server's model as /lb/status describes it, with the catalog's name where the catalog knows the
  *  served id. None when the server names no model. */
 function modelInfoOf(s, b) {
-  // ITS OWN cluster's view (by `b.cluster`), never the selected one's: a second cluster's card read the pair's label,
+  // ITS OWN cluster's view (by `b.server`), never the selected one's: a second cluster's card read the pair's label,
   // TP and engine (AUDIT-02 P0). A box server has none.
   const c = b.kind === 'cluster' ? clusterViewOf(s, b) : {};
   const served = (b.served_models || []).filter(Boolean);
@@ -1145,7 +1145,7 @@ function kvDiskRow(b, c) {
   const sized = isNum(gib) && gib > 0;
   if (!d && !sized) return '';
   const cells = [['kv · disk', sized ? `${fmtInt(gib)} GiB / rank` : null,
-                  sized ? '' : 'the cluster states no kv_offload_gib']];
+                  sized ? '' : 'the server states no kv_offload_gib']];
   if (!d) {
     cells.push(['figures', null, DISK_UNREPORTED]);
   } else {
@@ -1246,40 +1246,45 @@ function topologyOf(c) {
   return { tp: boxes.length, boxes, control: 'ssh', why: '', steps: START_STEPS };
 }
 /** THE VIEW A CLUSTER BACKEND BELONGS TO (worklog/parallel-clusters.md): its own cluster's, by the name the backend
- *  carries (`status.clusters[b.cluster]`), else the one cluster's (`theCluster(status)`) — a document from before names. */
-const clusterViewOf = (s, b) => ((b || {}).cluster && ((s || {}).clusters || {})[b.cluster]) || (s || {}).cluster || {};
+ *  carries (`status.servers[b.server]`), else the one cluster's (`theCluster(status)`) — a document from before names. */
+const clusterViewOf = (s, b) => ((b || {}).server && ((s || {}).servers || {})[b.server]) || (s || {}).server || {};
 /** SERVER `view`'s OWN figure `key` — `saturation`, `throughput_target`, `setup_targets`, each built off that server's
- *  config, head and perf minutes (/lb/status.clusters[name], proxy `_server_figures`) — or, a document from before
+ *  config, head and perf minutes (/lb/status.servers[name], proxy `_server_figures`) — or, a document from before
  *  names (no `clusters`), the one engine's top-level one. null when it has none. */
 function figureOf(s, view, key) {
-  const views = (s || {}).clusters;
+  const views = (s || {}).servers;
   const named = views && typeof views === 'object' && Object.keys(views).length;
   const v = named ? (view || {})[key] : (s || {})[key];
   return v == null ? null : v;
 }
-/** EVERY active cluster's view (`status.clusters`), or — a document from before names — the one `status.cluster`. */
+/** EVERY active cluster's view (`status.servers`), or — a document from before names — the one `status.server`. */
 const activeViews = (s) => {
-  const views = (s || {}).clusters;
-  return views && typeof views === 'object' && Object.keys(views).length ? Object.values(views) : [(s || {}).cluster || {}];
+  const views = (s || {}).servers;
+  return views && typeof views === 'object' && Object.keys(views).length ? Object.values(views) : [(s || {}).server || {}];
 };
-/** The cluster backend whose head `view` is (`b.cluster === view.name`) — or, a document from before names, the one. */
+/** The cluster backend whose head `view` is (`b.server === view.name`) — or, a document from before names, the one. */
 const headOf = (s, view) => {
   const heads = ((s || {}).backends || []).filter((b) => b && b.kind === 'cluster');
-  return (view && view.name ? heads.find((b) => b.cluster === view.name) : heads[0]) || null;
+  return (view && view.name ? heads.find((b) => b.server === view.name) : heads[0]) || null;
 };
 /** THE SERVER the page's detail card, its switch, its engine card, its requests and every singular reader mean
- *  (worklog/parallel-clusters.md): the SELECTED one of `status.clusters` (clusters.js `selectedCluster`, the server
- *  tabs; the first of the run until one is picked, or when the picked one left the run) — or `status.cluster` for a
+ *  (worklog/parallel-clusters.md): the SELECTED one of `status.servers` (clusters.js `selectedCluster`, the server
+ *  tabs; the first of the run until one is picked, or when the picked one left the run) — or `status.server` for a
  *  document from before names. The one-server page reads exactly what it always did. */
 function theCluster(s) {
-  const views = (s || {}).clusters;
+  const views = (s || {}).servers;
   const names = views && typeof views === 'object' ? Object.keys(views) : [];
-  if (!names.length) return (s || {}).cluster || {};
+  if (!names.length) return (s || {}).server || {};
   const picked = typeof selectedCluster === 'string' ? selectedCluster : null;
   return views[picked] || views[names[0]];
 }
-/** Where the selected cluster's switch and estimate are POSTed: the view's own route, or the one-cluster route. */
-const clusterRoute = () => theCluster(lastStatus).switch || '/lb/cluster';
+/** Where the selected server's switch, estimate and saved default are sent: its view's own route
+ *  (`/lb/servers/<name>`). A server the gateway does not drive has none — said, never sent somewhere else. */
+const clusterRoute = (c) => {
+  const route = (c || theCluster(lastStatus) || {}).switch;
+  if (!route) throw new Error('this server has no switch route: the gateway does not drive it');
+  return route;
+};
 /** The cluster's name: its boxes, head first — "box-a + box-b" for a pair, the box for a node. `b`: the cluster
  *  backend asking, so with several clusters each server card is named by its own. */
 const clusterName = (s, b) => topologyOf(clusterViewOf(s, b)).boxes.join(' + ');
@@ -1326,7 +1331,7 @@ const clusterTone = (state) => ({ off: 'off', running: 'ok', failed: 'bad', stal
  *  (proxy.py CLUSTER_NEEDS_OPERATOR): the Stop button's title says what it does for them. */
 const NEEDS_OPERATOR = ['failed', 'stalled', 'blocked'];
 
-let clusterBusy = false;    // a POST /lb/cluster is in flight
+let clusterBusy = false;    // a POST /lb/servers/<name> is in flight
 
 /** THE STARTUP, in the head rank's own words (vllm_lb/cluster_startup.py): one bar per LoadPass — a
  *  read of the checkpoint's shards with its own count from 0 — and the StartupPhase by name. vLLM
@@ -2304,11 +2309,11 @@ function initModelPicker() {
 }
 
 /** M8 — what the SELECTION costs on each box. While the operator is choosing, this is the LB's answer
- *  for the selection in the controls (`/lb/cluster/estimate`); otherwise it is the estimate the loop
+ *  for the selection in the controls (`/lb/servers/<name>/estimate`); otherwise it is the estimate the loop
  *  published for the stored one, which once the pair has launched also carries what the box really gave
  *  up. An estimate and an actual side by side is how a wrong constant shows itself. */
 let estimateAsked = 0;
-let estimateShown = null;       // {model_choice, boxes} from /lb/cluster/estimate, or null
+let estimateShown = null;       // {model_choice, boxes} from /lb/servers/<name>/estimate, or null
 let estimateRefused = null;     // {model_choice, why}: the LB refused to size the selection on screen, in its words
 
 function estimateLine(m) {
@@ -3405,7 +3410,7 @@ const OBSERVED_LINES = ['cluster-node-facts', 'cluster-node-declared', 'cluster-
 // model is the pair's picker over the FLEET's choices (`cluster.choices`); seats, context, the prefill budget (vLLM's
 // own default, or a chunk up to the one the engine was measured at) and the share of the card
 // (`gpu_memory_utilization`, a field only this topology shows) are editable; every change is priced on the card in the
-// fleet's own numbers before it is sent (`cluster.fit`, GET /lb/cluster/estimate: fleet.launch_fit) and a refusal is
+// fleet's own numbers before it is sent (`cluster.fit`, GET /lb/servers/<name>/estimate: fleet.launch_fit) and a refusal is
 // shown in the fleet's words, verbatim. The LB WRITES an intent; the host's applier applies it — so the applier line
 // says who listens and what it last did, and nothing is offered while nobody listens.
 
@@ -3516,7 +3521,7 @@ async function askLocalFit(c) {
   // A field left to the engine is asked BLANK: the LB reads it as vLLM does an empty value, its own default.
   localFields(c).forEach((f) => { const v = localShown(c, f.key); if (localValid(f.key, v)) q.set(f.key, v === null ? '' : String(v)); });
   try {
-    const r = await fetch(`${clusterRoute()}/estimate?${q}`);
+    const r = await fetch(`${clusterRoute(c)}/estimate?${q}`);
     const body = await r.json();
     localEstimate = r.ok ? Object.assign({ key }, body)
       : { key, fit: null, refused: ((body || {}).error || {}).message || `HTTP ${r.status}` };
@@ -3641,7 +3646,7 @@ function renderLocalSettings(c, s) {
   const listening = !!(c.applier || {}).listening;
   $('cluster-settings').hidden = !c.desired;
   if (!c.desired) return;
-  paint($('cluster-settings-summary'), on ? 'Settings' : 'Next start');
+  paint($('cluster-settings-summary'), 'Settings');
   // A node the LB requests keeps its wish in its own store: no saved default of the pair's kind (saved_default.py).
   ['cluster-defaults', 'cluster-estimate', 'cluster-hint', ...SAVED_DEFAULT_IDS].forEach((id) => {
     if ($(id)) $(id).hidden = true;
@@ -3822,7 +3827,7 @@ async function toggleLocal(c) {
   clusterBusy = true;
   renderBusy();
   try {
-    await postCluster(localBody(c, start ? 'start' : 'stop'));
+    await postCluster(localBody(c, start ? 'start' : 'stop'), c);
   } finally {
     clusterBusy = false;
     renderBusy();
@@ -3883,12 +3888,12 @@ function renderSettingsDisclosure(c) {
   const mode = on ? 'on' : 'off';
   if (outer.dataset.mode !== mode) {
     outer.dataset.mode = mode;
-    outer.open = !on;                      // open with the choosers while Start is offered; folded while on
+    outer.open = false;                    // folded at first (operator, 2026-12-04): a run starts from the Recipe runner above
     delete outer.dataset.attention;
   }
   if (attention && outer.dataset.attention !== '1') outer.open = true;
   outer.dataset.attention = attention ? '1' : '0';
-  paint($('cluster-settings-summary'), on ? 'Change settings' : 'Next start');
+  paint($('cluster-settings-summary'), 'Settings');
 }
 
 /** The same, for a knob whose VALUE is not what the operator should read: a pool in bytes, a placement
@@ -4712,8 +4717,8 @@ function saturationHtml(s, view, head, sat) {
   // Each rank's graph is ITS box's ring off the hardware broadcast — five minutes of gpu_pct, per box.
   const hw = s.hardware || {};
   const totals = [
-    typeof sat.cluster_gbps === 'number' ? `${sat.cluster_gbps.toFixed(0)} GB/s` : null,
-    typeof sat.cluster_tflops === 'number' ? `${sat.cluster_tflops.toFixed(1)} TFLOP/s` : null,
+    typeof sat.server_gbps === 'number' ? `${sat.server_gbps.toFixed(0)} GB/s` : null,
+    typeof sat.server_tflops === 'number' ? `${sat.server_tflops.toFixed(1)} TFLOP/s` : null,
   ].filter(Boolean);
   // The verdict is the word; WHY (`because`, the LB's sentence) and what each group measures
   // (`sm_fill_means`, `rates_means`) are titles — a hover, never a row of prose over the meters.
@@ -4765,7 +4770,7 @@ function paint(el, html) {
 // Escape cancels, and nothing is sent. A plain click does nothing but say so. The fill is driven by the
 // clock, frame by frame — under `prefers-reduced-motion` it moves in static steps (`holdProgress`).
 // Pointer (mouse, pen, touch) and keyboard (Space or Enter held down; auto-repeat ignored) both work.
-// The server's contract is unchanged: the LB asks for no confirmation of its own on /lb/cluster or
+// The server's contract is unchanged: the LB asks for no confirmation of its own on /lb/servers/<name> or
 // /lb/swarm/start, so the hold is the whole guard, and it is the page's.
 
 const reducedMotion = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -4874,7 +4879,7 @@ function startProblem(c) {
 }
 
 // ── clear KV ────────────────────────────────────────────────────────────────────
-// What a server caches for prefixes no request holds, dropped by hand (kv_retention.py; POST /lb/clusters/<name>/kv/clear).
+// What a server caches for prefixes no request holds, dropped by hand (kv_retention.py; POST /lb/servers/<name>/kv/clear).
 // Operator, 2026-12-02: "clear all, 25%, 50%, or older than 15min, 30min". THE SCOPE is picked first, from the LB's
 // menu (`kv_retention.scopes`, kv_scope.py MENU): all, or by LAST USE — the least used share, or what went unused for
 // some minutes. A scope the server cannot drop (its engine, or a build without the last-use route) is a disabled box,
@@ -4922,7 +4927,7 @@ function kvClearOf(c, live, now, refused, pick) {
 async function clearKv(name, scope) {
   delete kvClearSay[name];
   try {
-    const r = await fetch(`/lb/clusters/${encodeURIComponent(name)}/kv/clear`, {
+    const r = await fetch(`/lb/servers/${encodeURIComponent(name)}/kv/clear`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope }) });
     if (r.status !== 200) kvClearSay[name] = await refusal(r);
   } catch (e) {
@@ -4995,7 +5000,7 @@ function renderPrimary(c) {
     const a = c.applier || {};
     const on = (c.desired || {}).mode === 'cluster';
     const why = !a.listening ? (a.error || 'no applier listening') : (!on ? localRefusal(c) : '');
-    setHold(toggle, on ? 'Stop server' : 'Start server', clusterBusy || !!why, on ? 'stop' : 'start');
+    setHold(toggle, on ? `Stop ${c.name}` : `Start ${c.name}`, clusterBusy || !!why, on ? 'stop' : 'start');
     toggle.classList.toggle('busy', clusterBusy);
     el.textContent = why;
     el.hidden = !why;
@@ -5006,7 +5011,8 @@ function renderPrimary(c) {
   }
   const stop = (c.desired || {}).mode === 'cluster';
   const bad = !stop && c.desired ? startProblem(c) : null;
-  setHold(toggle, stop ? 'Stop server' : 'Start server', clusterBusy || !!bad, stop ? 'stop' : 'start');
+  // NAMED for the server it acts on (design, 2026-12-04): the runner's rows and its wizard have Starts of their own
+  setHold(toggle, stop ? `Stop ${c.name}` : `Start ${c.name}`, clusterBusy || !!bad, stop ? 'stop' : 'start');
   toggle.classList.toggle('busy', clusterBusy);
   const state = String(c.state || '');
   // Only a REFUSAL is written under the button; what a Stop does in this state is the button's title.
@@ -5194,11 +5200,12 @@ async function toggleCluster() {
   }
 }
 
-/** POST the switch once, then re-read the state it caused. The caller holds `clusterBusy`. */
-async function postCluster(body) {
+/** POST the switch once — `c`'s, else the selected server's — then re-read the state it caused. The caller holds
+ *  `clusterBusy`. */
+async function postCluster(body, c) {
   showClusterError('');
   try {
-    const r = await fetch(clusterRoute(), {
+    const r = await fetch(clusterRoute(c), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -5505,16 +5512,20 @@ function machineBody(s, box) {
     </div>`;
 }
 
-/** The boxes, in the order their servers are listed, then any that only broadcast hardware. */
+/** The boxes: those of the classic servers in the order their rows are listed, then every other box the fleet
+ *  declares (`status.boxes`, the fleet file's order — a card whether or not the box broadcasts: the power control
+ *  lands on these cards, and a fleet of servers only with no telemetry sender drew none), then any that only
+ *  broadcast hardware. */
 function machineBoxes(s) {
   const boxes = [];
   (s.backends || []).forEach((b) => { if (b.kind !== 'cluster' && b.box && !boxes.includes(b.box)) boxes.push(b.box); });
+  (Array.isArray(s.boxes) ? s.boxes : []).forEach((box) => { if (!boxes.includes(box)) boxes.push(box); });
   Object.keys(s.hardware || {}).sort().forEach((box) => { if (!boxes.includes(box)) boxes.push(box); });
   return boxes;
 }
 
-/** The ACTIVE clusters a box holds a rank of (`status.clusters[*].topology.boxes`), in the run's order. */
-const clustersOfBox = (s, box) => Object.values((s || {}).clusters || {})
+/** The ACTIVE clusters a box holds a rank of (`status.servers[*].topology.boxes`), in the run's order. */
+const clustersOfBox = (s, box) => Object.values((s || {}).servers || {})
   .filter((c) => (topologyOf(c).boxes || []).includes(box)).map((c) => c.name);
 
 function renderMachines(s) {
@@ -5538,7 +5549,7 @@ function renderMachines(s) {
     const card = slot.querySelector('article');
     const h = (s.hardware || {})[box] || {};
     card.classList.toggle('stale', !!h.stale);
-    // The Cluster section is every box, whichever server is selected; the selected server's boxes are MARKED.
+    // The Fleet section is every box, whichever server is selected; the selected server's boxes are MARKED.
     const servers = clustersOfBox(s, box);
     card.classList.toggle('selected', !!(theCluster(s) || {}).name && servers.includes(theCluster(s).name));
     // The box's name is the FIRST TEXT of .box-name: that is how the power control knows whose card this is.
@@ -5992,10 +6003,10 @@ function lingerParts(r) {
 
 /** THE SERVERS SIDE BY SIDE: the heads of every running or starting server, in the run's order. */
 function columnHeads(s) {
-  const names = Object.keys((s || {}).clusters || {});
+  const names = Object.keys((s || {}).servers || {});
   if (!names.length) return [];
   const heads = visibleBackends(s).filter((b) => b.kind === 'cluster');
-  return names.map((n) => heads.find((b) => b.cluster === n)).filter(Boolean);
+  return names.map((n) => heads.find((b) => b.server === n)).filter(Boolean);
 }
 
 /** The ids of one server's request card: the static card's own (the selected server's), or that server's copy. */
@@ -6025,16 +6036,16 @@ function renderRequests(s) {
   const selected = headOf(s, theCluster(s));
   const heads = columnHeads(s);
   const others = heads.length > 1 ? heads.filter((b) => b !== selected) : [];
-  const names = others.map((b) => b.cluster);
+  const names = others.map((b) => b.server);
   const more = $('lb-requests-more');
   if (more && names.join('\u0001') !== rqCopies.join('\u0001')) more.innerHTML = names.map(requestsCopy).join('');
   rqCopies = names;
   const cols = $('lb-requests-cols');
   if (cols) cols.dataset.n = String(1 + others.length);
   const title = $('requests-title');
-  if (title) title.textContent = others.length && selected ? `Requests · ${selected.cluster}` : 'Requests';
+  if (title) title.textContent = others.length && selected ? `Requests · ${selected.server}` : 'Requests';
   renderRequestsOf(s, selected, null);
-  others.forEach((b) => renderRequestsOf(s, b, b.cluster));
+  others.forEach((b) => renderRequestsOf(s, b, b.server));
   const card = $('lb-requests');
   if (cols && card) cols.hidden = card.hidden && !others.length;
 }
@@ -6411,8 +6422,8 @@ function serverCard(s, b) {
   const engine = c.engine ? c.engine.label : engineName((clusterModelInfo(s, c) || {}).engine);
   const tp = `TP=${topologyOf(c).tp}`;
   // Several clusters in the run: each engine card names ITS cluster (the strip's key), after its TP and engine.
-  const several = Object.keys((s || {}).clusters || {}).length > 1;
-  const kind = `${engine ? `${tp} ${engine}` : tp}${several && b.cluster ? ` · ${b.cluster}` : ''}`;
+  const several = Object.keys((s || {}).servers || {}).length > 1;
+  const kind = `${engine ? `${tp} ${engine}` : tp}${several && b.server ? ` · ${b.server}` : ''}`;
   // The cluster spans boxes, so its head rank's address is what names it.
   // …and the card it serves on as the FLEET names it (`cluster.hardware`), never the engine's own device string.
   const meta = [engineHost(b), c.hardware].filter(Boolean).join(' · ');
@@ -6472,28 +6483,6 @@ function renderServers(s) {
   const host = $('lb-servers');
   if (host) host.dataset.n = String(shown.length);
   paint(host, shown.map((b) => serverCard(s, b)).join(''));
-}
-
-/** One DECLARED server's state: running, loading with its own count, or why it is not in this run. */
-function serverStateRow(s, d) {
-  const c = ((s || {}).clusters || {})[d.name];
-  const state = c ? String(c.state || 'unknown') : 'not in this run';
-  const tone = c ? ({ off: 'off', running: 'ok', failed: 'bad' }[state] || 'warn') : 'off';
-  const pass = c && state === 'starting' ? loadPassesOf(c).slice(-1)[0] : null;
-  const phase = c && state === 'starting' ? (c.loading || {}).phase : '';
-  const bar = pass ? `<progress value="${pass.completed}" max="${pass.total}" aria-label="${esc(d.name)} loading"></progress>` : '';
-  const said = pass ? `${esc(pass.name || 'shards')} ${pass.completed} / ${pass.total}` : esc(phase || '');
-  return `<li data-server="${esc(d.name)}" title="${esc((c || {}).detail || '')}"><i class="diode ${tone}" aria-hidden="true"></i>`
-    + `<b>${esc(d.name)}</b><span class="ss-state">${esc(state)}</span>${bar}<span class="ss-said">${said}</span></li>`;
-}
-
-/** THE SIDEBAR'S SERVERS: every one the fleet declares, with several declared. */
-function renderServerStates(s) {
-  const host = $('server-states');
-  if (!host) return;
-  const list = Array.isArray((s || {}).declared) ? s.declared : [];
-  host.hidden = list.length < 2;
-  paint(host, host.hidden ? '' : list.map((d) => serverStateRow(s, d)).join(''));
 }
 
 /* ── THE SWARM ────────────────────────────────────────────────────────────────────────────────
@@ -6929,13 +6918,17 @@ async function poll({ fresh = false } = {}) {
 
 /** THE WHOLE PAGE from one status — every poll, and again when a server tab changes the selection (clusters.js
  *  `selectTab` → `renderStatus(lastStatus)`): the selected server's card, its head's engine card and its requests, the
- *  Cluster section's tiles (its marks), the fleet's figures. */
+ *  Fleet section's tiles (its marks), the fleet's figures. */
 function renderStatus(s) {
   setTimeAxis(s);
-  renderAlert(s); renderCluster(s); renderServerStates(s); renderSwarm(s); renderQueued(s); renderServers(s);
+  renderAlert(s); renderCluster(s); renderSwarm(s); renderQueued(s); renderServers(s);
   // The server tabs (clusters.js, loaded before this file); the guard is for the node harnesses that load
   // gateway.js alone (tests/*.node.js).
   if (typeof renderClusters === 'function') renderClusters(s);
+  // The Fleet board (fleet_board.js): each status is its clock — it reads GET /lb/board again (at most every FB_GAP_MS).
+  if (typeof renderFleetBoard === 'function') renderFleetBoard();
+  // the Recipe runner reads the board's document (recipe_runner.js): drawn on the same clock
+  if (typeof rrRender === 'function') rrRender();
   renderMachines(s); renderRequests(s);
   // Health band + Activity tile (health.js).
   if (typeof renderHealth === 'function') renderHealth(s);

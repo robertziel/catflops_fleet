@@ -6,6 +6,9 @@ lb-status-2026-10-03.json  —  `GET http://127.0.0.1:8010/lb/status` taken on 2
                               scrub of the operator's own values: LAN addresses → RFC 5737
                               (192.0.2.2 → 192.0.2.2, 192.0.2.12 → 198.51.100.2), model
                               directories → /srv/models, the repo → /srv/repo. The shape is unchanged.
+                              Three keys carry the name the gateway gives them now (the fleet's
+                              unit is a server): `cluster` → `server`, `saturation.cluster_tflops`
+                              / `cluster_gbps` → `server_tflops` / `server_gbps`. Values untouched.
 lb-bench-2026-10-03.json   —  `GET /lb/bench` from the same minute: zero saved runs, which is the
                               real state of lb/state/bench and the case the tools must answer
                               honestly rather than treat as an error.

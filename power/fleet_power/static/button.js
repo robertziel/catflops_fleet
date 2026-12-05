@@ -10,7 +10,7 @@
  *     its consequence come from the service — nothing here names or chooses a frequency;
  *   - polls /power/api/state for each box's live state (on / off / powering off / waking);
  *   - opens a confirm dialog: the consequences, the cluster state (read-only /lb/status),
- *     an explicit "the cluster will drop" tick when it runs, and a press-and-hold button: hold it
+ *     an explicit "the server will drop" tick when it runs, and a press-and-hold button: hold it
  *     down for the service's `hold_ms` (1 s; a bar fills across it) and the action runs; let go earlier and nothing does.
  *     The service enforces the wait on its side too (it refuses a confirmation younger than the
  *     hold), so this is an accident guard exactly like the typed box name it replaced.
@@ -53,6 +53,12 @@
 .pw-clk.limited { color: var(--warn, #d29922); border-color: rgba(210, 153, 34, .5); }
 .pw-clk:focus-visible { outline: 2px solid var(--accent, #58a6ff); outline-offset: 2px; }
 .pw-clk[disabled] { opacity: .45; cursor: default; }
+/* A PHONE: 44 px touch targets (WCAG 2.5.5), and the control may wrap under the box's name. */
+@media (max-width: 640px) {
+  .pw-ctl { flex-wrap: wrap; justify-content: flex-end; }
+  .pw-btn { width: 44px; height: 44px; font-size: 1.2rem; }
+  .pw-clk { min-height: 44px; padding: 0 .8rem; border-radius: 22px; }
+}
 .pw-dialog .pw-opt { display: flex; flex-direction: column; align-items: stretch; gap: .6rem;
   margin: .7rem 0; border: 1px solid var(--line, #2b313c); border-radius: 8px; padding: .6rem .7rem; }
 .pw-dialog .pw-opt button { flex: none; border: 0; border-radius: 6px; padding: .45rem .7rem;
@@ -68,6 +74,13 @@
 .pw-dialog p { margin: .45rem 0; color: var(--ink-dim, #8b949e); }
 .pw-dialog .pw-cons { color: var(--ink, #e6edf3); }
 .pw-dialog .pw-warn { color: var(--warn, #d29922); }
+.pw-dialog .pw-servers { margin: .45rem 0; color: var(--ink-dim, #8b949e); }
+.pw-dialog .pw-servers.pw-warn { color: var(--warn, #d29922); }
+.pw-dialog .pw-servers ul { margin: .2rem 0 0; padding-left: 1.1rem; }
+.pw-dialog .pw-servers li { margin: .15rem 0; }
+.pw-dialog .pw-why { margin: .15rem 0 0; font-size: var(--small, .7rem); color: var(--ink-dim, #8b949e); }
+.pw-dialog .pw-why summary { cursor: pointer; }
+.pw-dialog .pw-why p { margin: .2rem 0 0; overflow-wrap: anywhere; }
 .pw-dialog .pw-bad { color: var(--bad, #f85149); }
 .pw-dialog .pw-dry { font: 600 var(--small, .7rem)/1.4 var(--mono, monospace); color: var(--park, #6ea8fe);
   border: 1px dashed var(--park, #6ea8fe); border-radius: 6px; padding: .3rem .5rem; }
@@ -209,13 +222,31 @@
   const dlg = el('dialog', { class: 'pw-dialog', 'aria-labelledby': 'pw-title' });
   document.body.appendChild(dlg);
 
-  async function clusterLine() {
-    try {
-      const r = await fetch('/lb/status', { cache: 'no-store' });
-      const s = await r.json();
-      const c = s.cluster || {};
-      return c.configured ? `${c.state || 'unknown'}${c.detail ? ' — ' + c.detail : ''}` : 'not configured';
-    } catch (_) { return 'unknown (the gateway status did not answer)'; }
+  /** The advice above the tick, naming WHERE the control is: Stop in that server's ⋮ menu on the panel — by the
+   *  names the service gives (`/confirm` `stop_first`: the servers holding this box). */
+  function stopFirst(names) {
+    const who = Array.isArray(names) ? names : [];
+    if (!who.length) return "Best: stop the servers on this box first, with Stop in each one's ⋮ menu in the panel.";
+    const list = who.length === 1 ? who[0] : `${who.slice(0, -1).join(', ')} and ${who[who.length - 1]}`;
+    return `Best: stop ${who.length === 1 ? 'it' : 'them'} first with Stop in the panel's ⋮ menu for ${list}.`;
+  }
+
+  /** The servers' part of the dialog, from the SERVICE's own reading (`/confirm` `server_lines`: one short line
+   *  per server — name, state, boxes, or why it cannot be placed — computed where the hold rule is, so the words
+   *  and the tick never disagree). What the gateway itself says of a server (its `detail`: several lines of an ssh
+   *  client's stderr, once) stays behind a disclosure. */
+  function serverLines(lines, warn) {
+    const row = (l) => [el('span', { text: l.text }),
+      l.detail ? el('details', { class: 'pw-why' }, el('summary', { text: 'what the gateway says' }), el('p', { text: l.detail })) : null]
+      .filter(Boolean);
+    const cls = 'pw-servers' + (warn ? ' pw-warn' : '');
+    if (lines.length === 1) {
+      const [text, ...more] = row(lines[0]);
+      text.textContent = `Server: ${text.textContent}`;
+      return el('div', { class: cls }, text, ...more);
+    }
+    return el('div', { class: cls }, el('span', { text: 'Servers:' }),
+      el('ul', {}, ...lines.map((l) => el('li', {}, ...row(l)))));
   }
 
   // ── press and hold ───────────────────────────────────────────────────────────────────────
@@ -278,7 +309,7 @@
       el('p', { text: 'Asking the power service…' }));
     if (!dlg.open) dlg.showModal();
 
-    const [conf, cl] = await Promise.all([api('/confirm', { box, action }), b.in_cluster ? clusterLine() : null]);
+    const conf = await api('/confirm', { box, action });
     if (conf.status !== 200) {
       dlg.replaceChildren(el('h2', { id: 'pw-title', text: `${box}: not now` }),
         el('p', { class: 'pw-bad', text: (conf.body.error && conf.body.error.message) || `HTTP ${conf.status}` }),
@@ -327,9 +358,10 @@
       el('p', { class: 'pw-cons', text: on ? c.power_on_note : c.consequence }),
       !on && b.can_power_on ? el('p', { text: `Power-on afterwards: ${c.power_on_note}` }) : null,
       !on && !b.can_power_on ? el('p', { class: 'pw-warn', text: `Power-on afterwards: ${c.power_on_note}` }) : null,
-      cl !== null ? el('p', { class: c.needs_cluster_ack ? 'pw-warn' : '', text: `Model cluster: ${cl}` }) : null,
-      ack ? el('p', { class: 'pw-warn', text: 'Best: stop the cluster first with "Stop cluster" above.' }) : null,
-      ack ? el('label', {}, ack, el('span', { text: 'I know the model cluster will drop' })) : null,
+      // a box a running server uses needs the tick whether or not the inventory marks it `in_cluster`
+      !on && Array.isArray(c.server_lines) && (b.in_cluster || c.needs_cluster_ack) ? serverLines(c.server_lines, c.needs_cluster_ack) : null,
+      ack ? el('p', { class: 'pw-warn', text: stopFirst(c.stop_first) }) : null,
+      ack ? el('label', {}, ack, el('span', { text: 'I know the server on this box will drop' })) : null,
       el('p', { class: 'pw-hint', text: `Press and hold the button for ${ms / 1000} s: the bar fills, then it runs. Let go earlier and nothing happens.` }),
       hold,
       out,

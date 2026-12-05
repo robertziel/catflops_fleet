@@ -68,7 +68,7 @@ needs_chat = unittest.skipUnless(CHAT, "the chat front-end is not in this tree (
 CHAT_VARS = {"EDGE_CHAT_PUBLISH", "EDGE_PUBLIC_CHAT_ORIGIN", "EDGE_CHAT_AUDIENCE"}
 CHAT_COMPOSE = ("chat.override.yml",) if CHAT else ()
 COMPOSE = EDGE_COMPOSE + ("node.yml", "lb.override.yml") + CHAT_COMPOSE + NODE_GPU + (
-    "node-mfu.on.yml", "node-mfu.off.yml") + NODE_ENGINE
+    "node-mfu.on.yml", "node-mfu.off.yml") + NODE_ENGINE + ("node-labels.yml",)
 #: The examples this tree has (up.sh reads the required names from each): copied whole into every layout a test runs.
 EXAMPLES = (PUBLIC_EXAMPLE,) + ((EDGE_EXAMPLE,) if EDGE or CHAT else ())
 #: The compose projects up.sh needs a `.env` of before a full bring-up: the LB's, and the chat's where it is.
@@ -98,6 +98,9 @@ GOOD = {
     "EDGE_NODE_NICE": "10",
     "EDGE_BOX": "testbox",
     "EDGE_LB_PUBLISH": "127.0.0.1:8010",
+    "EDGE_LB_ENDPOINT_PORTS": "8020-8029",
+    "EDGE_LB_ENDPOINT_BIND": "127.0.0.1",
+    "EDGE_LB_LISTEN_PORT": "8010",
     "EDGE_LB_PROXY_HOSTS": "none",
     "EDGE_SEARXNG_CONTAINER": "vllm-lb-searxng",
     "EDGE_SEARXNG_PUBLISH": "127.0.0.1:8811",
@@ -140,6 +143,10 @@ OPTIONAL = {"EDGE_NODE_MAX_NUM_BATCHED_TOKENS", "EDGE_NODE_KV_CACHE_MEMORY", "ED
             "EDGE_NODE_MAX_QUEUE", "EDGE_NODE_COMPUTE_TYPE", "EDGE_NODE_VISION"}
 #: Host wiring of a node-only server file whose node runs on ANOTHER box's docker (up.sh, the applier): never rendered.
 REMOTE_ONLY = {"EDGE_NODE_DOCKER_HOST"}
+#: What only a server file the GATEWAY writes names (a one-box recipe server, lb/vllm_lb/node_remote.py): its LB is on
+#: another box (published on a private address) and the fleet's labels on the node (node-labels.yml). Never rendered by
+#: node-env, never asked by setup.
+GATEWAY_ONLY = {"EDGE_NODE_PUBLISH_PRIVATE", "EDGE_NODE_LABEL_FLEET", "EDGE_NODE_LABEL_BOX", "EDGE_NODE_LABEL_SERVER"}
 #: Host wiring only the ROCm override reads (`${VAR:?}` there): the host's NUMERIC video and render groups, which differ
 #: per host (an image's /etc/group need not name `render`). Documented commented out — a server on an NVIDIA card has
 #: none to give — and refused by compose, named, the moment the rocm override is used without them.
@@ -224,7 +231,7 @@ class StandaloneVariables(unittest.TestCase):
         # Required: a line of its own (up.sh refuses the file without it). Optional: documented commented out.
         self.assertEqual(set(GOOD), set(re.findall(r"^(EDGE_[A-Z0-9_]+)=", example, re.M)),
                          "the test's GOOD file and the examples must name the same required EDGE_ variables")
-        self.assertEqual(OPTIONAL | ROCM_ONLY | REMOTE_ONLY | set(VLLM_ONLY) | set(TENSORFOLD_ONLY), set(re.findall(r"^#(EDGE_[A-Z0-9_]+)=", example, re.M)),
+        self.assertEqual(OPTIONAL | ROCM_ONLY | REMOTE_ONLY | GATEWAY_ONLY | set(VLLM_ONLY) | set(TENSORFOLD_ONLY), set(re.findall(r"^#(EDGE_[A-Z0-9_]+)=", example, re.M)),
                          "and the same optional ones")
 
     def test_the_edge_example_documents_exactly_what_the_edge_and_the_chat_alone_read(self):
@@ -483,7 +490,7 @@ class StandaloneChat(unittest.TestCase):
 
 
 class StandaloneFleet(unittest.TestCase):
-    """The LB reads what a server IS from its fleet file (lb/fleet.yml, LB_FLEET) and REFUSES to boot on
+    """The LB reads what a server IS from its fleet file (lb/fleet/fleet.yml, LB_FLEET) and REFUSES to boot on
     the env settings that used to say it (vllm_lb/config.py RETIRED_KEYS): the override must set none of
     them, and up.sh must prove the new LB boots — fleet file present, config loadable by the NEW image
     with the service's own env and mounts — before it replaces the running one. A refused boot is an
@@ -539,6 +546,26 @@ class StandaloneFleet(unittest.TestCase):
         self.assertIn("fleet.yml", r.stdout + r.stderr)
         self.assertNotIn("docker: command not found", r.stdout + r.stderr)
 
+    def test_up_refuses_a_fleet_file_still_at_its_old_place_naming_the_move(self):
+        """Since 2026-12-03 the gateway writes the fleet file and mounts its DIRECTORY (lb/docker-compose.yml): a
+        checkout with lb/fleet.yml is refused before docker is touched, with the command that moves it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            (t / "deploy/standalone").mkdir(parents=True)
+            for name in ("up.sh", *EXAMPLES):
+                (t / "deploy/standalone" / name).write_text((SA / name).read_text())
+            for project in PROJECTS:
+                (t / project).mkdir()
+                (t / project / ".env").write_text("X=1\n")
+            (t / "lb" / "fleet.yml").write_text("boxes: {}\n")
+            env = t / "server.env"
+            env.write_text("".join(f"{k}={v}\n" for k, v in GOOD.items()))
+            r = subprocess.run(["bash", str(t / "deploy/standalone/up.sh"), "--env", str(env), "lb"],
+                               capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("mkdir -p lb/fleet && mv lb/fleet.yml lb/fleet/fleet.yml", r.stdout + r.stderr)
+        self.assertNotIn("docker: command not found", r.stdout + r.stderr)
+
 
 
 class StandaloneHosts(unittest.TestCase):
@@ -560,7 +587,8 @@ class StandaloneHosts(unittest.TestCase):
             (tmp / project).mkdir(parents=True, exist_ok=True)
             (tmp / project / ".env").write_text("")
         (tmp / "lb" / ".env").write_text(lb_env)
-        (tmp / "lb" / "fleet.yml").write_text("boxes: {}\n")
+        (tmp / "lb" / "fleet").mkdir()
+        (tmp / "lb" / "fleet" / "fleet.yml").write_text("boxes: {}\n")
         env_file = tmp / "server.env"
         env_file.write_text("".join(f"{k}={v}\n" for k, v in server.items()))
         bin_dir = tmp / "bin"
@@ -569,8 +597,14 @@ class StandaloneHosts(unittest.TestCase):
         fake = bin_dir / "docker"
         fake.write_text("#!/usr/bin/env python3\nimport json, os, sys\n"
                         f"open({str(calls)!r}, 'a').write(json.dumps({{'argv': sys.argv[1:], "
-                        "'hosts': os.environ.get('LB_ALLOWED_HOSTS')}) + '\\n')\n")
+                        "'hosts': os.environ.get('LB_ALLOWED_HOSTS'), 'eports': os.environ.get('LB_ENDPOINT_PORTS'), "
+                        "'ebind': os.environ.get('LB_ENDPOINT_BIND')}) + '\\n')\n")
         fake.chmod(0o755)
+        # this host's addresses as `ip -o addr show` lists them (up.sh checks a non-loopback endpoint bind against it)
+        ip = bin_dir / "ip"
+        ip.write_text("#!/bin/sh\necho '1: lo    inet 127.0.0.1/8 scope host lo'\n"
+                      "echo '2: wlan0    inet 192.0.2.50/24 brd 192.0.2.255 scope global wlan0'\n")
+        ip.chmod(0o755)
         r = subprocess.run(["bash", str(tmp / "deploy" / "standalone" / "up.sh"), "--env", str(env_file),
                             *(targets or ("lb",))],
                            env={"PATH": f"{bin_dir}:/usr/local/bin:/usr/bin:/bin", "HOME": str(tmp)},
@@ -604,6 +638,43 @@ class StandaloneHosts(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("LB_ALLOWED_HOSTS", r.stdout + r.stderr)
         self.assertEqual(composes, [])
+
+    # ── the load balancer endpoints (lb/vllm_lb/endpoints.py): from this server file, never lb/.env ─────────────────
+
+    def test_the_lb_gets_its_endpoint_range_and_bind_from_the_server_file(self):
+        r, composes = self._run(GOOD)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lb_calls = [c for c in composes if "vllm-lb" in c["argv"]]
+        self.assertEqual({(c["eports"], c["ebind"]) for c in lb_calls},
+                         {(GOOD["EDGE_LB_ENDPOINT_PORTS"], GOOD["EDGE_LB_ENDPOINT_BIND"])})
+
+    def test_an_endpoint_value_in_lb_env_is_refused_before_docker_is_touched(self):
+        for key in ("LB_ENDPOINT_PORTS", "LB_ENDPOINT_BIND", "LB_LISTEN_PORT"):
+            r, composes = self._run(GOOD, f"{key}=8020-8029\n")
+            self.assertNotEqual(r.returncode, 0, key)
+            self.assertIn(f"sets {key}", r.stdout + r.stderr)
+            self.assertEqual(composes, [], key)
+
+    def test_an_endpoint_range_that_is_not_first_last_is_refused(self):
+        for bad in ("8020", "8020-", "a-b", "8020:8029"):
+            r, composes = self._run(dict(GOOD, EDGE_LB_ENDPOINT_PORTS=bad))
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertIn("EDGE_LB_ENDPOINT_PORTS", r.stdout + r.stderr, bad)
+            self.assertEqual(composes, [], bad)
+
+    def test_a_lan_address_this_host_has_is_taken_with_an_exposure_warning(self):
+        r, composes = self._run(dict(GOOD, EDGE_LB_ENDPOINT_BIND="192.0.2.50"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("WARNING", r.stdout + r.stderr)
+        self.assertIn("no sign-in", r.stdout + r.stderr)
+        self.assertEqual({c["ebind"] for c in composes if "vllm-lb" in c["argv"]}, {"192.0.2.50"})
+
+    def test_an_address_this_host_does_not_have_is_refused(self):
+        for bad in ("192.0.2.99", "0.0.0.0", "lan-host", "192.0.2.50:8020"):
+            r, composes = self._run(dict(GOOD, EDGE_LB_ENDPOINT_BIND=bad))
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertIn("EDGE_LB_ENDPOINT_BIND", r.stdout + r.stderr, bad)
+            self.assertEqual(composes, [], bad)
 
     def test_a_proxy_name_that_is_not_host_and_port_is_refused_at_check(self):
         for bad in ("https://llm.example.test", "llm.example.test/x", "a b", "none,llm.example.test", "a,,b"):
@@ -857,9 +928,14 @@ class StandaloneNodePrefillChunk(unittest.TestCase):
         /dev/shm — the size the fleet's kv_offload_ram_max_gib is set under — not docker's 64 MB default."""
         self.assertIn("\n    ipc: host\n", (SA / "node.yml").read_text())
 
+#: The one server's applied node.env in StandaloneNodeApplier's layout: lb/state/servers/<name>/node/node.env — the
+#: per-server layout of every fleet, one server or several (node_control.state_path_for, 2026-12-03).
+APPLIED = "lb/state/servers/solo/node/node.env"
+
+
 class StandaloneNodeApplier(unittest.TestCase):
     """The node the LB requests (fleet control `local`) is applied by its host: a `systemd --user` applier
-    (vllm_lb/node_applier.py) renders the LB's intent into lb/state/node/node.env and runs `up.sh node` — which reads
+    (vllm_lb/node_applier.py) renders the LB's intent into lb/state/servers/<name>/node/node.env and runs `up.sh node` — which reads
     that file as a SECOND --env-file after the server file (later wins), so a hand-run `up.sh node` brings up what the
     panel last asked for instead of reverting it — or `up.sh node-stop`. Run for real against a copy of the layout, with
     a `docker` on PATH that records what it was asked."""
@@ -870,14 +946,15 @@ class StandaloneNodeApplier(unittest.TestCase):
         import shutil
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (tmp / "deploy" / "standalone").mkdir(parents=True)
-        for name in ("up.sh", *EXAMPLES, *EDGE_COMPOSE, *CHAT_COMPOSE, *NODE_GPU, *NODE_MFU, *NODE_ENGINE):
+        for name in ("up.sh", *EXAMPLES, *EDGE_COMPOSE, *CHAT_COMPOSE, *NODE_GPU, *NODE_MFU, *NODE_ENGINE,
+                     "node-labels.yml"):
             shutil.copy(SA / name, tmp / "deploy" / "standalone" / name)   # the edge's and the chat's too, when the tree has them
         for project in PROJECTS:
             (tmp / project).mkdir(parents=True, exist_ok=True)
             (tmp / project / ".env").write_text("")
         if fragment is not None:
-            (tmp / "lb" / "state" / "node").mkdir(parents=True)
-            (tmp / "lb" / "state" / "node" / "node.env").write_text(fragment)
+            (tmp / APPLIED).parent.mkdir(parents=True)
+            (tmp / APPLIED).write_text(fragment)
         env_file = tmp / "server.env"
         env_file.write_text("".join(f"{k}={v}\n" for k, v in (GOOD if server is None else server).items()))
         bin_dir = tmp / "bin"
@@ -926,10 +1003,10 @@ class StandaloneNodeApplier(unittest.TestCase):
         self.assertEqual(composes, [])
 
     def test_the_applier_names_its_clusters_node_env_and_up_reads_that_one(self):
-        """With several clusters each node dir is lb/state/clusters/<name>/node (node_control.state_path_for): the
+        """Each server's node dir is lb/state/servers/<name>/node, whatever the count (node_control.state_path_for): the
         applier hands up.sh its cluster's node.env (`--node-env`), which is then read INSTEAD of the one-cluster path."""
         r, composes, tmp = self._run("node", fragment="EDGE_NODE_MAX_NUM_SEQS=2\n")
-        mine = tmp / "lb" / "state" / "clusters" / "gui" / "node" / "node.env"
+        mine = tmp / "lb" / "state" / "servers" / "gui" / "node" / "node.env"
         mine.parent.mkdir(parents=True)
         mine.write_text("EDGE_NODE_GPU_RUNTIME=rocm\n")
         r, composes, tmp2 = self._run("node", args=("--node-env", str(mine)))
@@ -940,6 +1017,36 @@ class StandaloneNodeApplier(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, "a named node.env that is not there is refused, not skipped")
         self.assertIn("nope.env", r.stderr)
 
+    def test_a_legacy_root_node_env_is_refused_naming_the_move(self):
+        """lb/state/node/node.env is the one-server layout before 2026-12-03: read in place it would be a second layout,
+        skipped it would revert the panel's last choice — `up.sh node` refuses, naming the move, before docker."""
+        r, composes, tmp = self._run("node", fragment="EDGE_NODE_MAX_NUM_SEQS=2\n")
+        legacy = tmp / "lb" / "state" / "node"
+        (tmp / APPLIED).parent.rename(legacy)
+        before = (tmp / "docker.calls").read_text()
+        r = subprocess.run(["bash", str(tmp / "deploy" / "standalone" / "up.sh"), "--env", str(tmp / "server.env"),
+                            "node"], env={"PATH": f"{tmp / 'bin'}:/usr/local/bin:/usr/bin:/bin", "HOME": str(tmp)},
+                           capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn(f"mkdir -p {tmp}/lb/state/servers/<name> && mv {legacy} {tmp}/lb/state/servers/<name>/node",
+                      r.stderr)
+        self.assertEqual((tmp / "docker.calls").read_text(), before, "refused before docker was touched")
+
+    def test_several_applied_node_envs_without_one_named_are_refused_naming_them(self):
+        """Two servers' node dirs and no --node-env: which one a hand-run `up.sh node` means is the operator's to say —
+        refused naming both, never the first glob match."""
+        r, composes, tmp = self._run("node", fragment="EDGE_NODE_MAX_NUM_SEQS=2\n")
+        other = tmp / "lb" / "state" / "servers" / "pair" / "node" / "node.env"
+        other.parent.mkdir(parents=True)
+        other.write_text("EDGE_NODE_MAX_NUM_SEQS=4\n")
+        r = subprocess.run(["bash", str(tmp / "deploy" / "standalone" / "up.sh"), "--env", str(tmp / "server.env"),
+                            "node"], env={"PATH": f"{tmp / 'bin'}:/usr/local/bin:/usr/bin:/bin", "HOME": str(tmp)},
+                           capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("--node-env", r.stderr)
+        self.assertIn(str(other), r.stderr)
+        self.assertIn(str(tmp / APPLIED), r.stderr)
+
     @staticmethod
     def _env_files(argv: list[str]) -> list[str]:
         return [argv[i + 1] for i, a in enumerate(argv) if a == "--env-file"]
@@ -949,7 +1056,7 @@ class StandaloneNodeApplier(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(len(composes), 1, composes)
         argv = composes[0]
-        self.assertEqual(self._env_files(argv), [str(tmp / "server.env"), str(tmp / "lb/state/node/node.env")])
+        self.assertEqual(self._env_files(argv), [str(tmp / "server.env"), str(tmp / APPLIED)])
         self.assertEqual(argv[argv.index("up"):], ["up", "-d", "node"])
 
     def test_without_an_applied_intent_node_is_exactly_the_server_file(self):
@@ -962,7 +1069,7 @@ class StandaloneNodeApplier(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         argv = composes[0]
         self.assertEqual(argv[argv.index("stop"):], ["stop", "node"])
-        self.assertEqual(self._env_files(argv), [str(tmp / "server.env"), str(tmp / "lb/state/node/node.env")])
+        self.assertEqual(self._env_files(argv), [str(tmp / "server.env"), str(tmp / APPLIED)])
         code = "\n".join(_code(SA / "up.sh"))
         self.assertIn("TARGETS=(node lb bench); [ \"$HAS_CHAT\" = 1 ] && TARGETS+=(chat); [ \"$HAS_EDGE\" = 1 ] && TARGETS+=(edge)", code)
 
@@ -1085,12 +1192,58 @@ class StandaloneNodeApplier(unittest.TestCase):
         self.assertIn("EDGE_NODE_DOCKER_HOST", r.stderr)
         self.assertEqual(composes, [])
 
+    # ── a node the GATEWAY starts (a one-box recipe server): dialled from another box, labelled as the fleet's ─────
+
+    GATEWAY = {**NODE_HOST, "EDGE_NODE_PUBLISH": "10.0.0.2:8200", "EDGE_NODE_PUBLISH_PRIVATE": "yes",
+               "EDGE_NODE_LABEL_FLEET": "a" * 16, "EDGE_NODE_LABEL_BOX": "b" * 16, "EDGE_NODE_LABEL_SERVER": "tf"}
+
+    def test_a_node_the_gateway_dials_from_another_box_is_published_on_a_private_address_only(self):
+        r, composes, tmp = self._run("node", server=self.GATEWAY, fragment=APPLIED_REST)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(set((tmp / "docker.hosts").read_text().split()), {"-"}, "this box's own docker")
+        for publish in ("127.0.0.1:8200", "0.0.0.0:8200", "203.0.113.5:8200"):
+            r, composes, _ = self._run("node", server={**self.GATEWAY, "EDGE_NODE_PUBLISH": publish},
+                                       fragment=APPLIED_REST)
+            self.assertNotEqual(r.returncode, 0, publish)
+            self.assertIn(f"EDGE_NODE_PUBLISH={publish} must be a private address", r.stderr)
+            self.assertEqual(composes, [], publish)
+
+    def test_publish_private_says_yes_or_nothing_and_only_in_a_node_only_file(self):
+        r, composes, _ = self._run("node", server={**self.GATEWAY, "EDGE_NODE_PUBLISH_PRIVATE": "1"},
+                                   fragment=APPLIED_REST)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("its only value is yes", r.stderr)
+        self.assertEqual(composes, [])
+        r, composes, _ = self._run("node", "lb", server={**GOOD, "EDGE_NODE_PUBLISH_PRIVATE": "yes"},
+                                   fragment=APPLIED_REST)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("EDGE_NODE_PUBLISH_PRIVATE", r.stderr)
+        self.assertEqual(composes, [])
+
+    def test_a_node_named_with_the_fleets_labels_is_brought_up_and_stopped_with_the_labels_file(self):
+        for target, verb in (("node", "up"), ("node-stop", "stop")):
+            r, composes, _ = self._run(target, server=self.GATEWAY, fragment=APPLIED_REST)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(self._files(composes[0])[-1], "node-labels.yml", target)
+            self.assertIn(verb, composes[0])
+        r, composes, _ = self._run("node", server=self.REMOTE, fragment=APPLIED_REST)
+        self.assertNotIn("node-labels.yml", self._files(composes[0]), "a host's own node carries no fleet label")
+
+    def test_the_labels_file_sets_the_four_labels_box_setup_reconciles_by(self):
+        text = (SA / "node-labels.yml").read_text()
+        for label, var in (("catflops.fleet", "EDGE_NODE_LABEL_FLEET"), ("catflops.box", "EDGE_NODE_LABEL_BOX"),
+                           ("catflops.server", "EDGE_NODE_LABEL_SERVER")):
+            self.assertRegex(text, rf'\n      {re.escape(label)}: "\$\{{{var}:\?')
+        self.assertIn("\n      catflops.role: node\n", text)
+
     # ── the units: ONE SET PER CLUSTER, rendered from the templates by the installer ───────────────────────────
 
     def test_the_units_run_the_applier_for_their_cluster_on_an_intent_and_on_a_heartbeat(self):
         service = (SA / "vllm-node-applier.service.in").read_text()
         self.assertIn("Type=oneshot", service)
         self.assertIn("Environment=PYTHONPATH=@REPO@/lb", service)
+        self.assertIn("Environment=LB_RECIPES_ROOT=@RECIPES_ROOT@", service,
+                      "the applier's catalog reads the recipes root the gateway reads (LB_RECIPES_ROOT, required)")
         self.assertIn("ExecStart=@PY@ -m vllm_lb.node_applier --repo @REPO@ --env @ENV@ --cluster @CLUSTER@", service)
         path = (SA / "vllm-node-applier.path.in").read_text()
         self.assertIn("PathChanged=@NODE_DIR@/intent.json", path, "the cluster's own intent (the applier's --node-dir)")
@@ -1101,18 +1254,86 @@ class StandaloneNodeApplier(unittest.TestCase):
         self.assertIsNotNone(period)
         self.assertIn(f"OnUnitActiveSec={period.group(1)}s", timer, "the heartbeat the LB judges staleness by")
         for text in (service, path, timer):
-            left = set(re.findall(r"@[A-Z_]+@", text)) - {"@PY@", "@REPO@", "@ENV@", "@CLUSTER@", "@NODE_DIR@"}
+            left = set(re.findall(r"@[A-Z_]+@", text)) - {"@PY@", "@REPO@", "@ENV@", "@CLUSTER@", "@NODE_DIR@",
+                                                                "@RECIPES_ROOT@"}
             self.assertEqual(left, set(), "every placeholder is one the installer renders")
 
     def test_the_installer_checks_before_it_installs_and_proves_one_pass(self):
         code = "\n".join(_code(SA / "install-node-applier.sh"))
-        for needed in ("import yaml", "lb/fleet.yml", "loginctl", "chown", "--cluster", "--node-dir",
+        for needed in ("import yaml", "lb/fleet/fleet.yml", "loginctl", "chown", "--cluster", "--node-dir",
                        "-m vllm_lb.node_applier --repo", "vllm-node-applier-$CLUSTER",
-                       's|@CLUSTER@|$CLUSTER|g', 's|@NODE_DIR@|$NODE_DIR|g', 's|@ENV@|$ENV_FILE|g'):
+                       's|@CLUSTER@|$CLUSTER|g', 's|@NODE_DIR@|$NODE_DIR|g', 's|@ENV@|$ENV_FILE|g',
+                       's|@RECIPES_ROOT@|$RECIPES_ROOT|g', 'LB_RECIPES_ROOT="$RECIPES_ROOT"'):
             self.assertIn(needed, code)
         self.assertLess(code.index("--node-dir"), code.index("enable --now"), "the watch is the applier's answer")
         self.assertLess(code.index("-m vllm_lb.node_applier --repo"), code.index("enable --now"),
                         "one real pass before the units exist: an applier that cannot run fails the install")
+
+    def test_the_installer_refuses_without_a_recipes_root_before_anything_is_touched(self):
+        r = subprocess.run(["bash", str(SA / "install-node-applier.sh"), "--cluster", "gui"], capture_output=True,
+                           text=True, timeout=30, env={"PATH": "/usr/bin:/bin", "HOME": tempfile.gettempdir()})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--recipes-root", r.stderr)
+
+    def test_the_installer_refuses_a_recipes_root_it_could_not_render_safely_naming_the_character(self):
+        """The root goes into sed and the unit's Environment= line: anything outside [A-Za-z0-9._/-] (a `|`, a space,
+        a newline) is refused naming the character, before anything is touched. NODE_DIR is held to the same."""
+        for bad, says in (("a|b", "'|'"), ("a b", "' '"), ("a$b", "'$'")):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / bad
+                root.mkdir()
+                r = subprocess.run(["bash", str(SA / "install-node-applier.sh"), "--cluster", "gui", "--recipes-root",
+                                    str(root)], capture_output=True, text=True, timeout=30,
+                                   env={"PATH": "/usr/bin:/bin", "HOME": tmp})
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("--recipes-root", r.stderr)
+                self.assertIn(says, r.stderr)
+                self.assertIn("[A-Za-z0-9._/-]", r.stderr)
+        code = "\n".join(_code(SA / "install-node-applier.sh"))
+        self.assertIn('safe_path "NODE_DIR" "$NODE_DIR"', code, "the node dir is rendered into the units the same way")
+
+    def test_safe_path_refuses_a_newline_in_every_checked_path_naming_it(self):
+        """A newline is outside [A-Za-z0-9._/-] too: a glob over the whole value sees it (a line-wise sed and `$(...)`
+        stripping the leftover newline did not). Each path the installer renders into the units — the checkout, --env,
+        --recipes-root, NODE_DIR — is refused naming "a newline"; a printable one is named quoted."""
+        script = SA / "install-node-applier.sh"
+        funcs = subprocess.run(["sed", "-n", "/^die()/p;/^safe_path()/,/^}/p", str(script)],
+                               capture_output=True, text=True, check=True).stdout
+        self.assertIn("safe_path()", funcs)
+        for name in ("the checkout", "--env", "--recipes-root", "NODE_DIR"):
+            for value, says in (("/a\n/b", "a newline"), ("/a|b", "'|'"), ("/a\tb", "a non-printing character")):
+                with self.subTest(name=name, value=value):
+                    r = subprocess.run(["bash", "-c", funcs + '\nsafe_path "$1" "$2"', "_", name, value],
+                                       capture_output=True, text=True, timeout=30)
+                    self.assertNotEqual(r.returncode, 0, r.stderr)
+                    self.assertIn(f"{name} refused", r.stderr)
+                    self.assertIn(says, r.stderr)
+                    self.assertIn("outside A-Za-z0-9._/-", r.stderr)
+            ok = subprocess.run(["bash", "-c", funcs + '\nsafe_path "$1" "$2"', "_", name, "/srv/a-b/c_d.1"],
+                                capture_output=True, text=True, timeout=30)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+        code = "\n".join(_code(script))
+        for call in ('safe_path "the checkout" "$REPO"', 'safe_path "--env" "$ENV_FILE"',
+                     'safe_path "--recipes-root" "$RECIPES_ROOT"', 'safe_path "NODE_DIR" "$NODE_DIR"'):
+            self.assertEqual(code.count(call), 1, f"one check of each path: {call}")
+        self.assertLess(code.index('RECIPES_ROOT="$(cd "$RECIPES_ROOT" && pwd)"'),
+                        code.index('safe_path "--recipes-root"'), "the root is checked as resolved — what is rendered")
+
+    def test_the_installer_refuses_a_newline_in_its_env_and_recipes_root_arguments_before_anything_is_touched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            good = Path(tmp) / "recipes"
+            good.mkdir()
+            bad = Path(tmp) / "a\nb"
+            bad.mkdir()
+            for args, name in ((["--recipes-root", str(bad)], "--recipes-root"),
+                               (["--recipes-root", str(good), "--env", str(bad / "x.env")], "--env")):
+                with self.subTest(name=name):
+                    r = subprocess.run(["bash", str(SA / "install-node-applier.sh"), "--cluster", "gui", *args],
+                                       capture_output=True, text=True, timeout=30,
+                                       env={"PATH": "/usr/bin:/bin", "HOME": tmp})
+                    self.assertNotEqual(r.returncode, 0)
+                    self.assertIn(f"{name} refused", r.stderr)
+                    self.assertIn("a newline", r.stderr)
 
     def test_the_installer_refuses_without_a_cluster_before_anything_is_touched(self):
         r = subprocess.run(["bash", str(SA / "install-node-applier.sh")], capture_output=True, text=True, timeout=30,

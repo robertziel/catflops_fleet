@@ -1,7 +1,10 @@
 #!/bin/sh
 # RED proof per rule: break ONE guard in a scratch copy, run its tests, expect them to FAIL.
-# Run: docker run --rm -v "$PWD":/src:ro vllm-power:test sh /src/tests/mutations.sh
+# Run: docker run --rm -v "$PWD":/src:ro fleet-power:test sh /src/tests/mutations.sh
 set -u
+# ONLY in the container, on the read-only mount: run anywhere else, the scratch copy fails and each mutation would be
+# written into the checkout it was started from.
+[ -f /src/fleet_power/app.py ] || { echo "mutations.sh runs in the image with the checkout at /src (see the Run line)" >&2; exit 2; }
 fail=0
 m() {  # m <name> <file> <python-literal-old> <python-literal-new> <pytest -k expr>
   rm -rf /tmp/m && cp -r /src /tmp/m && cd /tmp/m
@@ -37,6 +40,16 @@ m single_use    fleet_power/app.py 'self.tokens.pop(token, None)' 'pass' 'single
 m expiry        fleet_power/app.py 't["exp"] <= now or ' '' 'expires'
 m token_user    fleet_power/app.py ' or t["user"] != ctx["user"]' '' 'bound_to_the_user'
 m cluster_ack   fleet_power/app.py 'and data.get("ack_cluster") is not True:' 'and False:' 'cluster'
+m placed_by_every_box fleet_power/app.py 'strangers = [b for b in named if b not in self.boxes]' 'strangers = [] if set(named) & set(self.boxes) else named' 'partly'
+m classic_server_read fleet_power/__main__.py '"running" if b.get("live") is True else' '"off" if b.get("live") is True else' 'classic'
+m classic_probe_miss_is_off fleet_power/__main__.py '"running" if b.get("live") is True else "off" if b.get("parked") is True else None' '"running" if b.get("live") is True else "off" if b.get("live") is False or b.get("parked") is True else None' 'classic'
+m classic_unread_is_off fleet_power/__main__.py '"off" if b.get("parked") is True else None' '"off"' 'classic'
+m declared_holder_read fleet_power/__main__.py 'if d.get("holding") is not False:' 'if False:' 'declared'
+m declared_holding_unstated_is_free fleet_power/__main__.py 'if d.get("holding") is not False:' 'if d.get("holding"):' 'not_plainly_false'
+m refusal_plural fleet_power/app.py 'f"servers {' 'f"server {' 'names_every_server'
+m declared_required fleet_power/__main__.py 'if not isinstance(declared, list):' 'if False:' 'declared'
+m state_words_cut fleet_power/app.py 'return text if len(text) <= DETAIL_MAX else text[:DETAIL_MAX - 1] + "…"' 'return text' 'cut or short_line'
+m classic_unplaced_said fleet_power/app.py 'return "the gateway names no box for it"' 'return ""' 'classic or cannot_place'
 m rate_box      fleet_power/app.py 'if last is not None and now - last < window:' 'if False:' 'per_box'
 m rate_confirm  fleet_power/app.py 'if not allowed:' 'if False:' 'confirm_requests'
 m audit         fleet_power/app.py 'f.write(line + "\n")' 'pass' 'audit'

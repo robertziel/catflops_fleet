@@ -85,7 +85,7 @@ def test_every_engine_timeout_stays_inside_the_lbs_search_deadline(settings, eng
     docker-compose.yml). SearXNG waits for the slowest SELECTED engine, capped by
     `outgoing.max_request_timeout` — so both have to be under it, or the LB gives up on a
     search that was still coming."""
-    deadline = Config().search_timeout_s
+    deadline = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="").search_timeout_s
     outgoing = settings["outgoing"]
     cap = outgoing["max_request_timeout"]
     assert outgoing["request_timeout"] <= cap < deadline

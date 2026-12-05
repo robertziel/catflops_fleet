@@ -29,7 +29,11 @@ from vllm_lb.recorder import FlightRecorder
 #: Exactly the top-level fields of today's broadcast that a gateway reads, plus the recorder's.
 WIRE = {"sampled_at", "host", "cpu_percent", "ram_percent", "ram_used_mb", "ram_total_mb", "swap_used_mb", "gpus",
         "cpu_per_core", "deep", "containers", "containers_total",
-        "rdma", "kernel", "disks", "disks_why", "models", "models_why"}       # box health
+        "rdma", "kernel", "disks", "disks_why", "models", "models_why",       # box health
+        "sig"}                                                                # its HMAC (fleet_telemetry/signing.py)
+
+#: The senders' shared HMAC secret these envelopes are signed with (fleet_telemetry/signing.py).
+SECRET = "s" * 40
 
 
 class Fixed:
@@ -67,15 +71,16 @@ def apu_sampler(tmp_path, *, network="host", containers=None, gpu=None, rdma=Non
 
 def collector(host: str, cards: tuple[str, ...], platform: str) -> HwCollector:
     listed = ", ".join(f"{{index: {i}, type: {k}, serves: false}}" for i, k in enumerate(cards))
-    fleet = parse_fleet(f"panel: {{style: vibe}}\nboxes:\n  box: {{hostname: '{host}', platform: {platform}, cards: [{listed}]}}\n"
-                        "clusters: {}\nbackends: {}\n", "fleet.yml")
-    return HwCollector(Config(hw_hosts=dict(fleet.hw_hosts), fleet=fleet))
+    fleet = parse_fleet(f"panel: {{style: vibe}}\ngateway: {{box: box}}\nmemory_free: {{ram_gib: 5, vram_gib: 0.5}}\nbox_groups: {{box: {{boxes: [box]}}}}\nboxes:\n  box: {{hostname: '{host}', platform: {platform}, cards: [{listed}]}}\n"
+                        "servers: {}\nload_balancers: {}\n", "fleet.yml")
+    return HwCollector(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", hw_hosts=dict(fleet.hw_hosts), fleet=fleet,
+                              hw_secret=SECRET))
 
 
 # ── the wire ──────────────────────────────────────────────────────────────────
 
 def test_the_wire_keeps_the_fields_the_gateway_reads_and_adds_the_recorders(tmp_path):
-    env = json.loads(envelope(apu_sampler(tmp_path).sample(), host="box-c-host", now=1_761_840_000.0))
+    env = json.loads(envelope(apu_sampler(tmp_path).sample(), host="box-c-host", now=1_761_840_000.0, secret=SECRET))
     assert set(env) == WIRE
     assert env["host"] == "box-c-host" and env["sampled_at"] == "2025-10-30T16:00:00+00:00"
     assert (env["cpu_percent"], env["cpu_per_core"]) == (15.0, [9.0, 10.0])
@@ -86,7 +91,7 @@ def test_the_wire_keeps_the_fields_the_gateway_reads_and_adds_the_recorders(tmp_
 
 
 def test_the_gateway_tiles_read_the_new_sender_as_they_read_the_old(tmp_path):
-    payload = envelope(apu_sampler(tmp_path).sample(), host="box-c-host", now=1_761_840_000.0)
+    payload = envelope(apu_sampler(tmp_path).sample(), host="box-c-host", now=1_761_840_000.0, secret=SECRET)
     c = collector("box-c-host", ("radeon8060s",), "linux/amd64")
     box = c.ingest_and_snapshot(payload)
     assert c.received == 1 and c.ignored == c.dropped == 0
@@ -96,7 +101,7 @@ def test_the_gateway_tiles_read_the_new_sender_as_they_read_the_old(tmp_path):
 
 def test_a_unified_memory_cards_na_memory_is_none_on_the_wire_and_the_tile_shows_the_ram(tmp_path):
     s = apu_sampler(tmp_path, gpu=NvidiaSmi(run=nvidia_run(NVIDIA_UNIFIED, NVIDIA_UNIFIED_HEADROOM))).sample()
-    env = json.loads(envelope(s, host="box-a-host", now=0.0))
+    env = json.loads(envelope(s, host="box-a-host", now=0.0, secret=SECRET))
     assert env["gpus"] == [{"id": 0, "use_pct": 96, "vram_used_mb": None, "vram_total_mb": None}], \
         "[N/A] is no reading — not the 0 the old sender invented"
     box = collector("box-a-host", ("gb10",), "linux/arm64").ingest_and_snapshot(json.dumps(env))
@@ -106,7 +111,7 @@ def test_a_unified_memory_cards_na_memory_is_none_on_the_wire_and_the_tile_shows
 # ── the recorder's figures ────────────────────────────────────────────────────
 
 def test_the_recorder_reads_every_figure_this_box_exposes(tmp_path):
-    env = json.loads(envelope(apu_sampler(tmp_path).sample(), host="h", now=0.0))
+    env = json.loads(envelope(apu_sampler(tmp_path).sample(), host="h", now=0.0, secret=SECRET))
     r = FlightRecorder()
     r.ingest("box", env, 100.0)
     nxt = json.loads(json.dumps(env))
@@ -142,7 +147,7 @@ def test_a_failing_reader_is_its_figures_reason_and_the_rest_still_flows(tmp_pat
 
 def test_containers_top_n_by_ram_with_the_whole_count_and_the_datagram_stays_small(tmp_path):
     s = apu_sampler(tmp_path, containers=Fixed("cgroup v2", many(200))).sample()
-    payload = envelope(s, host="h", now=0.0)
+    payload = envelope(s, host="h", now=0.0, secret=SECRET)
     w = json.loads(payload)
     assert len(w["containers"]) == figures.SENT_CONTAINERS and w["containers"][0]["ram_mb"] == 200
     assert w["containers_total"] == {"count": 200, "ram_mb": sum(range(1, 201))}

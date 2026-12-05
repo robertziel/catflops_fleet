@@ -17,7 +17,7 @@ from vllm_lb.config import Config
 from vllm_lb.probe import parse_metrics, parse_sglang_metrics, parse_vllm_metrics, probe_backend
 from vllm_lb.state import CLUSTER, Backend
 
-CFG = Config(probe_timeout_s=0.5)
+CFG = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", probe_timeout_s=0.5)
 
 #: The shape a vLLM nightly publishes (2026-10-11, a one-GPU node: fp8 KV cache, a hybrid model's block size).
 CACHE_CONFIG = (

@@ -66,3 +66,46 @@ def test_a_write_that_fails_leaves_the_old_file_whole_and_no_temporary_file(tmp_
     monkeypatch.undo()
     assert json.loads(path.read_text()) == {"old": True}
     assert [p.name for p in tmp_path.iterdir()] == ["switch.json"]
+
+
+# ── write_bytes: the fleet file's write (vllm_lb/fleet_store.py) ─────────────────────────────────────────────────────
+
+from vllm_lb.atomic import write_bytes  # noqa: E402 — the section's own import
+
+
+def test_write_bytes_keeps_the_owner_and_mode_it_is_given(tmp_path):
+    """The gateway runs as root in its container; the fleet file is the operator's (uid 1000, 0644 on the host). A
+    replacement created by root would hand the operator a root-owned file they cannot edit — so the new file takes
+    the owner and mode the caller names (the old file's) BEFORE it takes the name: no moment shows a root file."""
+    path = tmp_path / "fleet.yml"
+    path.write_bytes(b"old\n")
+    os.chown(path, 1000, 1000)
+    os.chmod(path, 0o644)
+    write_bytes(str(path), b"new\n", owner=(1000, 1000), mode=0o644)
+    st = os.stat(path)
+    assert path.read_bytes() == b"new\n"
+    assert (st.st_uid, st.st_gid, st.st_mode & 0o7777) == (1000, 1000, 0o644)
+    assert [p.name for p in tmp_path.iterdir()] == ["fleet.yml"], "no temporary file is left"
+
+
+def test_write_bytes_that_dies_before_the_rename_leaves_the_old_file_whole(tmp_path, monkeypatch):
+    path = tmp_path / "fleet.yml"
+    path.write_bytes(b"old\n")
+
+    def crash(src, dst):
+        raise OSError(5, "the process died here")
+    monkeypatch.setattr(os, "replace", crash)
+    with pytest.raises(OSError):
+        write_bytes(str(path), b"new\n")
+    monkeypatch.undo()
+    assert path.read_bytes() == b"old\n"
+    assert [p.name for p in tmp_path.iterdir()] == ["fleet.yml"], "the half-done temporary file is removed"
+
+
+def test_write_json_is_write_bytes_of_its_json(tmp_path, monkeypatch):
+    """ONE atomic write (DRY): write_json is write_bytes of the document's JSON."""
+    import vllm_lb.atomic as atomic
+    seen = []
+    monkeypatch.setattr(atomic, "write_bytes", lambda path, data, **kw: seen.append((path, data)))
+    atomic.write_json(str(tmp_path / "s.json"), {"a": 1})
+    assert seen == [(str(tmp_path / "s.json"), b'{"a": 1}')]

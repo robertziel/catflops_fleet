@@ -35,12 +35,6 @@ body:not(.ly-editing) .ly-col.ly-empty, body:not(.ly-editing) .ly-row.ly-empty {
 .ly-slot .tabpanel { padding: var(--gap) 0 0; }
 .ly-slot > .queued .strip:last-child { margin-bottom: 0; }
 
-/* The + tab (clusters.js): the page is hidden but the tabs, the header, the alert and the dialogs — unless the
-   operator is arranging, when every tile must stay in reach. */
-body[data-tab="add"]:not(.ly-editing) .ly-slot:not([data-ly="tabs"]),
-body[data-tab="add"]:not(.ly-editing) #layout-hidden,
-body[data-tab="add"]:not(.ly-editing) #layout-tools { display: none; }
-
 /* ── an element the layout names and the panel lacks: a visible tile, never a quiet drop ────────── */
 .ly-unknown-body {
   padding: .55rem .8rem; font-size: var(--fs-82); color: var(--ink-dim);

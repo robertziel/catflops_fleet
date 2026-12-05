@@ -3,13 +3,15 @@
 Two sources, and the difference between them is usually the question:
 
 * `vllm_lb/library` (mounted read-only) - the fleet's own record, split three ways since 2026-10-30:
-  models.json (what each checkpoint is: limits, quant, architectures), recipes.json (the engine, its
-  build, the launch arguments) and measurements.json (memory, tuned input, and the **calibration**
-  line naming the run each figure was measured on, keyed by the engine x accelerator x TP it covers).
+  models.json (what each checkpoint is: limits, quant, architectures), the recipes root's <model-id>/recipe.yml (the engine,
+  its build, the launch arguments, and per hardware shape — `targets.<boxes>x-<type>` — the stated settings
+  for every knob with each one's source; recipes.json until 2026-12-03) and measurements.json (memory and
+  the **calibration** line naming the run each figure was measured on, keyed by the engine x accelerator x
+  TP it covers; the tuned input moved out of it into the recipe targets on 2026-12-03).
   Merged here by model id, as the LB's own `catalog.document` does minus the deployment's folders.
   The IMAGE a profile runs is resolved per deployment (the LB's image matrix): /lb/status has it.
   That is the recorded configuration and it survives the cluster being off.
-* `GET /lb/status` -> `cluster.{effective,desired,defaults,recommended,limits}` - what the LB has
+* `GET /lb/status` -> `server.{effective,desired,defaults,recommended,limits}` - what the LB has
   right now. Absent when the LB is down, which is reported rather than raised.
 """
 from __future__ import annotations
@@ -17,24 +19,48 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .readonly import Sources, SourceUnavailable, read_json
+from .readonly import Sources, SourceUnavailable, list_files, read_json, read_yaml
+
+#: The recipe key `launch.fleet: true` — the fleet file's server entry runs it (lb/vllm_lb/recipes.py FLEET_LAUNCH).
+FLEET_LAUNCH = "fleet"
 
 BYTES_PER_GIB = 1024 ** 3
 
 
-#: The library's files, each with the list it holds.
-LIBRARY_FILES = (("models.json", "models"), ("recipes.json", "recipes"), ("measurements.json", "measurements"))
+#: The library's JSON files, each with the list it holds.
+LIBRARY_FILES = (("models.json", "models"), ("measurements.json", "measurements"))
+
+
+def _recipes(src: Sources) -> list[dict[str, Any]]:
+    """Every recipe file under the recipes root (`src.recipes`, USAGE_MCP_RECIPES: the gateway's LB_RECIPES_ROOT,
+    mounted read-only — one <model-id>/recipe.yml directory a model; the LB's vllm_lb/recipes.py checks them, read here
+    as data). A flat <model-id>.yml left there is refused, as the LB refuses it (retired 2026-12-04). A file that is
+    not a mapping naming its model is refused: a recipe read as nothing would show its model with no launch, which
+    looks like a model the fleet cannot run."""
+    out = []
+    flat = list_files(Path(src.recipes), "*.yml", src)
+    if flat:
+        raise SourceUnavailable(f"{flat[0]} is a retired flat recipe: a recipe is <model-id>/recipe.yml")
+    for path in list_files(Path(src.recipes), "*/recipe.yml", src):
+        doc = read_yaml(path, src)
+        if not isinstance(doc, dict) or not doc.get("model"):
+            raise SourceUnavailable(f"{path} is not a recipe: no `model`")
+        out.append(doc)
+    if not out:
+        raise SourceUnavailable(f"{src.recipes} holds no recipe")
+    return out
 
 
 def load(src: Sources) -> dict[str, Any]:
-    """The library merged into one row a model: its facts, its recipe's launch (with the measured tuned input and
-    overhead), its node engine, its memory and engine memory, and what that measurement covers."""
+    """The library merged into one row a model: its facts, its recipe's launch (with the measured overhead), its
+    recipe's targets, its node engine, its memory and engine memory, and what that measurement covers."""
     parts = {}
     for name, key in LIBRARY_FILES:
         doc = read_json(Path(src.catalog) / name, src)
         if not isinstance(doc, dict) or not isinstance(doc.get(key), list):
             raise SourceUnavailable(f"{src.catalog} is not a model library: {name} holds no `{key}` list")
         parts[key] = doc[key]
+    parts["recipes"] = _recipes(src)
     recipes = {r.get("model"): r for r in parts["recipes"] if isinstance(r, dict)}
     measured = {r.get("model"): r for r in parts["measurements"] if isinstance(r, dict)}
     rows = []
@@ -43,9 +69,15 @@ def load(src: Sources) -> dict[str, Any]:
             continue
         row = dict(m)
         recipe, meas = recipes.get(m.get("id")) or {}, measured.get(m.get("id")) or {}
+        # `launch.fleet: true` (the fleet file's server entry runs it) is no serving mode: shown beside the launch as
+        # `fleet_launch` (lb/vllm_lb/recipes.py FLEET_LAUNCH).
+        given = dict(recipe.get("launch") or {})
+        if FLEET_LAUNCH in given:
+            row["fleet_launch"] = given.pop(FLEET_LAUNCH)
         launch = {mode: {**(p or {}), **((meas.get("launch") or {}).get(mode) or {})}
-                  for mode, p in (recipe.get("launch") or {}).items()}
+                  for mode, p in given.items()}
         row["launch"] = launch
+        row["targets"] = recipe.get("targets") or {}
         for k in ("node_engine",):
             if k in recipe:
                 row[k] = recipe[k]
@@ -93,8 +125,6 @@ def shape_one(entry: dict[str, Any]) -> dict[str, Any]:
             "speculative_method": _s(spec.get("method")) or _s(launch.get("speculative_method")) or None,
             "num_speculative_tokens": _n(spec.get("num_speculative_tokens"))
                                       or _n(launch.get("num_speculative_tokens")),
-            "kv_cache_memory_gib": _div(_n(launch.get("kv_cache_memory")), BYTES_PER_GIB),
-            "ple_replicate": launch.get("ple_replicate"),
             "engine_args": launch.get("engine_args") if isinstance(launch.get("engine_args"), (list, dict)) else None,
         },
         "memory": {
@@ -107,7 +137,20 @@ def shape_one(entry: dict[str, Any]) -> dict[str, Any]:
             "calibrated_batched_tokens": _n(mem.get("calibrated_batched_tokens")),
             "calibration": _s(mem.get("calibration")) or None,
         },
+        "targets": {name: _target(t) for name, t in (entry.get("targets") or {}).items() if isinstance(t, dict)},
     }
+
+
+def _target(t: dict[str, Any]) -> dict[str, Any]:
+    """One recipe target as the recipe states it: where it runs, and the settings with their sources (settings null:
+    the target says in `source` why it has none). kv_cache_memory is also given in GiB, the unit the rest reads in."""
+    settings = t.get("settings") if isinstance(t.get("settings"), dict) else None
+    out = {k: t.get(k) for k in ("type", "boxes", "cards_per_box", "link", "variant", "estimated")}
+    out["settings"] = dict(settings) if settings is not None else None
+    if settings is not None:
+        out["kv_cache_memory_gib"] = _div(_n(settings.get("kv_cache_memory")), BYTES_PER_GIB)
+    out["source"] = t.get("source")
+    return out
 
 
 def shape_live(cluster: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -125,6 +168,12 @@ def shape_live(cluster: dict[str, Any] | None) -> dict[str, Any] | None:
         "limits": _plain(cluster.get("limits")),
         "clamp": _s(cluster.get("clamp")) or None,
     }
+
+
+def shape_live_servers(doc: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """What the LB holds right now for EACH server (`/lb/status` `servers`), by name; {} when it names none."""
+    views = (doc or {}).get("servers")
+    return {str(n): shape_live(v) for n, v in views.items() if isinstance(v, dict) and v} if isinstance(views, dict) else {}
 
 
 _LIVE_KEYS = ("mode", "model_choice", "generation", "max_num_seqs", "max_num_batched_tokens",

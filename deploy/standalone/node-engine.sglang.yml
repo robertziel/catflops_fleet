@@ -26,13 +26,13 @@ services:
       - sglang-serve
     command:
       - --model-path
-      - "/models/${EDGE_NODE_MODEL:?set in deploy/standalone/.env}"
+      - "/models/${EDGE_NODE_MODEL:?set EDGE_NODE_MODEL in the node's env file (an --env-file of this compose)}"
       - --served-model-name
-      - "${EDGE_NODE_SERVED_NAME:?set in deploy/standalone/.env}"
+      - "${EDGE_NODE_SERVED_NAME:?set EDGE_NODE_SERVED_NAME in the node's env file (an --env-file of this compose)}"
       - --context-length
-      - "${EDGE_NODE_MAX_MODEL_LEN:?set in deploy/standalone/.env}"
+      - "${EDGE_NODE_MAX_MODEL_LEN:?set EDGE_NODE_MAX_MODEL_LEN in the node's env file (an --env-file of this compose)}"
       - --max-running-requests
-      - "${EDGE_NODE_MAX_NUM_SEQS:?set in deploy/standalone/.env}"
+      - "${EDGE_NODE_MAX_NUM_SEQS:?set EDGE_NODE_MAX_NUM_SEQS in the node's env file (an --env-file of this compose)}"
       - --host
       - 0.0.0.0
       - --port

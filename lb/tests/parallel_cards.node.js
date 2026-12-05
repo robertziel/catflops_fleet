@@ -1,5 +1,5 @@
 /* EACH CLUSTER'S CARD IS ITS OWN (worklog/parallel-clusters.md; AUDIT-02 P0/P1): with two clusters in the run, every
- * figure on a cluster backend's card is read off THAT backend's cluster view (`clusterViewOf`, by `b.cluster`) — never
+ * figure on a cluster backend's card is read off THAT backend's cluster view (`clusterViewOf`, by `b.server`) — never
  * off the SELECTED one (`theCluster`), which is the detail card's alone:
  *
  *   1. the model line: TP, label and engine — the gui node is not the pair's "MoE NVFP4 · TP=2";
@@ -50,18 +50,18 @@ const PAIR_TOPO = { tp: 2, boxes: ['pair-a', 'pair-b'], control: 'ssh', why: '',
 const GUI_TOPO = { tp: 1, boxes: ['node-c'], control: 'local', why: '', steps: ['load', 'warm up', 'serve'] };
 const pair = { configured: true, name: 'pair', state: 'running', held: true, max_depth: 8, topology: PAIR_TOPO,
   desired: { mode: 'cluster', model_choice: 'm' }, effective: { generation: 9, model_choice: 'm', max_num_seqs: 8,
-    max_model_len: 262144 }, switch: '/lb/clusters/pair',
+    max_model_len: 262144 }, switch: '/lb/servers/pair',
   loaded_model: { served_name: 'M', label: 'Pair Model · MoE NVFP4', max_model_len: 262144 }, boxes: {}, models: [] };
 const gui = { configured: true, name: 'gui', state: 'running', held: true, max_depth: 4, topology: GUI_TOPO,
   desired: { mode: 'cluster', model: 'gui-row' }, effective: { max_num_seqs: 4, max_model_len: 32768 },
-  switch: '/lb/clusters/gui', applier: { listening: true }, declared: { model_choice: 'gui-row', launch: {} },
+  switch: '/lb/servers/gui', applier: { listening: true }, declared: { model_choice: 'gui-row', launch: {} },
   loaded_model: { served_name: 'org/gui-2b', label: null, max_model_len: 32768 }, boxes: {},
   models: [{ id: 'gui-row', served_name: 'org/gui-2b', label: 'GUI agent 2B · VL' }] };
-const backend = (url, cluster, served, over) => Object.assign({ kind: 'cluster', url, live: true, cluster, running: 0,
+const backend = (url, cluster, served, over) => Object.assign({ kind: 'cluster', url, live: true, server: cluster, running: 0,
   waiting: 0, inflight: 0, depth_known: true, served_models: [served], max_model_len: 32768, history: {},
   throughput: { source: 'metrics', generated: { tok_s: 0 }, prompt: {}, engine_totals: {} } }, over || {});
-const status = (over) => Object.assign({ now: NOW, cluster: { configured: false, clusters: ['pair', 'gui'] },
-  clusters: { pair, gui }, backends: [backend('http://192.0.2.10:8100', 'pair', 'M'),
+const status = (over) => Object.assign({ now: NOW, server: { configured: false, servers: ['pair', 'gui'] },
+  servers: { pair, gui }, backends: [backend('http://192.0.2.10:8100', 'pair', 'M'),
     backend('http://198.51.100.20:8000', 'gui', 'org/gui-2b')], leases: [], hardware: {}, broker: { enabled: false },
   config: {}, models: { cluster: [{ id: 'm', served_name: 'M', label: 'Pair Model · MoE NVFP4' }], classic: [] },
   queue: { backends: {} } }, over || {});
@@ -98,12 +98,12 @@ const status = (over) => Object.assign({ now: NOW, cluster: { configured: false,
 
 // 4. a starting second cluster is a card before it answers
 {
-  const s = status({ clusters: { pair, gui: Object.assign({}, gui, { state: 'starting', held: false }) } });
+  const s = status({ servers: { pair, gui: Object.assign({}, gui, { state: 'starting', held: false }) } });
   s.backends[1].live = false;
-  ok(api.visibleBackends(s).some((b) => b.cluster === 'gui'), 'the starting gui head is shown');
-  const off = status({ clusters: { pair, gui: Object.assign({}, gui, { state: 'off', held: false }) } });
+  ok(api.visibleBackends(s).some((b) => b.server === 'gui'), 'the starting gui head is shown');
+  const off = status({ servers: { pair, gui: Object.assign({}, gui, { state: 'off', held: false }) } });
   off.backends[1].live = false;
-  ok(!api.visibleBackends(off).some((b) => b.cluster === 'gui'), 'an off, silent one is not');
+  ok(!api.visibleBackends(off).some((b) => b.server === 'gui'), 'an off, silent one is not');
 }
 
 // 6. the detail card's head: the selected cluster's name, reset on every render
@@ -119,26 +119,26 @@ const status = (over) => Object.assign({ now: NOW, cluster: { configured: false,
 // 8. one word for max_num_seqs on the page: "seats" (the queue's), never "seqs" beside it (AUDIT-02 P2)
 ok(!/\$\{seqs\} seqs/.test(src), 'the model line says seats, as the queue does');
 
-// 9. EACH SERVER'S OWN FIGURES (/lb/status.clusters[name], 2026-10-20): its throughput target and saturation are read
+// 9. EACH SERVER'S OWN FIGURES (/lb/status.servers[name], 2026-10-20): its throughput target and saturation are read
 //    off ITS view (`figureOf`), never the top-level alias and never the selected server's
 {
-  const s = status({ clusters: { pair: Object.assign({}, pair, { throughput_target: { gen_tok_s: 150 },
+  const s = status({ servers: { pair: Object.assign({}, pair, { throughput_target: { gen_tok_s: 150 },
     saturation: { verdict: 'pair-sat' } }), gui: Object.assign({}, gui, { throughput_target: { gen_tok_s: 40 },
     saturation: { verdict: 'gui-sat' } }) }, throughput_target: null, saturation: null });
   api.select('pair');
   ok(api.targetOf(s, backend('http://g', 'gui', 'org/gui-2b'), 'gen_tok_s').target === 40, "gui's tile aims at gui's rate");
   ok(api.targetOf(s, backend('http://p', 'pair', 'M'), 'gen_tok_s').target === 150, "the pair's at the pair's");
   ok(api.figureOf(s, gui, 'saturation') === null, 'a view without the figure has none — never another server\'s');
-  ok(api.figureOf(s, s.clusters.gui, 'saturation').verdict === 'gui-sat', "gui's saturation is gui's");
+  ok(api.figureOf(s, s.servers.gui, 'saturation').verdict === 'gui-sat', "gui's saturation is gui's");
   ok(api.figureOf({ saturation: { verdict: 'one' } }, {}, 'saturation').verdict === 'one',
     'a document from before names: the one engine\'s top-level figure');
   ok(!/renderOneClusterOnly|one_cluster_only/.test(src), 'nothing is published empty for being one engine\'s');
   // the Saturation section's tokens (GENERATED, PREFILL / REQUEST) are the SELECTED server's head's (live 2026-10-20:
   // the gui tab showed the pair's 56 tok/s and 2,610 tok/s)
   api.select('gui');
-  ok((api.clusterBackend(s) || {}).cluster === 'gui', `gui's tab reads gui's head: ${(api.clusterBackend(s) || {}).cluster}`);
+  ok((api.clusterBackend(s) || {}).server === 'gui', `gui's tab reads gui's head: ${(api.clusterBackend(s) || {}).server}`);
   api.select('pair');
-  ok((api.clusterBackend(s) || {}).cluster === 'pair', "the pair's tab, the pair's head");
+  ok((api.clusterBackend(s) || {}).server === 'pair', "the pair's tab, the pair's head");
 }
 
 // 11. A LOCAL NODE THAT RESERVES draws reserve and drain as the pair does, off its view (`topology.steps`, its box's
@@ -186,8 +186,8 @@ ok(!/\$\{seqs\} seqs/.test(src), 'the model line says seats, as the queue does')
   // Both run: a column each (operator, 2026-12-01: "two columns with stats and queue per server"), the selected one's first.
   ok(upper.indexOf('org/gui-2b') >= 0 && upper.indexOf('Pair Model') > upper.indexOf('org/gui-2b'), `gui's card, then the pair's: ${upper.slice(0, 200)}`);
   const alone = status();
-  Object.entries(alone.clusters).forEach(([n, c]) => { if (n !== 'gui') c.state = 'off'; });
-  alone.backends.forEach((b) => { if (b.kind === 'cluster' && b.cluster !== 'gui') b.live = false; });
+  Object.entries(alone.servers).forEach(([n, c]) => { if (n !== 'gui') c.state = 'off'; });
+  alone.backends.forEach((b) => { if (b.kind === 'cluster' && b.server !== 'gui') b.live = false; });
   api.renderServers(alone);
   ok(/org\/gui-2b/.test(byId('lb-servers').innerHTML) && !/Pair Model/.test(byId('lb-servers').innerHTML), 'the other off: gui alone');
   api.select(null);

@@ -62,7 +62,7 @@ The API (all under `/power/`):
 |---|---|
 | `GET /power/button.js` | the control script (`application/javascript`, `nosniff`) |
 | `GET /power/api/state` | each box: `on` / `off` / `powering_off` / `waking` / `wake_timeout` (a TCP probe of its sshd) |
-| `POST /power/api/confirm` `{box, action}` | a single-use token, bound to user + box + action, that lasts 120 s. Also returns the consequences, the cluster state, `needs_cluster_ack`, and `needs_hold` / `hold_ms` (1000 for a power action, `null` for a clock one) |
+| `POST /power/api/confirm` `{box, action}` | a single-use token, bound to user + box + action, that lasts 120 s. Also returns the consequences, the servers' state (`cluster`: `state`, `boxes`, and `servers` — each with its state and boxes), `needs_cluster_ack`, and `needs_hold` / `hold_ms` (1000 for a power action, `null` for a clock one) |
 | `POST /power/api/execute` `{token, held_ms, ack_cluster}` | runs the action. **For a power action** the button must have been pressed and held for 1 s: `held_ms` ≥ 1000 (the client's own measurement), AND the token must be at least 1 s old when execute arrives — the server's own check, so a script cannot skip the wait. Either refusal (400 `hold_too_short` / `too_soon`) leaves the token usable. `ack_cluster: true` is required to power off a GB10 box while the cluster runs, or while its state is unknown |
 
 The actions (`action` above), each with its own key and forced command on the box:
@@ -104,7 +104,7 @@ is not the operator's; someone who steals the service's ssh key; a replayed or d
 | B6 | service → box (ssh) | the box's host key; the service's key | `StrictHostKeyChecking=yes` with a pinned `known_hosts` (fingerprints matched against `~/.ssh/known_hosts`); `-F none`, `IdentitiesOnly`, no agent, no forwarding, `BatchMode` |
 | B7 | ssh key → root on the box | **only** `systemctl poweroff`, and on a GB10 box `nvidia-smi -lgc 300,2200` / `-lgc 300,2300` / `-rgc` | `authorized_keys`: one line per action, `restrict,from="<box-c's cable address>",command="sudo -n <that one command>"` — the action IS the key, so a client chooses neither the command nor the frequency, and one cap's key cannot set the other's. `sudoers.d/fleet-power` lists exactly those argv (the comma escaped: `-lgc 300\,2200`). The `fleet-power` user has no password (`*`). Proven on a fake box built by the real `host-setup.sh`: a hostile command still runs only the forced one; `-W` forwarding, a pty, `reboot`, `poweroff --force`, `/bin/sh`, `nvidia-smi -lgc 300,3000`, `-lgc 300,2250`, `nvidia-smi -i 0 -lgc 300,2200`, `nvidia-smi -r`, a bare `nvidia-smi`, a different source address and another key are all refused |
 | B8 | the service container | its own files only | uid 1000, `read_only`, `cap_drop: ALL`, `no-new-privileges`. WoL is an unprivileged UDP broadcast. The keys are mounted read-only from `~/.config/fleet-power/keys` (700/600, not in git) |
-| B9 | the service ← vllm-lb | the cluster state (read-only `GET /lb/status`) | an unreadable state counts as "running" (the tick is required). The service never calls the LB's control API |
+| B9 | the service ← vllm-lb | every server's state and the boxes it runs on (read-only `GET /lb/status`: `servers`; `declared` — a server outside this run that holds its boxes; each classic server's `backends[]` row — its `server`, `box`, `live` and `parked`) | a power-off needs the tick when a server that is not off runs on the box, whether or not the inventory marks it `in_cluster`. Not off means: a server of the run in any state but off / failed / stopped; a declared server outside the run whose stored switch is on (`holding`); a classic server unless the gateway states it off (`parked` and not answering) — one unanswered probe (`live: false`) is unknown, and unknown counts as running. A server is PLACED only when it names a box and every box it names is in this inventory; a server that is not off and cannot be placed holds every `in_cluster` box, and the dialog says so by name. A status that cannot be read, or lacks `servers` or `declared`, holds every `in_cluster` box too. A box that is not `in_cluster` is held only by a server that names it. What the gateway says of a server reaches the client cut to 600 characters. The inventory's box names are the gateway's (the fleet file's `boxes`). The service never calls the LB's control API |
 | B10 | the service → vllm-lb | each executed action's facts (box, action, result, user, dry run, rc) | `POST /lb/events` (POWER_LB_EVENTS, required or `none`): the LB accepts kind `power.action` only, a JSON body ≤ 4096 bytes, from inside its trust boundary (no X-Vllm-Role; loopback Host — this container is `network_mode: host` and the LB publishes 127.0.0.1:8010). Posted on a thread of its own after the action and its audit line: a dead LB never delays or fails an action; a failed post is a log line, never retried. Nothing the LB answers changes what this service does |
 
 **Residual risks (accepted, stated):**
@@ -135,7 +135,7 @@ Everything that is yours lives in `power/.env` (gitignored), and every variable 
 |---|---|---|
 | `POWER_ORIGINS` | every request is refused | the page's public origin (the CSRF check) |
 | `POWER_ALLOWED_HOSTS` | the service does not start, naming it | the Host names it answers to beyond its loopback names: the name the edge's nginx presents (no port behind `proxy_set_header Host $host`), or `loopback`; any other Host is 421 (`fleet_power/host_guard.py`, the DNS-rebinding guard) |
-| `POWER_BOXES` | no box may be acted on; a malformed value stops the service at boot | JSON array: the machines, their cable addresses, Wake-on-LAN, the panel's wording, and each GPU box's `default_gpu_clock_mhz` (2200 / 2300, or absent = released; any other value, or one on a box without `gpu_clock: true`, stops the service at boot) |
+| `POWER_BOXES` | no box may be acted on; a malformed value stops the service at boot | JSON array: the machines, their cable addresses, each box's `ssh_port` and `ssh_user` (required, no default; one starting with `-` is refused), Wake-on-LAN, the panel's wording, and each GPU box's `default_gpu_clock_mhz` (2200 / 2300, or absent = released; any other value, or one on a box without `gpu_clock: true`, stops the service at boot) |
 | `POWER_DRY_RUN` | `1` (dry run) | `0` = live: the forced command really powers off |
 
 The public inventory (`POWER_BOXES`) is read by `fleet_power/boxes.py`; the keys the boxes trust are read
@@ -190,10 +190,12 @@ including refusals, and one per automatic clock apply/release (`event: "reconcil
 ## Tests
 
 ```
-docker build -t vllm-power:test power
-docker run --rm vllm-power:test pytest                                  # 131 tests (unit + HTTP wrapper)
-docker run --rm -v "$PWD/power":/src:ro vllm-power:test sh /src/tests/mutations.sh   # each guard broken → its test fails
-cd power && bash tests/e2e/fakebox_proof.sh                             # authorized_keys + sudoers semantics
-cd power && bash tests/e2e/run_e2e.sh <out-dir>                         # 52 checks, Chromium on the real panel files, DRY RUN
+docker build -t fleet-power:test power
+docker run --rm fleet-power:test pytest                                  # 131 tests (unit + HTTP wrapper)
+docker run --rm -v "$PWD/power":/src:ro fleet-power:test sh /src/tests/mutations.sh   # each guard broken → its test fails
+cd power && FP_E2E_NET_PREFIX=<e.g. 10.231.199> FP_E2E_OTHER_NET_PREFIX=<e.g. 10.231.198> bash tests/e2e/fakebox_proof.sh   # authorized_keys + sudoers semantics
+# Chromium on the real panel files, DRY RUN, once per status in tests/e2e/status/ (one server; several, one off).
+# It names a free /24 for its network, and removes the network and its containers when it exits:
+cd power && FP_E2E_NET_PREFIX=<e.g. 10.231.199> bash tests/e2e/run_e2e.sh <out-dir>
 bash power/install/edge-mirror-test.sh <old-vhost> <new-vhost> <gate-include>   # on the edge: OLD vs NEW nginx, real upstream
 ```

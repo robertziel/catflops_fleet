@@ -254,7 +254,7 @@ def test_the_switch_stores_a_dtype_the_image_takes_and_refuses_one_it_does_not(t
     d = s.set(enabled=True, model_choice=SGLANG, kv_cache_dtype="nvfp4", num_speculative_tokens=0)
     assert (d.mode, d.kv_cache_dtype) == (ON, "nvfp4")
     assert s.load().kv_cache_dtype == "nvfp4"
-    with pytest.raises(ValueError, match="stop the cluster"):
+    with pytest.raises(ValueError, match="stop the server"):
         s.set(enabled=True, kv_cache_dtype="bfloat16")
     assert s.set(enabled=True, restart=True, kv_cache_dtype=None).kv_cache_dtype is None
     with pytest.raises(ValueError, match="sm_121"):
@@ -276,12 +276,12 @@ def test_an_arch_bound_dtype_with_no_card_named_is_refused(tmp_path):
 
 def test_the_api_takes_the_dtype_and_refuses_a_malformed_one(served):  # noqa: F811
     cfg, proxy = served()
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": False, "model_choice": SGLANG,
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": False, "model_choice": SGLANG,
                                                         "kv_cache_dtype": "bfloat16"})
     assert status == 202 and body["desired"]["kv_cache_dtype"] == "bfloat16", body
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": False, "kv_cache_dtype": 4})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": False, "kv_cache_dtype": 4})
     assert status == 400 and "kv_cache_dtype" in body["error"]["message"]
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": False, "kv_cache_dtype": "int3"})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": False, "kv_cache_dtype": "int3"})
     assert status == 409 and "one of" in body["error"]["message"]
 
 
@@ -312,9 +312,9 @@ def test_an_sglang_profile_states_its_kv_dtype_and_tp_rank_fills_none_in():
 
 def test_the_estimate_prices_the_selection_at_its_dtype_and_refuses_one_it_cannot_run(served):  # noqa: F811
     cfg, proxy = served()
-    status, body = call(proxy, "GET", f"/lb/cluster/estimate?model_choice={SGLANG}&kv_cache_dtype=bfloat16")
+    status, body = call(proxy, "GET", f"/lb/servers/pair/estimate?model_choice={SGLANG}&kv_cache_dtype=bfloat16")
     assert status == 200 and body["kv_cache_dtype"] == "bfloat16", body
-    status, body = call(proxy, "GET", f"/lb/cluster/estimate?model_choice={SGLANG}&kv_cache_dtype=float16")
+    status, body = call(proxy, "GET", f"/lb/servers/pair/estimate?model_choice={SGLANG}&kv_cache_dtype=float16")
     assert status != 200 and "float16" in json.dumps(body)
 
 
@@ -377,13 +377,13 @@ def test_a_start_of_a_stored_fp4_pool_with_a_drafter_is_refused(tmp_path):
 
 def test_the_api_refuses_fp4_kv_with_a_drafter_by_name(served):  # noqa: F811
     cfg, proxy = served()
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": False, "model_choice": SGLANG,
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": False, "model_choice": SGLANG,
                                                         "kv_cache_dtype": "fp4_mx_block16", "num_speculative_tokens": 4})
     assert status == 409 and "set num_speculative_tokens 0" in body["error"]["message"], body
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": False, "model_choice": SGLANG,
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": False, "model_choice": SGLANG,
                                                         "kv_cache_dtype": "fp4_mx_block16", "num_speculative_tokens": 0})
     assert status == 202, body
-    status, body = call(proxy, "GET", f"/lb/cluster/estimate?model_choice={SGLANG}&kv_cache_dtype=fp4_mx_block16"
+    status, body = call(proxy, "GET", f"/lb/servers/pair/estimate?model_choice={SGLANG}&kv_cache_dtype=fp4_mx_block16"
                                       f"&num_speculative_tokens=4")
     assert status != 200 and "219" in json.dumps(body), body
 

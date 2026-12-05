@@ -17,7 +17,7 @@ services:
     tty: false
     # Host network for one reason only: the LB answers on 127.0.0.1:8010 and nothing else is
     # dialled. The reachable surface is pinned by readonly.LB_PATHS (three GETs) — there is no
-    # code path to the GB10 boxes' own engines, to POST /lb/cluster, or to any other host.
+    # code path to the GB10 boxes' own engines, to POST /lb/servers, or to any other host.
     network_mode: host
     user: "1000:1000"
     read_only: true
@@ -28,12 +28,16 @@ services:
       USAGE_MCP_LB_URL: http://127.0.0.1:8010
       USAGE_MCP_STATE_DIR: /data
       USAGE_MCP_LIBRARY: /library
+      USAGE_MCP_RECIPES: /recipes
       USAGE_MCP_TIMEOUT_S: "8"
     volumes:
-      # READ-ONLY, both of them. The LB's state volume is the same directory the LB writes; this
+      # READ-ONLY, all of them. The LB's state volume is the same directory the LB writes; this
       # server must never be able to append a window, remove a boot log or drop a benchmark.
       - ../lb/state:/data:ro
       - ../lb/vllm_lb/library:/library:ro
+      # The recipes root the GATEWAY reads (its LB_RECIPES_ROOT), as this host sees it: the shipped one or a recipes
+      # repository of your own. Required — usage-mcp refuses to start without it (readonly.RECIPES_ENV).
+      - ${USAGE_MCP_RECIPES_ROOT:?set USAGE_MCP_RECIPES_ROOT in usage-mcp/.env — the recipes root the gateway reads, as this host sees it (usage-mcp/.env.example)}:/recipes:ro
       # The LB names its perf day-files and its session labels in the HOST's local time. Day
       # bucketing does not depend on this (it follows the file name), but the timestamps a tool
       # prints read better in the fleet's own zone than in UTC.

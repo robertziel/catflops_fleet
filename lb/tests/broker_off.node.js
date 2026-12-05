@@ -32,11 +32,11 @@ const api = new Function('document', 'window', 'fetch', 'location', 'setInterval
   document, window, () => new Promise(() => {}), { search: '', href: '' }, () => 0, () => 0,
   () => ({}), undefined, window.localStorage, { userAgent: 'node' });
 
-const pair = (over = {}) => ({ kind: 'cluster', cluster: 'pair', url: 'http://10.0.0.1:8000', live: true,
+const pair = (over = {}) => ({ kind: 'cluster', server: 'pair', url: 'http://10.0.0.1:8000', live: true,
   waiting: 0, running: 0, inflight: 0, depth_known: true, penalised: false, history: {}, ...over });
 const status = (broker, over = {}) => ({
   now: 1000, backends: [pair()], leases: [], hardware: {},
-  clusters: { pair: { name: 'pair', configured: true, held: true, max_depth: 8, state: 'running' } },
+  servers: { pair: { name: 'pair', configured: true, held: true, max_depth: 8, state: 'running' } },
   requests_total: 3, last_tick_error: '', broker: { enabled: broker },
   ...(broker ? { db_ok: true, db_error: '', desired_leases: 1, vllm_capacity: 2 } : {}), ...over });
 

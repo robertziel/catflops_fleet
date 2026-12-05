@@ -13,7 +13,7 @@ def test_a_live_vllm_reports_its_own_ids_and_window():
                  leases=[Lease(lease_id="r", job_id="j", created_at=0, status="running",
                                host_label="box-a-gpu", box="box-a")],
                  last_request_at=None, last_pressure_at=None, db_ok=True)
-    out = models_payload(s, Config())
+    out = models_payload(s, Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind=""))
     assert out["object"] == "list"
     assert [m["id"] for m in out["data"]] == ["qwen3.8:latest"]
     assert out["data"][0]["max_model_len"] == 32768
@@ -23,7 +23,7 @@ def test_nothing_live_lists_no_model_never_a_stand_in():
     """No fallback (retired 2026-10-17): with nothing live there is nothing a client could be served — an empty list."""
     s = Snapshot(now=NOW, backends=[], leases=[], last_request_at=None,
                  last_pressure_at=None, db_ok=False)
-    out = models_payload(s, Config())
+    out = models_payload(s, Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind=""))
     assert out["object"] == "list" and out["data"] == []
 
 

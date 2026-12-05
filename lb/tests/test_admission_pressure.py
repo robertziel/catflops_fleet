@@ -27,7 +27,7 @@ NOW = 5000.0
 # ── the hub counts starved admissions inside a window ──────────────────────────
 
 def test_the_hub_counts_starved_admissions_inside_the_window():
-    h = Hub(Config(), clock=lambda: NOW)
+    h = Hub(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind=""), clock=lambda: NOW)
     h.note_starved(at=NOW - 45)
     h.note_starved(at=NOW - 10)
     h.note_starved(at=NOW - 2)
@@ -49,12 +49,12 @@ def _snap(*, waiting=0, starved=0, capacity=2, leases=None):
 
 
 def test_starved_admissions_count_like_queue_depth():
-    cfg = Config(scale_up_waiting=2)
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", scale_up_waiting=2)
     assert pressure_sample(_snap(waiting=0, starved=2), cfg) == 2
 
 
 def test_real_queue_depth_still_counts_on_its_own():
-    cfg = Config(scale_up_waiting=2)
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", scale_up_waiting=2)
     assert pressure_sample(_snap(waiting=3, starved=0), cfg) == 3
 
 
@@ -66,7 +66,7 @@ def test_pressure_cannot_ask_for_more_boxes_than_the_broker_reports():
                   host_label="box-b-gpu", box="box-b", kind=VLLM)
     s = _snap(starved=5, capacity=1, leases=[lease])
     s = Snapshot(**{**s.__dict__, "last_pressure_at": NOW})
-    assert desired_leases(s, Config(max_leases=2)) == 1
+    assert desired_leases(s, Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", max_leases=2)) == 1
 
 
 # ── the proxy decides "starved" where it already knows ────────────────────────
@@ -76,7 +76,7 @@ def stack():
     made = []
 
     def make(vllm, *, leased_vllm=True, capacity=2, **over):
-        cfg = Config(broker_enabled=True, vllm_boxes=(VllmBox("box-b-gpu", "box-b", vllm.url),),
+        cfg = Config(endpoint_bind="", broker_enabled=True, vllm_boxes=(VllmBox("box-b-gpu", "box-b", vllm.url),),
                      listen_host="127.0.0.1", listen_port=0, connect_timeout_s=2.0, **over)
         hub = Hub(cfg)
         back = hub.backend_for(vllm.url)
@@ -133,14 +133,14 @@ def test_a_slow_first_byte_on_a_leased_vllm_is_starved(stack):
 def test_the_shipped_trigger_is_depth_1_for_15_seconds():
     """Operator, 2026-09-12: 'Queue depth at least 1 for 15 seconds then ask for support
     additional server broker_parrot.'"""
-    c = Config()
+    c = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="")
     assert c.scale_up_waiting == 1
     assert c.scale_up_sustain_s == 15.0
 
 
 def test_one_queued_request_for_15_seconds_becomes_pressure():
     from vllm_lb.scaler import PressureTracker
-    t = PressureTracker(threshold=Config().scale_up_waiting, sustain_s=Config().scale_up_sustain_s)
+    t = PressureTracker(threshold=Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="").scale_up_waiting, sustain_s=Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="").scale_up_sustain_s)
     assert t.observe(now=0.0, waiting=1) is None, "not yet — it has to hold"
     assert t.observe(now=14.0, waiting=1) is None
     assert t.observe(now=15.0, waiting=1) == 15.0, "held for the window ⇒ pressure"

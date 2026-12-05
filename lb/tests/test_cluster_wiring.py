@@ -22,7 +22,7 @@ def build(tmp_path, switch=True):
     # platform tp-rank is told) — the reference pair's shape.
     from tests.fleet_files import PAIR
     from vllm_lb.fleet import parse_fleet
-    cfg = Config(vllm_boxes=(), cluster_name="pair", cluster_hosts=parse_hosts(HOSTS), fleet=parse_fleet(PAIR, "fleet.yml"),
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", vllm_boxes=(), cluster_name="pair", cluster_hosts=parse_hosts(HOSTS), fleet=parse_fleet(PAIR, "fleet.yml"),
                  cluster_url="http://192.0.2.2:8100", cluster_iface="bond0", cluster_max_num_batched_tokens=8192,
                  cluster_state_path=str(tmp_path / "cluster.json"),
                  cluster_ssh_key="/keys/id_ed25519", cluster_known_hosts="/keys/known_hosts")
@@ -102,7 +102,7 @@ def test_the_switch_and_the_loop_read_ONE_model_catalog(tmp_path):
 def test_only_the_operators_stored_choice_may_change_a_models_speculation(tmp_path, monkeypatch):
     """The rule at TP_RANK_SETTINGS (vllm_lb/__main__.py): a model's speculation is its catalog LaunchProfile's,
     and the LB's environment is never a second source — whatever a stray variable is called. The operator's
-    choice, stored through POST /lb/cluster, is the one override: that is the operator choosing, on the record."""
+    choice, stored through POST /lb/servers/pair, is the one override: that is the operator choosing, on the record."""
     import dataclasses
 
     from vllm_lb.cluster import Desired

@@ -20,6 +20,7 @@ from vllm_lb.config import Config, VllmBox
 from vllm_lb.hub import Hub
 from vllm_lb.prom import render
 from vllm_lb.proxy import Proxy
+from tests.wiring import WIRING
 
 NOW = 1_795_176_000.0
 
@@ -28,14 +29,14 @@ def status(**over):
     s = {
         "now": NOW,
         "backends": [
-            {"kind": "vllm", "url": "http://10.0.0.1:8000", "box": "box-a", "cluster": None, "live": True,
+            {"kind": "vllm", "url": "http://10.0.0.1:8000", "box": "box-a", "server": "box-a-gpu", "live": True,
              "waiting": 2, "running": 5, "inflight": 5, "depth_known": True, "tokens_per_s": 41.5,
              "gen_tokens_total": 1000, "prompt_tokens_total": 5000},
-            {"kind": "cluster", "url": "http://10.0.0.2:8100", "box": "box-b", "cluster": "pair", "live": False,
+            {"kind": "cluster", "url": "http://10.0.0.2:8100", "box": "box-b", "server": "pair", "live": False,
              "waiting": 0, "running": 0, "inflight": 0, "depth_known": False, "tokens_per_s": None,
              "gen_tokens_total": None, "prompt_tokens_total": None},
         ],
-        "clusters": {"pair": {"name": "pair", "state": "starting"}},
+        "servers": {"pair": {"name": "pair", "state": "starting"}},
         "hardware": {
             "box-a": {"age_s": 2.0, "stale": False, "cpu_percent": 12.5, "ram_percent": 40.0, "gpu_pct": 77,
                       "mem_used_mb": 1024, "mem_total_mb": 2048,
@@ -121,7 +122,7 @@ def test_a_box_without_the_new_keys_renders():
 
 def test_label_values_are_escaped_and_each_family_has_help_and_type_once():
     s = status()
-    s["clusters"] = {'we"ird\\': {"state": "off\nline"}}
+    s["servers"] = {'we"ird\\': {"state": "off\nline"}}
     t = render(s)
     assert 'fleet_cluster_state{cluster="we\\"ird\\\\",state="off\\nline"} 1' in t
     helps = [ln for ln in t.splitlines() if ln.startswith("# HELP ")]
@@ -143,7 +144,7 @@ def test_no_nan_or_boolean_is_exported():
 
 @pytest.fixture(params=[False, True], ids=["off", "on"])
 def proxy(request):
-    cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", "http://127.0.0.1:9"),), listen_host="127.0.0.1",
+    cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", "http://127.0.0.1:9"),), listen_host="127.0.0.1",
                  listen_port=0, metrics_enabled=request.param)
     p = Proxy(cfg, Hub(cfg))
     p.start()
@@ -170,7 +171,7 @@ def test_the_route_is_opt_in_and_the_admins(proxy):
 
 
 def test_the_switch_is_read_strictly():
-    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_METRICS": "1"}).metrics_enabled is True
-    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback"}).metrics_enabled is False
+    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_HW_SECRET": "s" * 40, **WIRING, "LB_METRICS": "1"}).metrics_enabled is True
+    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_HW_SECRET": "s" * 40, **WIRING}).metrics_enabled is False
     with pytest.raises(ValueError, match="LB_METRICS"):
-        Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_METRICS": "maybe"})
+        Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_HW_SECRET": "s" * 40, **WIRING, "LB_METRICS": "maybe"})

@@ -256,7 +256,7 @@ def test_a_changed_model_takes_its_own_checkpoint_default(tmp_path):
 def test_flipping_the_checkpoint_under_a_running_pair_needs_a_restart(tmp_path):
     s = store(tmp_path)
     s.set(enabled=True)
-    with pytest.raises(ValueError, match="stop the cluster before changing"):
+    with pytest.raises(ValueError, match="stop the server before changing"):
         s.set(enabled=True, uncensored=False)
     d = s.set(enabled=True, uncensored=False, restart=True)
     assert d.uncensored is False and d.generation == 2
@@ -345,11 +345,11 @@ def test_the_fake_executor_launches_the_twin_the_real_one_would(tmp_path):
 
 def test_the_switch_takes_the_flag_and_refuses_a_value_that_is_not_a_bool(served):  # noqa: F811
     cfg, proxy = served()
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "uncensored": "yes"})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "uncensored": "yes"})
     assert status == 400 and "uncensored" in body["error"]["message"]
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "uncensored": False})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "uncensored": False})
     assert status == 202 and body["desired"]["uncensored"] is False
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "uncensored": None, "restart": True})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "uncensored": None, "restart": True})
     assert status == 202 and body["desired"]["uncensored"] is True
     status, body = call(proxy, "GET", "/lb/status")
     assert status == 200

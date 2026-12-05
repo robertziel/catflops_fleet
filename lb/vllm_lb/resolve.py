@@ -4,7 +4,7 @@ or the refusal that names the missing piece (docs/design/engines.md, "Resolution
 The five axes of the engine redesign meet here, and only here:
 
   model        its facts, read from its config.json (format, architectures, quant format — `catalog.ModelSpec`)
-  engine       the recipe's engine and build; what the engine serves (engine_library.py)
+  engine       the recipe's engine and build; what that BUILD serves (images.py builds, capabilities.py)
   accelerator  what the target cards' kernels are (hardware/accelerators/<key>.yml, through each card type)
   card type    the product (hardware/types) — named by the fleet, never here
   topology     how many cards and how joined: the TARGET's `tp` (and, in phase 5, its executor)
@@ -16,7 +16,8 @@ fleet file; mixed accelerators or platforms under one target are refused there (
 `resolve` runs the checks IN ORDER and stops at the first refusal, so the operator reads the nearest missing piece:
 
   1. the target exists        — the fleet has a cluster this mode launches onto;
-  2. the engine serves it     — format, architectures, quant format (engine_library.model_problem);
+  2. the build serves it      — the build exists, and its format, architectures, quant format
+                                (engine_library.model_problem on images.build_of);
   3. the accelerator runs it  — quant format, platform (hardware.compatibility);
   4. an image exists          — engine × build × accelerator × platform (images.image_for);
   5. the KV dtype runs there  — the profile's own dtype on that image and that arch (kv_cache_dtypes.json `problem`,
@@ -31,7 +32,7 @@ substitute: no "nearest" accelerator, no "default" image (AGENTS.md: no fallback
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from vllm_lb import engine_library, images
 from vllm_lb.hardware import Accelerator, compatibility
@@ -46,8 +47,10 @@ class Target:
     accelerator: Accelerator
     platform: str
     tp: int
-    #: Where it comes from (the fleet cluster or servers), for the refusal and /lb/status.
-    source: str = ""
+    #: Where it comes from (the fleet cluster or servers), for the refusal and /lb/status — provenance, not part of what
+    #: the target IS: the same cards read off another server are the same target (a fleet edit that removes the first
+    #: of two pairs is not a catalog change, proxy `_restart_bound`).
+    source: str = field(default="", compare=False)
 
     @property
     def key(self) -> str:
@@ -109,8 +112,11 @@ def resolve(*, engine: str, build: str, target: Target | None, fmt, architecture
 
     if target is None:
         return refused(no_target or "this deployment names no cards for it to launch onto")
-    why = engine_library.model_problem(engine_library.engine(engine), fmt=fmt, architectures=architectures,
-                                       quant_format=quant_format)
+    try:
+        served_by = images.build_of(engine, build)
+    except images.ImageMissing as exc:
+        return refused(str(exc))
+    why = engine_library.model_problem(served_by, fmt=fmt, architectures=architectures, quant_format=quant_format)
     if why:
         return refused(why)
     why = compatibility(target.accelerator, quant_format=quant_format, platform=target.platform)

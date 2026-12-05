@@ -3,7 +3,8 @@
 `FakeBackend` answers like a vLLM/ollama would: `/v1/models`, `/metrics`, `/api/tags`, and
 any inference path with a canned JSON body or an SSE stream (with per-chunk delays, or a
 mid-stream drop). It records every request it saw so a test can assert on what was
-forwarded. `down()` closes the listener so connections are refused.
+forwarded. `down()` closes the listener so connections are refused — and keeps the port, so no other server is
+handed it meanwhile; `close()` gives it back.
 """
 from __future__ import annotations
 
@@ -130,8 +131,15 @@ class FakeBackend:
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
 
+        # THE PORT IS THIS FAKE'S FOR ITS WHOLE LIFE, up or down: `_held` is bound to it first (never listening) and the
+        # server binds the same port beside it (both SO_REUSEADDR: an explicit bind is allowed, an automatic one — any
+        # other server started on port 0, in this process or another xdist worker — is not). So `down()` can close
+        # the listener, connections are REFUSED, and nobody else is handed the address a test still calls "down".
+        self._held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._held.bind(("127.0.0.1", port))
         ThreadingHTTPServer.allow_reuse_address = True
-        self._server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        self._server = ThreadingHTTPServer(("127.0.0.1", self._held.getsockname()[1]), Handler)
         self._server.daemon_threads = True
         self._server.fake = self
         self.port = self._server.server_address[1]
@@ -140,17 +148,57 @@ class FakeBackend:
         self._thread.start()
 
     def down(self) -> None:
+        """Stop answering: connections are refused from here on. The port stays this fake's (`_held`)."""
         self._server.shutdown()
         self._server.server_close()
 
-    close = down
+    def close(self) -> None:
+        """`down`, and the port given back: the end of this fake."""
+        self.down()
+        self._held.close()
 
 
-def free_port() -> int:
-    """A port nothing listens on yet — so a backend can be configured before it exists."""
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+#: THE BOUND OF A WAIT ON A CONDITION — a process listening, a probe landing, a turn released: a HANG's bound, never a
+#: figure for how long the thing takes. Each such wait returns the moment its condition holds, so a loaded host (the
+#: suite's xdist workers beside other suites) only makes it slower; only a thing that never happens reaches this.
+HUNG_S = 120
+
+#: The sockets `held_port` keeps bound, until the test that asked ends (conftest `held_ports`).
+_HELD: list[socket.socket] = []
+
+
+def wait_request_ended(hub, url: str, timeout_s: float = 10.0) -> None:
+    """Block until the proxy has RECORDED the end of every turn it relayed to `url` (its `inflight` back to 0).
+
+    A client holds the whole response before the proxy's handler thread runs the relay's `finally`
+    (`Proxy._end_inference` → `hub.note_request_end`): the last byte goes out, then the end is stamped. A test that
+    reads the response and at once advances a fake clock, ticks, or reads the end's accounting races that thread —
+    on a loaded host the turn is still in flight, so the backend is busy and its lease is kept. Wait for the state
+    the code itself reads, not for time."""
+    until = time.monotonic() + timeout_s
+    while time.monotonic() < until:
+        if hub.backend_for(url).inflight == 0:
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"{url}: the proxy did not record its turn's end within {timeout_s}s "
+                         f"(inflight {hub.backend_for(url).inflight})")
+
+
+def held_port() -> int:
+    """A port for this test, HELD until it ends: bound (SO_REUSEADDR), never listening. Nothing answers on it — a
+    connection is refused — and no other server is handed it (a port-0 bind, here or in another xdist worker, never
+    gets a bound port), while the server the test means it for still binds it explicitly, in this process or one it
+    starts. Before, the port was only looked up and let go: anyone could take it before the test used it."""
+    held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    held.bind(("127.0.0.1", 0))
+    _HELD.append(held)
+    return held.getsockname()[1]
+
+
+def release_held_ports() -> None:
+    while _HELD:
+        _HELD.pop().close()
 
 
 class FakeProber:
@@ -200,8 +248,9 @@ class FakeClusterExecutor:
     memory per box, what each box HAS, reachability per box, and a log of every call — no SSH, no
     Docker."""
 
-    def __init__(self, boxes=("box-a", "box-b")):
-        # None | {"running": bool, "gen": int, "exit_code": int | None, "model_choice": str | None}
+    def __init__(self, boxes=("box-a", "box-b"), server: str = "pair"):
+        # None | {"running": bool, "gen": int, "exit_code": int | None, "model_choice": str | None,
+        #         "server": str | None — the catflops.server label; absent/None = launched before the label}
         self.ranks = {b: None for b in boxes}
         self.broker_vllm = {b: False for b in boxes}
         self.mem = {b: 115.0 for b in boxes}
@@ -234,7 +283,7 @@ class FakeClusterExecutor:
         self.heal_reply: tuple[bool, str] = (True, "remounted /srv/hdd; worker backstop restarted")
         #: The settings every call carries, as `SshExecutor.env` holds them (`cluster_run.tp_rank_env`): the fleet's
         #: prefill budget among them — the test fleet's 8192, as lb/fleet.example.yml states it.
-        self.env: dict[str, str] = {"CLUSTER_MAX_NUM_BATCHED_TOKENS": "8192"}
+        self.env: dict[str, str] = {"CLUSTER_MAX_NUM_BATCHED_TOKENS": "8192", "CLUSTER_SERVER": server}
         #: box -> the operator's engine knobs its last `up` carried: {max_num_batched_tokens,
         #: num_speculative_tokens}, None where the default was left to the launch.
         self.knobs: dict[str, dict] = {}
@@ -254,7 +303,8 @@ class FakeClusterExecutor:
         return {"rank": {"present": r is not None, "running": bool(r and r["running"]),
                          "gen": r["gen"] if r else None, "exit_code": r.get("exit_code") if r else None,
                          "started_at": self.started_at[host.box] if r else None,
-                         "model_choice": r.get("model_choice") if r else None},
+                         "model_choice": r.get("model_choice") if r else None,
+                         "server": r.get("server") if r else None},
                 "broker_vllm_running": self.broker_vllm[host.box],
                 "mem_available_gib": self.mem[host.box], "mem_total_gib": 121.7, "port": 8100, "boot_at": self.boot_at[host.box],
                 "ollama": self.ollama[host.box], "gpu": self.gpu[host.box],
@@ -279,7 +329,9 @@ class FakeClusterExecutor:
                                 **({"kv_cache_dtype": kv_cache_dtype} if kv_cache_dtype is not None else {})}
         if self._gone(host):
             return False, self.last_error[host.box]
-        self.ranks[host.box] = {"running": True, "gen": gen, "exit_code": None, "model_choice": choice}
+        # tp-rank labels the rank with the server the call is for (CLUSTER_SERVER, in every call's env).
+        self.ranks[host.box] = {"running": True, "gen": gen, "exit_code": None, "model_choice": choice,
+                                "server": self.env["CLUSTER_SERVER"]}
         return True, "started"
 
     def availability(self, host, specs, *, observed_at=None):
@@ -354,3 +406,20 @@ class FakeClusterExecutor:
         if lines and lines[-1] == "":
             lines.pop()
         return "".join(f"{line}\n" for line in lines[-n:])
+
+
+class RoomyHw:
+    """A hardware listener (hw.HwCollector's `snapshot`) whose every box reports 120 GiB of its 121.7 available, fresh:
+    for a test whose subject is not the start gate on a box's live memory (tests/test_start_gate.py), which a
+    TensorFold start passes here."""
+
+    class _Boxes(dict):
+        def get(self, box, default=None):
+            total = int(121.7 * 1024)
+            return {"ram_total_mb": total, "ram_used_mb": total - 120 * 1024, "age_s": 1.0}
+
+    def snapshot(self, now=None):
+        return self._Boxes()
+
+    def dropped_why(self, box):
+        return ""

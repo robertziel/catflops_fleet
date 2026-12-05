@@ -260,7 +260,7 @@ def served(tmp_path):
     started = []
 
     def make(**over):
-        cfg = Config(vllm_boxes=(VllmBox("box-gpu", "box", "http://127.0.0.1:9"),), listen_host="127.0.0.1",
+        cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-gpu", "box", "http://127.0.0.1:9"),), listen_host="127.0.0.1",
                      listen_port=0, bench_dir=str(tmp_path / "bench"), perf_dir=str(tmp_path / "perf"), **over)
         proxy = Proxy(cfg, Hub(cfg), perf_recorder=None)
         proxy.start()

@@ -81,7 +81,7 @@ assert.strictEqual(of({ idle_clear_hours: 6 }).say, 'drops what went unused 6 h'
 (async () => {
   await api.clearKv('pair', 'all');
   const [url, opt] = asked.find(([, o]) => o && o.method === 'POST');
-  assert.strictEqual(url, '/lb/clusters/pair/kv/clear');
+  assert.strictEqual(url, '/lb/servers/pair/kv/clear');
   assert.strictEqual(opt.headers['Content-Type'], 'application/json');
   assert.deepStrictEqual(JSON.parse(opt.body), { scope: 'all' });
   asked.length = 0;
@@ -129,7 +129,7 @@ assert.strictEqual(of({ idle_clear_hours: 6 }).say, 'drops what went unused 6 h'
     doc, window, fetch, { search: '', href: '' }, () => 0, () => 0, () => ({}), undefined, window.localStorage,
     { userAgent: 'node' });
   const refusedC = c({ scopes: menu(FLEET4) });
-  const status = { now: 10000, clusters: { pair: refusedC }, backends: [] };
+  const status = { now: 10000, servers: { pair: refusedC }, backends: [] };
   // A FRESH PAGE has picked nothing yet (the select is empty before its first options): it opens on "all", enabled —
   // not "no scope".
   page.renderKvClear(refusedC, status);

@@ -1,0 +1,9 @@
+# Changelog
+
+## 2026-12-04
+
+- A recipe directory of its own: `library/recipes/whisper-large-v3-turbo.yml` moved to `whisper-large-v3-turbo/recipe.yml` unchanged, with the standard files (README.md, NOTICE, tests/; a standalone where a one-box target has tested settings), ready to be extracted as its own repository.
+
+## 2026-12-03
+
+- Its own recipe file with per-hardware targets: the `library/recipes.json` row split out, the tuned knobs moved into its targets' settings.

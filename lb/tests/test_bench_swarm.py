@@ -236,7 +236,7 @@ def test_a_swarm_is_refused_when_no_model_is_loaded_because_it_never_loads_one(t
     with pytest.raises(SwarmRefused) as exc:
         q.request_session()
     assert "no model is loaded" in str(exc.value)
-    assert "never loads one" in str(exc.value) and "cluster panel" in str(exc.value)
+    assert "never loads one" in str(exc.value) and "server panel" in str(exc.value)
     assert not (tmp_path / "benchq" / REQUEST).exists()
 
 
@@ -266,7 +266,7 @@ def backend():
 
 
 def serving(backend, state_dir, *, live=True):
-    cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", backend.url),), 
+    cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", backend.url),), 
                  listen_host="127.0.0.1", listen_port=0, swarm_state=state_dir)
     hub = Hub(cfg)
     if live:
@@ -575,7 +575,7 @@ def test_a_start_that_a_cross_site_page_could_send_is_refused_and_starts_nothing
 @pytest.mark.parametrize("body", [{"cap_min": 4}, {"cap_min": 241}, {"cap_min": 0},
                                   {"cap_min": "30"}, {"cap_min": True}, {"cap_min": -30}])
 def test_a_duration_out_of_range_is_a_400_naming_the_field_and_its_range(tmp_path, backend, body):
-    """The shape /lb/cluster refuses a knob with (`proxy.cluster_switch_request`): a 400, the field in
+    """The shape /lb/servers/pair refuses a knob with (`proxy.cluster_switch_request`): a 400, the field in
     backticks, and the range it would have had to be in — never a 202 for a run nobody asked for."""
     state = tmp_path / "benchq"
     p = serving(backend, str(state))

@@ -1,0 +1,52 @@
+# THE RECIPE for qwen3.8-27b-sglang-dflash2 (vllm_lb/recipes.py; docs/design/recipes.md). How it is launched, independent of the hardware
+# (`launch`: engine, build, parsers, flags — library/recipes.json's row until 2026-12-03, minus the knobs that moved
+# into its targets), and per hardware shape it runs on (`targets.<boxes>x-<type>`) the stated settings for every knob a
+# Start takes, each with its source. A null knob is one the engine refuses: it is not sent. Every key is required.
+model: qwen3.8-27b-sglang-dflash2
+name: qwen27b-sglang
+node_engine: sglang
+node_draft_checkpoint: false
+launch:
+  cluster:
+    engine: sglang
+    build: fleet.2
+    tool_call_parser: qwen3_coder
+    reasoning_parser: qwen3
+    speculative_config:
+      method: dflash
+      num_speculative_tokens: 4
+    draft_checkpoint: true
+    engine_args:
+      mem_fraction_static: 0.8
+      kv_pool_calibration:
+        reference_bytes: 73435823273
+        pre_load_gib: 109.63
+        max_fraction: 0.85
+      mamba_slots_per_req: 10
+      linear_attn_prefill_backend: flashinfer
+      speculative_algorithm: DFLASH
+    mtp_prefix: ''
+overrides: {}
+targets:
+  2x-gb10:
+    type: gb10
+    boxes: 2
+    cards_per_box: 1
+    link:
+    - roce
+    variant: null
+    settings:
+      max_num_seqs: 32
+      max_model_len: 262144
+      max_num_batched_tokens: 2048
+      num_speculative_tokens: 4
+      kv_cache_dtype: fp8_e4m3
+      kv_cache_memory: 73435823273
+      ple_replicate: null
+      kv_offload_gib: 0
+      long_prefill_token_threshold: null
+    source:
+      "max_num_seqs, max_model_len, max_num_batched_tokens, num_speculative_tokens": "GENERATION 137, 2026-10-03 20:26Z to 2026-10-04 18:51Z - the longest run this pair has had: 98.4 gen tok/s over 13,210 finished requests and 1,346 spans at 32 seats, a 2,048-token prefill budget and DFlash2 K=4 (lb/state/perf/perf-2026-10-03.jsonl, perf-2026-10-04.jsonl; generation 136, the same config, 84.1 over 4,883). THE BUDGET IS THE POINT: engine_args.chunked_prefill_size used to say 8,192, which no generation since 135 had run - this block replaces it as the one place the budget is stated, and at 8,192 generation 132 measured 119.8 tok/s over only 301 requests in 35 spans - a short window whose bottleneck audit shows prefill-first scheduling freezing all 30 streams for the whole of a multi-chunk prompt (131k cold = 16 chunks = ~55 s; worklog/sglang-bottleneck-2026-10-03.md). 2,048 is what ran a day without that, and it is this profile's measured default until a longer A/B says otherwise."
+      "kv_cache_dtype, kv_cache_memory": "the recipe row's own (library/recipes.json launch.cluster until 2026-12-03, moved here unchanged)"
+      kv_offload_gib: "off: what a Start that named none resolved to (cluster_exec.resolved_launch: None and 0 are both off, the launch with no flag) — the row stated none until 2026-12-03"
+    estimated: false

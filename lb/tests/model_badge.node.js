@@ -73,14 +73,14 @@ assert.ok(CLUSTER.length >= 3, `the shipped catalog ships ${CLUSTER.length} clus
 const statusFor = (m, state) => {
   const cluster = CLUSTER.map((x) => viewOf(x, 'cluster'));
   const s = { models: { cluster, classic: CLASSIC.map((x) => viewOf(x, 'classic')) },
-    cluster: { configured: true, models: cluster, boxes: { 'box-a': {}, 'box-b': {} },
+    server: { configured: true, models: cluster, boxes: { 'box-a': {}, 'box-b': {} },
       desired: { mode: 'cluster', model_choice: m.id, max_num_seqs: 8, max_model_len: 262144 },
       effective: null, loaded_model: null } };
   if (state === 'serving') {
-    s.cluster.loaded_model = { served_name: m.served_name, spec: m.id, label: m.label, max_model_len: 262144 };
-    s.cluster.effective = { mode: 'cluster', model_choice: m.id, max_num_seqs: 8, max_model_len: 262144 };
+    s.server.loaded_model = { served_name: m.served_name, spec: m.id, label: m.label, max_model_len: 262144 };
+    s.server.effective = { mode: 'cluster', model_choice: m.id, max_num_seqs: 8, max_model_len: 262144 };
   } else {
-    s.cluster.loading = { phase: 'loading model weights', percent: 42 };
+    s.server.loading = { phase: 'loading model weights', percent: 42 };
   }
   return s;
 };
@@ -200,7 +200,7 @@ for (const state of ['serving', 'pending']) {
   {
     const m = CLUSTER[0];
     const s = statusFor(m, 'serving');
-    for (const list of [s.models.cluster, s.cluster.models]) {
+    for (const list of [s.models.cluster, s.server.models]) {
       list.forEach((v) => { if (v.launch.cluster) v.launch.cluster.speculative_method = null; });
     }
     const facts = launchFacts(api.modelBadge(api.clusterModelInfo(s), ['8 seqs']))

@@ -27,10 +27,10 @@ def _salt(doc: dict) -> dict:
     salted["config"]["PG_PW"] = "SUPERSECRET_PGPW"
     salted["PG_PW"] = "SUPERSECRET_PGPW"
     salted["env"] = {"ANTHROPIC_API_KEY": "sk-ant-CANARY", "PG_PW": "SUPERSECRET_PGPW"}
-    salted["cluster"]["url"] = "http://svc:hunter2@192.0.2.2:8000"
-    salted["cluster"]["ssh_key"] = "sk-ant-CANARY"
-    salted["cluster"]["effective"]["api_key"] = "sk-ant-CANARY"
-    salted["cluster"]["loaded_model"]["token"] = "CANARY_BEARER"
+    salted["server"]["url"] = "http://svc:hunter2@192.0.2.2:8000"
+    salted["server"]["ssh_key"] = "sk-ant-CANARY"
+    salted["server"]["effective"]["api_key"] = "sk-ant-CANARY"
+    salted["server"]["loaded_model"]["token"] = "CANARY_BEARER"
     salted["backends"][0]["url"] = "http://admin:hunter2@192.0.2.2:8000"
     salted["backends"][0]["authorization"] = "CANARY_BEARER"
     salted["swarm"]["runner"]["session"]["api_key"] = "sk-ant-CANARY"
@@ -50,7 +50,7 @@ def test_the_live_shaping_drops_every_planted_credential(real_status: dict):
 
 
 def test_the_catalog_shaping_drops_planted_credentials(src: Sources, real_status: dict):
-    cluster = _salt(real_status)["cluster"]
+    cluster = _salt(real_status)["server"]
     _assert_clean(json.dumps(catalog_mod.shape_live(cluster)), "shape_live")
     doc = catalog_mod.load(src)
     poisoned = json.loads(json.dumps(doc))

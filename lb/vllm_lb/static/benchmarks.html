@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Cluster Performance</title>
+  <title>Server Performance</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>&#128200;</text></svg>">
   <!-- gateway.css FIRST: it owns the palette, the header, the tiles and the diodes, and this page
        must not invent a second meaning for any of them. -->
@@ -21,7 +21,7 @@
     <div class="brand">
       <h1>Performance<span class="model-name" id="p-model-name"></span></h1>
       <span class="crumbs"><a href="/">&larr; Gateway</a> &middot; <a href="/sessions">sessions</a>
-        &middot; the cluster under real traffic, recorded by the gateway one minute at a time</span>
+        &middot; the server under real traffic, recorded by the gateway one minute at a time</span>
     </div>
     <div class="top-right">
       <!-- THE STYLE (styles.js): which look this browser shows — "Vibe coded" (gateway.css) or a sheet under
@@ -144,7 +144,7 @@
       <span class="scope-tag" hidden></span>
       <details class="how" data-keep="how-time"><summary>how to read this</summary>
       <p class="why">One point per busy minute, in its configuration&rsquo;s colour and dashes (the key below). A
-        line only joins minutes that follow each other; a gap is time the cluster was idle or the gateway
+        line only joins minutes that follow each other; a gap is time the server was idle or the gateway
         was not reading it, never a zero. A vertical rule marks a configuration change.</p></details>
       <!-- The key the colour needs: every configuration the minutes ran under, in its style. Filled by benchmarks.js. -->
       <div id="perf-time-key"></div>
@@ -209,7 +209,7 @@
       <details class="how" data-keep="how-batch"><summary>how to read this</summary>
       <p class="why">How each <code>max_num_seqs</code> setting did on every saved run, one panel per
         workload. The bar is the mean of the runs at that setting and every run is its own mark on it
-        &mdash; run-to-run spread is part of the answer: repetitions on one cluster generation agree
+        &mdash; run-to-run spread is part of the answer: repetitions on one server generation agree
         within a few percent, two generations have differed by 5&ndash;10%. Colour is the speculative
         token count, shape is <code>max_num_batched_tokens</code>; a hollow mark&rsquo;s settings were
         read from its label rather than off the engine. &#9650;/&#9660; beside a chart says which way is

@@ -20,7 +20,7 @@ from vllm_lb.state import LEASE_RUNNING, Lease
 @pytest.fixture
 def proxy():
     b = FakeBackend()
-    cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", b.url),), 
+    cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", b.url),), 
                  listen_host="127.0.0.1", listen_port=0)
     p = Proxy(cfg, Hub(cfg))
     p.start()
@@ -140,7 +140,8 @@ def test_the_page_has_a_cluster_panel(proxy):
 
 def test_the_script_drives_the_cluster_switch(proxy):
     _, _, js = get(proxy, "/gateway.js")
-    assert b"/lb/cluster" in js, "the page never posts the operator's switch"
+    assert b"(c || theCluster(lastStatus) || {}).switch" in js and b"fetch(clusterRoute(c)" in js, (
+        "the page never posts the operator's switch to the server's own route")
     assert b"cluster-toggle" in js
     assert b"load-pass" in js and b"startup-phase" in js, "a cold start shows no bar per LoadPass, no StartupPhase"
 
@@ -187,7 +188,7 @@ def answer(proxy, method, path, body=None):
     ("GET", "/gateway.js", None),
     ("GET", "/gateway.css", None),
     ("GET", "/lb/status", None),
-    ("POST", "/lb/cluster", b'{"enabled": true}'),     # refused here (no cluster): still the LB's JSON
+    ("POST", "/lb/servers/pair", b'{"enabled": true}'),     # refused here (no cluster): still the LB's JSON
     ("GET", "/no-such-file", None),
     ("BREW", "/", None),                               # no do_BREW: Python's own error page — still ours
 ])
@@ -205,6 +206,6 @@ def test_a_relayed_inference_answer_keeps_the_backends_headers(proxy):
     proxy.hub.backend_for(box.url).live = True
     proxy.hub.set_leases([Lease(lease_id="r", job_id="j", created_at=0, status=LEASE_RUNNING,
                                 host_label=box.host_label, box=box.box)])
-    r = answer(proxy, "POST", "/v1/messages", b'{"model": "qwen3.8:latest", "max_tokens": 1}')
+    r = answer(proxy, "POST", "/v1/messages", b'{"model": "a-name-nothing-knows", "max_tokens": 1}')
     assert r.status == 200 and r.getheader("X-LB-Backend") == box.url, "this did not go through the relay"
     assert {name: r.getheader(name) for name in OWN_HEADERS} == dict.fromkeys(OWN_HEADERS)

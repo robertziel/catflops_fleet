@@ -3,7 +3,7 @@ its throughput target and picker rates, and the performance / sessions pages wen
 
 Before: saturation, the throughput target, the picker rows' rates, the sessions' current session and the perf log were
 ONE engine's, built off the LB-wide config, and published EMPTY while several servers ran (`one_cluster_only`). Now each
-is the server's own: `/lb/status.clusters[name]` carries its saturation, target and setup targets; every perf window
+is the server's own: `/lb/status.servers[name]` carries its saturation, target and setup targets; every perf window
 and boot line names the server that recorded it (`cluster`); `/lb/perf` and `/lb/sessions` take `?server=<name>`. A
 line from before the name is the server's whose declared models alone include its model (router.cluster_models) — a
 model two servers may run names neither, and the line stays in the unscoped log only."""
@@ -24,7 +24,7 @@ def test_each_server_in_the_run_carries_its_own_saturation_and_targets(tmp_path,
     assert "one_cluster_only" not in body, "nothing is published empty for being one engine's any more"
     boxes = {d["name"]: d["boxes"] for d in body["declared"]}
     for name in ("pair", "gui"):
-        view = body["clusters"][name]
+        view = body["servers"][name]
         sat = view["saturation"]
         assert sat is not None, name
         assert sat["rates_from"] == boxes[name][0] and sat["gpu_count"] == len(boxes[name]), (name, sat)

@@ -12,6 +12,8 @@ Documentation=file://@REPO@/worklog/standalone-cluster-panel.md
 [Service]
 Type=oneshot
 Environment=PYTHONPATH=@REPO@/lb
+# The recipes root the gateway reads (LB_RECIPES_ROOT), as this host sees it: install-node-applier.sh --recipes-root.
+Environment=LB_RECIPES_ROOT=@RECIPES_ROOT@
 ExecStart=@PY@ -m vllm_lb.node_applier --repo @REPO@ --env @ENV@ --cluster @CLUSTER@
 # A first pull of a vLLM image is minutes (vllm_lb/node_control.py UP_TIMEOUT_S is the command's own limit).
 TimeoutStartSec=1900

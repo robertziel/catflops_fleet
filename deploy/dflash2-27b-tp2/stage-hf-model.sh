@@ -6,7 +6,7 @@
 #   ... stage                                          # box-a: HDD -> ~/models, O_DIRECT, re-verified
 #   ... check                                          # report every root, change nothing
 #
-# This is deploy/stage-qwen38-27b-nvfp4.sh's verify-then-rename pattern with the repo made a
+# This is lb/cluster/fetch-checkpoint's verify-then-rename pattern with the repo made a
 # parameter, so the DFlash2 drafter is staged by the same rules as the target checkpoint:
 #   * every file checked against the HF tree manifest -- sha256 for an LFS file, the git blob
 #     sha1 for a plain one;

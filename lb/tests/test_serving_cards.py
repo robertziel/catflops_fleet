@@ -12,6 +12,7 @@ from tests.fleet_files import ONE_HOST, PAIR, write
 from vllm_lb import topology
 from vllm_lb.config import Config
 from vllm_lb.hardware import profile
+from tests.wiring import WIRING
 
 #: site-b's broadcast, as hw.py publishes it: the 3090 (card 0) BUSIER than the 5090 (card 1) the node runs on.
 HARDWARE = {"solo": {"gpus": [{"id": 0, "use_pct": 96, "vram_used_mb": 20000, "vram_total_mb": 24576},
@@ -20,12 +21,12 @@ HARDWARE = {"solo": {"gpus": [{"id": 0, "use_pct": 96, "vram_used_mb": 20000, "v
 
 @pytest.fixture
 def pair(tmp_path):
-    return Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, PAIR)})
+    return Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, PAIR)})
 
 
 @pytest.fixture
 def one_host(tmp_path):
-    return Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, ONE_HOST)})
+    return Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, ONE_HOST)})
 
 
 def test_the_pair_serves_on_one_gb10_a_box_head_first(pair):
@@ -50,7 +51,7 @@ def test_no_reading_for_the_serving_card_is_no_reading(one_host):
 
 
 def test_without_a_fleet_no_card_serves_and_nothing_is_claimed():
-    cfg = Config()
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="")
     assert topology.serving_cards(cfg) == ()
     assert topology.serving_profile(cfg, "solo") is None
     assert topology.serving_card(cfg, HARDWARE, "solo") is None

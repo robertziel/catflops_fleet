@@ -28,6 +28,19 @@ os.environ["MODELS_SEARCH_DIRS"] = "~/models:/mnt/box-a-home/models:/srv/models"
 #: The deployment the model catalog RESOLVES its images against (vllm_lb.catalog.deployment_targets): the reference
 #: fleet the suite is written against — the committed example, a TP=2 pair of GB10s and a classic server on each.
 os.environ["LB_FLEET"] = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fleet.example.yml")
+#: The recipes root the gateway reads (lb/.env LB_RECIPES_ROOT: required, no default) — the shipped library's.
+os.environ["LB_RECIPES_ROOT"] = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "vllm_lb",
+                                             "library", "recipes")
+#: How many fleet-file backups a store keeps (lb/.env LB_FLEET_BACKUPS_KEEP: required with a fleet file, no default).
+os.environ["LB_FLEET_BACKUPS_KEEP"] = "5"
+
+
+@pytest.fixture(autouse=True)
+def held_ports():
+    """Every port a test held (tests.fakes.held_port) is given back when it ends."""
+    from tests import fakes
+    yield
+    fakes.release_held_ports()
 
 
 @pytest.fixture(autouse=True)

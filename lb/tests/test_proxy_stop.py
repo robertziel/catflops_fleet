@@ -16,7 +16,7 @@ from vllm_lb.proxy import Proxy
 
 
 def _started():
-    cfg = Config(listen_host="127.0.0.1", listen_port=0)
+    cfg = Config(endpoint_bind="", listen_host="127.0.0.1", listen_port=0)
     p = Proxy(cfg, Hub(cfg))
     p.start()
     return p
@@ -65,7 +65,7 @@ def test_many_concurrent_stops_close_the_server_once_and_raise_nothing():
 
 
 def test_stop_before_start_and_twice_is_a_no_op():
-    cfg = Config(listen_host="127.0.0.1", listen_port=0)
+    cfg = Config(endpoint_bind="", listen_host="127.0.0.1", listen_port=0)
     p = Proxy(cfg, Hub(cfg))
     p.stop()
     p.start()

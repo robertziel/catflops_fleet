@@ -1,6 +1,7 @@
-"""One small JSON file, written so that no reader and no restart ever sees half of it.
+"""One small file, written so that no reader and no restart ever sees half of it.
 
-The LB keeps the operator's switches in files under `/data`: each cluster's (`cluster.DesiredStore`).
+The LB keeps the operator's switches in files under `/data`: each cluster's (`cluster.DesiredStore`) — and, since
+since 2026-12-03, writes the fleet file itself (`fleet_store`), through the same `write_bytes`.
 A restarted LB reads what was last chosen, so a write that dies
 part-way (a crash, a full disk, a value that will not serialise) must leave the previous file whole.
 The new content goes to a temporary file beside the target, is flushed and fsynced, and only then
@@ -15,14 +16,26 @@ import os
 log = logging.getLogger("vllm_lb.atomic")
 
 
-def write_json(path: str, obj) -> None:
-    """Replace the file at `path` with `obj` as JSON: whole, or not at all. Creates its directory."""
+def write_bytes(path: str, data: bytes, *, owner: tuple[int, int] | None = None, mode: int | None = None) -> None:
+    """Replace the file at `path` with `data`: whole, or not at all. Creates its directory.
+
+    `owner` (uid, gid) and `mode` are set on the temporary file BEFORE it takes the name, so no reader ever sees the
+    new file with the wrong owner: the gateway runs as root in its container and the fleet file is the operator's
+    (vllm_lb/fleet_store.py) — a root-owned replacement is one the operator can no longer edit on the host.
+
+    The temporary file sits BESIDE the target (`<path>.tmp`): a rename is atomic only inside one filesystem, which is
+    also why the fleet file is mounted as a DIRECTORY (lb/docker-compose.yml) — a single-file bind mount is a mount
+    point, and a rename onto it fails (EBUSY)."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     tmp = f"{path}.tmp"
     try:
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(obj, fh)
+        with open(tmp, "wb") as fh:
+            fh.write(data)
             fh.flush()
+            if owner is not None:
+                os.fchown(fh.fileno(), *owner)
+            if mode is not None:
+                os.fchmod(fh.fileno(), mode)
             os.fsync(fh.fileno())
         os.replace(tmp, path)
     except BaseException:
@@ -31,6 +44,11 @@ def write_json(path: str, obj) -> None:
         except OSError:
             pass
         raise
+
+
+def write_json(path: str, obj) -> None:
+    """Replace the file at `path` with `obj` as JSON: whole, or not at all (`write_bytes`). Creates its directory."""
+    write_bytes(path, json.dumps(obj).encode("utf-8"))
 
 
 #: THE PROVENANCE FIELD OF THE BLUEPRINT ERA (2026-10-30, a few hours): a pair's switch file and a node's wish named the

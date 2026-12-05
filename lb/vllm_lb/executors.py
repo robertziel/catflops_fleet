@@ -24,8 +24,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Mapping
 
-#: The links each kind of topology may name (the fleet file's `clusters.<name>.link`).
-LINKS_ACROSS_HOSTS = ("roce", "ethernet")
+from vllm_lb.hardware import LINKS
+
+#: The links each kind of topology may name (the fleet file's `servers.<name>.link`).
+LINKS_ACROSS_HOSTS = LINKS
 LINKS_ONE_HOST = ("pcie", "nvlink")
 
 
@@ -53,10 +55,10 @@ class Topology:
     def problem(self) -> str:
         """Why this topology cannot be run as the fleet states it ("" when it can)."""
         if self.links and self.link not in self.links:
-            return (f"a {self.kind} cluster names its link: one of {', '.join(self.links)} (the fleet file's "
+            return (f"a {self.kind} server names its link: one of {', '.join(self.links)} (the fleet file's "
                     f"`link`), not {self.link!r}")
         if not self.links and self.link is not None:
-            return f"a {self.kind} cluster joins no cards: it names no link, not {self.link!r}"
+            return f"a {self.kind} server joins no cards: it names no link, not {self.link!r}"
         per_host = {b.name: sum(1 for c in self.cards if c.box == b.name) for b in self.boxes}
         if len(set(per_host.values())) > 1:
             return (f"its hosts serve on different numbers of cards ({per_host}): one engine runs the same "
@@ -106,7 +108,7 @@ class TpAcrossHosts(Topology):
 
 
 def topology_of(cluster, boxes: Mapping) -> Topology:
-    """The topology a fleet `Cluster` makes on `boxes` (the fleet's, by name): picked by how many hosts its ranks are
+    """The topology a fleet `Server` makes on `boxes` (the fleet's, by name): picked by how many hosts its ranks are
     on and how many cards serve — data, never a card type or a control name."""
     rank_boxes = tuple(boxes[r.box] for r in cluster.ranks)
     cards = tuple(cluster.serving_cards)

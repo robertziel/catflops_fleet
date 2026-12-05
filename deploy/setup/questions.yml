@@ -45,7 +45,7 @@
 #             `knobs` (every knob), `knobs.<k>`, `fixed.<k>`. A null in the blueprint proposes nothing (the engine's own).
 #             prefill_as: list (the value as a one-item list) | add (added to the list already answered) | at_least
 #             (the answer raised to it, never lowered); prefill_values maps the value to the answer proposed (null: none).
-#             A per-box question is proposed for each box the cluster's ranks name. A proposal is shown and CONFIRMED
+#             A per-box question is proposed for each box the cluster's `boxes` name. A proposal is shown and CONFIRMED
 #             like a probe's (SETUP.md Phase 1); the renderer renders the answers, never a blueprint.
 
 version: 1
@@ -57,13 +57,15 @@ sections:
   - {id: accel, title: "A kernel target the accelerator library lacks (sub-wizard)"}
   - {id: hwtype, title: "A card the hardware library lacks (sub-wizard)"}
   - {id: runtime, title: "GPU runtime and Docker per machine"}
+  - {id: box_groups, title: "Box groups: the boxes connected together, and the gateway's box"}
   - {id: broker, title: "broker_parrot (opt-in)"}
   - {id: models, title: "Which models"}
   - {id: newmodel, title: "A model the model library lacks (sub-wizard)"}
   - {id: clusters, title: "Clusters: what runs where"}
   - {id: pair, title: "The tensor-parallel pair (SSH)"}
   - {id: node, title: "One-host nodes (deploy/standalone)"}
-  - {id: backends, title: "Classic servers already running"}
+  - {id: backends, title: "Classic servers (started by the broker)"}
+  - {id: load_balancers, title: "Load balancers: the gateway's routes"}
   - {id: storage, title: "The models directory on each machine"}
   - {id: download, title: "Getting the checkpoints"}
   - {id: network, title: "Ports and binds"}
@@ -84,7 +86,9 @@ scopes:
   hwtype: hwtype.new
   newmodel: models.new
   checkpoint: models.staged
+  group: box_groups.names
   cluster: clusters.names
+  load_balancer: load_balancers.names
   power_box: power.boxes
   sender: telemetry.boxes
 
@@ -92,19 +96,20 @@ scopes:
 # files whose `${KEY:?}` it must satisfy. `deploy/standalone/*` is one node's server file (deploy/standalone/<name>.env);
 # `hosts/<box>/…` is a file that lives in THAT machine's checkout, not the gateway's.
 files:
-  lb/.env: {format: env, example: lb/.env.example, compose: [lb/docker-compose.yml, lb/docker-compose.broker.yml, lb/docker-compose.bench-net.yml, lb/docker-compose.node.yml, lb/docker-compose.clients.yml]}
-  lb/fleet.yml: {format: fleet, example: lb/fleet.example.yml}
+  lb/.env: {format: env, example: lb/.env.example, compose: [lb/docker-compose.yml, lb/docker-compose.broker.yml, lb/docker-compose.bench-net.yml, lb/docker-compose.node.yml, lb/docker-compose.clients.yml, lb/docker-compose.fetch.yml]}
+  lb/fleet/fleet.yml: {format: fleet, example: lb/fleet.example.yml}
   power/.env: {format: env, example: power/.env.example, compose: [power/docker-compose.yml]}
   deploy/standalone/*: {format: env, example: deploy/standalone/.env.example, compose: [deploy/standalone/node.yml, deploy/standalone/node-engine.vllm.yml, deploy/standalone/node-engine.sglang.yml, deploy/standalone/node-engine.faster-whisper.yml, deploy/standalone/node-engine.nemo.yml, deploy/standalone/node-gpu.nvidia.yml, deploy/standalone/node-gpu.rocm.yml, deploy/standalone/lb.override.yml]}
   hosts/*/lb/hw_sender/.env: {format: env, example: lb/hw_sender/.env.example, compose: [lb/hw_sender/docker-compose.yml, lb/hw_sender/bridged.yml]}
   hosts/*/lb/hw_sender/disks.yml: {format: compose, example: lb/hw_sender/disks.example.yml}
   lb/bench_runner/.env: {format: env, example: lb/bench_runner/.env.example, compose: [lb/bench_runner/docker-compose.yml, lb/bench_runner/subnet.yml]}
+  usage-mcp/.env: {format: env, example: usage-mcp/.env.example, compose: [usage-mcp/docker-compose.yml]}
   crawl/.env: {format: env, example: crawl/.env.example, compose: [crawl/docker-compose.yml]}
   .env: {format: env, example: .env.example, compose: [dashboard/docker-compose.yml]}
   lb/vllm_lb/hardware/types/*.yml: {format: manual}
   lb/vllm_lb/hardware/accelerators/*.yml: {format: manual}
   lb/vllm_lb/library/models.json: {format: manual}
-  lb/vllm_lb/library/recipes.json: {format: manual}
+  lb/vllm_lb/library/recipes/*/recipe.yml: {format: manual}
   lb/vllm_lb/library/measurements.json: {format: manual}
 
 # Values one rule computes from several answers (render.py RULES) — never typed twice.
@@ -112,14 +117,14 @@ derived:
   - id: lb.compose_file
     writes: [lb/.env COMPOSE_FILE]
     rule: lb_compose_chain
-    from: [broker.enabled, lb.bench_network, lb.node_network, lb.client_network]
-    why: "docker-compose.yml, then the broker override, then the networks that need it, in lb/.env.example's order"
+    from: [broker.enabled, lb.bench_network, lb.node_network, lb.client_network, models.download_dir]
+    why: "docker-compose.yml, then the broker override, then the networks that need it, then the download disk's mount when one is answered, in lb/.env.example's order"
   - id: node.env_lines
     per: cluster
     when: cluster.control == local
     writes: ["deploy/standalone/<cluster.server_file> EDGE_NODE_*"]
     rule: node_env
-    from: [lb/fleet.yml]
+    from: [lb/fleet/fleet.yml]
     why: "the node's image, GPU, runtime, model, figures and limits: `python -m vllm_lb.fleet node-env` renders them from the fleet — copied, never chosen by hand"
   - id: sender.compose_file
     per: sender
@@ -142,6 +147,20 @@ derived:
     rule: box_hostname
     from: [box.hostname]
     why: "the name on the wire must be the box's fleet hostname — the same answer, written once more where bridged.yml reads it"
+  - id: box.classic_control
+    per: box
+    when: box.roles has classic
+    writes: ["lb/fleet/fleet.yml servers.<box>-classic.control"]
+    rule: classic_control
+    from: [box.roles]
+    why: "a classic server is the one the broker starts: control broker, never asked"
+  - id: box.classic_boxes
+    per: box
+    when: box.roles has classic
+    writes: ["lb/fleet/fleet.yml servers.<box>-classic.boxes"]
+    rule: classic_boxes
+    from: [box.roles]
+    why: "it runs on its one box's serving cards"
   - id: bench.compose_file
     when: bench.enabled == true and bench.sealed_subnet
     writes: [lb/bench_runner/.env COMPOSE_FILE]
@@ -175,7 +194,7 @@ questions:
     kind: list
     pattern: "[A-Za-z0-9][A-Za-z0-9._-]*"
     validate: "names of letters, digits, '.', '_' or '-', each once"
-    writes: ["lb/fleet.yml boxes"]
+    writes: ["lb/fleet/fleet.yml boxes"]
   - id: box.roles
     section: machines
     per: box
@@ -193,7 +212,7 @@ questions:
     kind: text
     validate: "the output of `hostname` on that machine; unique across boxes"
     probe: "hostname   # on that machine"
-    writes: ["lb/fleet.yml boxes.<box>.hostname"]
+    writes: ["lb/fleet/fleet.yml boxes.<box>.hostname"]
   - id: box.label
     section: machines
     per: box
@@ -203,7 +222,7 @@ questions:
     kind: text
     pattern: "[A-Za-z0-9][A-Za-z0-9._-]*"
     validate: "letters, digits, '.', '_' or '-'; unique across boxes"
-    writes: ["lb/fleet.yml boxes.<box>.label"]
+    writes: ["lb/fleet/fleet.yml boxes.<box>.label"]
   - id: box.platform
     section: machines
     per: box
@@ -213,17 +232,60 @@ questions:
     choices_from: platforms
     validate: "one of the platforms; a card type that states host_platform must agree"
     probe: "uname -m   # x86_64 → linux/amd64, aarch64 → linux/arm64"
-    writes: ["lb/fleet.yml boxes.<box>.platform"]
+    writes: ["lb/fleet/fleet.yml boxes.<box>.platform"]
   - id: box.address
     section: machines
     per: box
     when: "box.roles has pair-rank or box.roles has node-local or box.roles has node-observed or box.roles has classic"
     ask: "The address the gateway's host reaches it on (an IP or DNS name on your network; 127.0.0.1 if it is the gateway's own box)."
-    why: "goes into the cluster and backend URLs below"
+    why: "an ssh server headed on this box is dialled here, on its group's api_port (the fleet's boxes.<box>.api_address); it also informs the URLs of the servers below"
     kind: host
     validate: "an IPv4/IPv6 address or a resolvable name, reachable from the gateway host"
     probe: "ip -brief addr   # on that machine"
-    writes: ["none — informs clusters.<name>.url and backends.<box>.url"]
+    writes: ["lb/fleet/fleet.yml boxes.<box>.api_address"]
+  - id: box.storage_models
+    section: machines
+    per: box
+    required: false
+    ask: "OPTIONAL — where recipe models live on this box, as THIS box sees the path (the Hugging Face cache layout under it). Two boxes naming one shared drive (an NFS mount of the other's) share one store. Leave unanswered while no recipe server runs here."
+    why: "a recipe's model is fetched once into the store its boxes see (docs/design/box-groups.md)"
+    kind: path
+    validate: "an absolute path, or one under ~"
+    writes: ["lb/fleet/fleet.yml boxes.<box>.storage.models"]
+  - id: box.storage_images
+    section: machines
+    per: box
+    required: false
+    ask: "OPTIONAL — where engine image archives live on this box, as THIS box sees the path (a shared drive as above). Leave unanswered while no recipe server runs here."
+    why: "an image is built or pulled once into the store its boxes see"
+    kind: path
+    validate: "an absolute path, or one under ~"
+    writes: ["lb/fleet/fleet.yml boxes.<box>.storage.images"]
+  - id: box.node_ports_first
+    section: machines
+    per: box
+    required: false
+    ask: "OPTIONAL — the first TCP port of the range this box's one-box recipe servers are published on (each gets its own port in it, at the box's api_address). Pick ports nothing else uses there, outside its group's api_port. Leave unanswered while no recipe runs on one box here."
+    why: "two servers on one box never share a port; the board gives a dropped one the lowest free port of the range, and refuses a drop when none is free"
+    kind: number
+    integer: true
+    min: 1
+    max: 65535
+    validate: "a TCP port free on this box's api_address"
+    probe: "ss -ltn   # on that machine"
+    writes: ["lb/fleet/fleet.yml boxes.<box>.node_ports.first"]
+  - id: box.node_ports_last
+    section: machines
+    per: box
+    when: "box.node_ports_first"
+    ask: "The last TCP port of that range (inclusive): as many ports as one-box recipe servers may run on this box at once."
+    why: "the range's end: a drop past it is refused naming node_ports"
+    kind: number
+    integer: true
+    min: 1
+    max: 65535
+    validate: "a TCP port at or above the first, free on this box's api_address"
+    writes: ["lb/fleet/fleet.yml boxes.<box>.node_ports.last"]
   - id: box.ssh
     section: machines
     per: box
@@ -231,9 +293,9 @@ questions:
     ask: "The SSH login the gateway uses to start its rank: user@address."
     why: "tp-rank runs over SSH from inside the gateway's container"
     kind: text
-    pattern: "[^@\\s]+@[^@\\s]+"
-    validate: "user@address, a user that may run docker on that box"
-    writes: ["lb/fleet.yml boxes.<box>.ssh"]
+    pattern: "[A-Za-z0-9_][^@\\s]*@[^@\\s]+"
+    validate: "user@address, a user that may run docker on that box (its first character a letter, digit or _: never `-`, which ssh would read as an option)"
+    writes: ["lb/fleet/fleet.yml boxes.<box>.ssh"]
   - id: box.node_memory_gib
     section: machines
     per: box
@@ -245,7 +307,7 @@ questions:
     min: 1
     validate: "a whole number of GiB, below the box's RAM minus what else runs there"
     probe: "free -g"
-    writes: ["lb/fleet.yml boxes.<box>.node_limits.memory_gib"]
+    writes: ["lb/fleet/fleet.yml boxes.<box>.node_limits.memory_gib"]
   - id: box.node_cpus
     section: machines
     per: box
@@ -256,7 +318,7 @@ questions:
     min: 0.1
     validate: "a number above 0, at most the box's cores"
     probe: "nproc"
-    writes: ["lb/fleet.yml boxes.<box>.node_limits.cpus"]
+    writes: ["lb/fleet/fleet.yml boxes.<box>.node_limits.cpus"]
   - id: box.node_pids
     section: machines
     per: box
@@ -267,7 +329,7 @@ questions:
     integer: true
     min: 1
     validate: "a whole number, e.g. 4096"
-    writes: ["lb/fleet.yml boxes.<box>.node_limits.pids"]
+    writes: ["lb/fleet/fleet.yml boxes.<box>.node_limits.pids"]
   - id: box.node_nice
     section: machines
     per: box
@@ -279,7 +341,18 @@ questions:
     min: -20
     max: 19
     validate: "a whole number from -20 to 19"
-    writes: ["lb/fleet.yml boxes.<box>.node_limits.nice"]
+    writes: ["lb/fleet/fleet.yml boxes.<box>.node_limits.nice"]
+  - id: box.node_crash_restarts
+    section: machines
+    per: box
+    when: "box.roles has node-local"
+    ask: "How many times the node container may restart on one identical engine refusal before its applier stops it (docker would otherwise retry it every minute, forever)."
+    why: "the node applier's crash guard (node_applier.crash_guard)"
+    kind: number
+    integer: true
+    min: 1
+    validate: "a whole number from 1, e.g. 5"
+    writes: ["lb/fleet/fleet.yml boxes.<box>.node_limits.crash_restarts"]
   - id: box.kv_offload_ram_max_gib
     section: machines
     per: box
@@ -294,20 +367,19 @@ questions:
     probe: "df -h /dev/shm"
     prefill: knobs.kv_offload_ram_gib
     prefill_as: at_least
-    writes: ["lb/fleet.yml boxes.<box>.kv_offload_ram_max_gib"]
-  - id: box.gpu_ram_max_gib
+    writes: ["lb/fleet/fleet.yml boxes.<box>.kv_offload_ram_max_gib"]
+  - id: box.ram_gib
     section: machines
     per: box
     when: "box.roles has node-local or box.roles has node-observed"
     required: false
-    ask: "OPTIONAL, unified-memory boxes (an APU whose GPU pool is the box's RAM): the most GiB of RAM its nodes' GPU pools may take together. Leave unanswered on a discrete card."
-    why: "the one pool the box's nodes share; a Start past it is refused naming the holders"
+    ask: "OPTIONAL, a unified-memory box whose card type states no memory of its own (an APU whose GPU pool is the box's RAM): its RAM in GiB. Leave unanswered where the card type states it (a GB10's 128 GB) or the cards have VRAM — the loader refuses it there."
+    why: "the box's shared pool is its RAM less memory_free.ram_gib; without it its nodes are declared, not run"
     kind: number
-    integer: true
     min: 1
-    validate: "whole GiB, below the box's RAM"
+    validate: "the box's RAM in GiB (`free -g` total)"
     probe: "free -g"
-    writes: ["lb/fleet.yml boxes.<box>.gpu_ram_max_gib"]
+    writes: ["lb/fleet/fleet.yml boxes.<box>.ram_gib"]
   # ── cards ───────────────────────────────────────────────────────────────────────────────────────────────────────────
   - id: box.cards
     section: cards
@@ -321,7 +393,7 @@ questions:
       serves: {kind: bool}
     validate: "one record per card; a type key from lb/vllm_lb/hardware/types/ (or a new one you add in the hwtype section); serving cards' types must list the cluster's control. Each card's ACCELERATOR (arch, GPU runtime) is its type's: --check shows it, nobody answers it"
     probe: "nvidia-smi --query-gpu=index,name,memory.total --format=csv   # or: rocm-smi --showproductname"
-    writes: ["lb/fleet.yml boxes.<box>.cards"]
+    writes: ["lb/fleet/fleet.yml boxes.<box>.cards"]
   # ── accel ───────────────────────────────────────────────────────────────────────────────────────────────────────────
   # An ACCELERATOR is what kernels target (lb/vllm_lb/hardware/accelerators/<key>.yml): a card type names one, and images,
   # measurements and recipe overrides are keyed by it, never by product (docs/design/engines.md). A new card of a known
@@ -567,6 +639,124 @@ questions:
     probe: "docker info --format '{{json .Runtimes}}'"
     writes: ["none — a readiness gate"]
   # ── broker ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+  # ── box groups ──────────────────────────────────────────────────────────────────────────────────────────────────
+  # THE TOPOLOGY IS WRITTEN BY HAND (docs/design/box-groups.md): nothing probes which boxes are cabled together.
+  - id: gateway.box
+    section: box_groups
+    ask: "Which of the machines runs the gateway (lb/, :8010)? Its group is the root of the panel's board."
+    why: "the fleet's `gateway`: the board draws every other group beside the gateway's"
+    kind: choice
+    also_from: machines.boxes
+    validate: "one of the machines; it may have no GPU (`cards: []`)"
+    writes: ["lb/fleet/fleet.yml gateway.box"]
+  - id: memory_free.ram_gib
+    section: box_groups
+    ask: "GiB of RAM EVERY unified-memory box keeps free — never given to a server's pool (the OS, the gateway, other work). A group may state its own memory_free in the fleet file."
+    why: "a unified box's shared pool is its RAM less this: a Start past the pool is refused naming the holders"
+    kind: number
+    min: 0
+    validate: "GiB, below every unified box's RAM (5 keeps a GB10 at 128 GB = 119.21 GiB → 114.21 GiB pool)"
+    writes: ["lb/fleet/fleet.yml memory_free.ram_gib"]
+  - id: memory_free.vram_gib
+    section: box_groups
+    ask: "GiB of each serving card's VRAM kept free on a discrete-GPU box — never given to a server's pool."
+    why: "a one-card discrete box's shared pool is the card's VRAM less this"
+    kind: number
+    min: 0
+    validate: "GiB, below the smallest serving card's VRAM (0.5 is the reference)"
+    writes: ["lb/fleet/fleet.yml memory_free.vram_gib"]
+  - id: box_groups.names
+    section: box_groups
+    ask: "Name each BOX GROUP — the boxes connected together (a TP pair on its direct link is one group; every other box is a group of its own, usually named after the box). Every machine is in exactly one group."
+    why: "a server's boxes lie in one group; the group's link is stated once for every server on it"
+    kind: list
+    pattern: "[A-Za-z0-9][A-Za-z0-9._-]*"
+    validate: "unique names"
+    writes: ["lb/fleet/fleet.yml box_groups"]
+  - id: group.boxes
+    section: box_groups
+    per: group
+    ask: "Its boxes, HEAD FIRST (the box rank 0 runs on for a server on all of them)."
+    why: "every box in exactly one group; a two-box group's servers run tensor-parallel across them"
+    kind: list
+    validate: "machines, each once, each in no other group"
+    writes: ["lb/fleet/fleet.yml box_groups.<group>.boxes"]
+  - id: group.link
+    section: box_groups
+    per: group
+    when: "len(group.boxes) > 1"
+    ask: "How are its boxes' GPUs joined? roce (NCCL over RDMA — a RoCE-capable NIC on every box, e.g. a DGX Spark pair's ConnectX) or ethernet (NCCL over plain sockets)."
+    why: "tp-rank opens /dev/infiniband and locks memory only for roce — a fact of your cabling, never assumed; the fleet loader holds it to the card type's sourced links"
+    kind: choice
+    choices_from: links
+    validate: "roce or ethernet for a group of two or more boxes, one the serving cards' type has run over (the fleet loader checks)"
+    probe: "ls /sys/class/infiniband 2>/dev/null; ip -brief link   # on each box of the group"
+    writes: ["lb/fleet/fleet.yml box_groups.<group>.link"]
+  - id: group.iface
+    section: box_groups
+    per: group
+    when: "len(group.boxes) > 1"
+    ask: "The network interface its boxes talk over (NCCL_SOCKET_IFNAME), e.g. bond0 — the same name on every box."
+    why: "each box's interconnect address must be on it"
+    kind: text
+    pattern: "[A-Za-z0-9][A-Za-z0-9._:@-]{0,14}"
+    validate: "a Linux interface name present on every box of the group"
+    probe: "ip -brief link   # on each box of the group"
+    writes: ["lb/fleet/fleet.yml box_groups.<group>.iface"]
+  - id: group.roce_hcas
+    section: box_groups
+    per: group
+    when: "group.link == roce"
+    ask: "The RDMA devices of the group's link (NCCL_IB_HCA), e.g. [mlx5_0, mlx5_1] — the same on every box."
+    why: "tp-rank sends them to every rank; a roce link is refused without them, never silently NCCL over sockets"
+    kind: list
+    pattern: "[A-Za-z0-9_]+"
+    validate: "device names as `show_gids` / /sys/class/infiniband lists them"
+    probe: "ls /sys/class/infiniband"
+    writes: ["lb/fleet/fleet.yml box_groups.<group>.roce.hcas"]
+  - id: group.roce_gid_index
+    section: box_groups
+    per: group
+    when: "group.link == roce"
+    ask: "The GID index of their RoCE v2 IPv4 GID (NCCL_IB_GID_INDEX)."
+    why: "tp-rank sends it to every rank"
+    kind: number
+    integer: true
+    min: 0
+    validate: "the index whose gid_attrs/types entry says RoCE v2 and whose GID is the IPv4-mapped address"
+    probe: "show_gids 2>/dev/null"
+    writes: ["lb/fleet/fleet.yml box_groups.<group>.roce.gid_index"]
+  - id: group.ram_usable_fraction
+    section: box_groups
+    per: group
+    when: "len(group.boxes) > 1"
+    ask: "What share of each box's MemTotal may a Start take (e.g. 0.98)? The rest is the one reserve the start gate and the memory guard keep."
+    why: "tp-rank's start gate and memory guard"
+    kind: number
+    min: 0.01
+    max: 0.99
+    validate: "a number strictly between 0 and 1"
+    probe: "grep MemTotal /proc/meminfo   # on each box of the group"
+    writes: ["lb/fleet/fleet.yml box_groups.<group>.ram_usable_fraction"]
+  - id: group.api_port
+    section: box_groups
+    per: group
+    required: false
+    ask: "The port an ssh server of this group answers on, at its head box's address (e.g. 8100). Asked for a group an ssh server runs on; one port for the group, so one of its ssh servers runs at a time."
+    why: "the gateway dials http://<head box address>:<api_port> — never a URL typed per server"
+    kind: port
+    validate: "a free TCP port on the head box"
+    writes: ["lb/fleet/fleet.yml box_groups.<group>.api_port"]
+  - id: box.interconnect
+    section: box_groups
+    per: box
+    required: false
+    ask: "Only for a box in a group of two or more: its address on the group's direct link (on the group's iface)."
+    why: "the ranks talk over it"
+    kind: host
+    validate: "an address on the group's iface, reachable from the group's other boxes"
+    probe: "ip -brief addr   # on that box: the direct link's address"
+    writes: ["lb/fleet/fleet.yml boxes.<box>.interconnect"]
   - id: broker.enabled
     section: broker
     ask: "Turn on broker_parrot (a separate job-fleet engine) so the gateway LEASES servers through its queue instead of dialling them directly? Off needs no broker checkout, no Postgres."
@@ -641,7 +831,7 @@ questions:
   - id: models.engine
     section: models
     ask: "Do you need a particular engine? (any, or one of the engine library's: lb/vllm_lb/library/engines/.) Only engines that serve the model's format, architecture and quant format, on an accelerator that runs it, are offered for a model."
-    why: "narrows the models; a model's engine is its recipe's (library/recipes.json: node_engine, or its launch's engine)"
+    why: "narrows the models; a model's engine is its recipe's (library/recipes/<model-id>/recipe.yml: node_engine, or its launch's engine)"
     kind: choice
     choices_from: engines
     extra_choices: [any]
@@ -658,7 +848,7 @@ questions:
     writes: ["none — narrows the library's models offered below"]
   - id: models.speculative
     section: models
-    ask: "Speculative decoding (a draft model / MTP head)? required, not-wanted, or any. A drafter is part of a model's recipe (library/recipes.json), so this picks models, not a flag."
+    ask: "Speculative decoding (a draft model / MTP head)? required, not-wanted, or any. A drafter is part of a model's recipe (library/recipes/<model-id>/recipe.yml), so this picks models, not a flag."
     why: "recipes with a speculative_config decode faster at the cost of memory"
     kind: choice
     choices: [required, not-wanted, any]
@@ -676,17 +866,17 @@ questions:
   - id: models.staged
     section: models
     ask: "WHICH MODELS does this deployment STAGE — every model a cluster, node or Start of this fleet may load (its boot models, a node's choices, the pair's first model and what its panel offers)? Each gets its checkpoint folders in the storage section. A model not staged is not offered, and a Start of it is refused."
-    why: "the fleet's checkpoints block (lb/fleet.yml checkpoints.<id>): where a checkpoint sits is the deployment's, not the library's"
+    why: "the fleet's checkpoints block (lb/fleet/fleet.yml checkpoints.<id>): where a checkpoint sits is the deployment's, not the library's"
     kind: multi
     choices_from: library_models
     also_from: models.new
     validate: "model ids of the library (or new ones above), each once; filter them by the answers above and by what fits the cards"
     prefill: model
     prefill_as: add
-    writes: ["lb/fleet.yml checkpoints"]
+    writes: ["lb/fleet/fleet.yml checkpoints"]
   # ── newmodel ────────────────────────────────────────────────────────────────────────────────────────────────────────
   # A model is four things with four owners (docs/design/engines.md): its FACTS (library/models.json, read from its
-  # config.json by `python -m vllm_lb.model_facts`), its RECIPE (library/recipes.json: engine + build, parsers, drafter —
+  # config.json by `python -m vllm_lb.model_facts`), its RECIPE (library/recipes/<model-id>/recipe.yml: engine + build, parsers, drafter, per-hardware targets —
   # never an image or a path), its MEASUREMENT (library/measurements.json, keyed engine × accelerator × TP) and WHERE it
   # sits (the fleet's checkpoints: the storage section's checkpoint.* questions, once models.staged names it).
   - id: newmodel.hf_repo
@@ -803,7 +993,7 @@ questions:
     choices_from: node_engines
     validate: "required for a model a node launches"
     manual: true
-    writes: ["lb/vllm_lb/library/recipes.json recipes[<newmodel>].node_engine"]
+    writes: ["lb/vllm_lb/library/recipes/<newmodel>/recipe.yml node_engine"]
   - id: newmodel.launch
     section: newmodel
     per: newmodel
@@ -813,7 +1003,7 @@ questions:
     choices: [cluster, classic, neither]
     validate: "`neither` alone, or cluster and/or classic"
     manual: true
-    writes: ["lb/vllm_lb/library/recipes.json recipes[<newmodel>].launch"]
+    writes: ["lb/vllm_lb/library/recipes/<newmodel>/recipe.yml launch"]
   - id: newmodel.engine
     section: newmodel
     per: newmodel
@@ -824,7 +1014,7 @@ questions:
     choices_from: cluster_engines
     validate: "an engine of the library that serves its facts"
     manual: true
-    writes: ["lb/vllm_lb/library/recipes.json recipes[<newmodel>].launch.<mode>.engine"]
+    writes: ["lb/vllm_lb/library/recipes/<newmodel>/recipe.yml launch.<mode>.engine"]
   - id: newmodel.build
     section: newmodel
     per: newmodel
@@ -835,7 +1025,7 @@ questions:
     pattern: "[A-Za-z0-9][A-Za-z0-9._-]*"
     validate: "a build the engine's image matrix lists, with an entry for your cards' accelerator and platform (or one you add to the matrix, with its deploy/images/<engine>/ recipe)"
     manual: true
-    writes: ["lb/vllm_lb/library/recipes.json recipes[<newmodel>].launch.<mode>.build"]
+    writes: ["lb/vllm_lb/library/recipes/<newmodel>/recipe.yml launch.<mode>.build"]
   - id: newmodel.measured
     section: newmodel
     per: newmodel
@@ -852,11 +1042,11 @@ questions:
     section: clusters
     required: false
     ask: "Name each CLUSTER — one engine the gateway treats as a unit: a TP pair, or a one-host node (e.g. pair, node, stt). Leave unanswered if the gateway only dials classic servers."
-    why: "the fleet's clusters, keyed by name everywhere (state dir, panel card, POST /lb/clusters/<name>)"
+    why: "the fleet's clusters, keyed by name everywhere (state dir, panel card, POST /lb/servers/<name>)"
     kind: list
     pattern: "[A-Za-z0-9][A-Za-z0-9._-]*"
     validate: "unique names"
-    writes: ["lb/fleet.yml clusters"]
+    writes: ["lb/fleet/fleet.yml servers"]
   - id: cluster.control
     section: clusters
     per: cluster
@@ -865,20 +1055,24 @@ questions:
     kind: choice
     choices_from: controls
     validate: "one of the controls"
-    writes: ["lb/fleet.yml clusters.<cluster>.control"]
-  - id: cluster.ranks
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.control"]
+  - id: cluster.boxes
     section: clusters
     per: cluster
-    ask: "Its ranks, HEAD FIRST: each rank's box (and, for ssh, the address the ranks talk over on their direct link, and — only for a KV disk tier — where it is written: kv_offload {dir, mount, disk, and for SGLang ram_gb})."
-    why: "TP size is derived from the serving cards of these boxes"
-    kind: records
-    fields:
-      box: {kind: choice, also_from: machines.boxes}
-      interconnect: {kind: host, required: false}
-      kv_offload: {kind: map, required: false}
-    validate: "ssh: exactly two, each with interconnect; local: one; a box holds one rank of a cluster"
-    probe: "ip -brief addr   # on each rank box: the direct link's address"
-    writes: ["lb/fleet.yml clusters.<cluster>.ranks"]
+    ask: "The boxes it runs on, HEAD FIRST — all in one box group (an ssh server: its group's boxes; a node: one box)."
+    why: "TP size is derived from the serving cards of these boxes; its link and interconnect are its group's"
+    kind: list
+    validate: "machines of ONE box group, each once; ssh: the group's two or more boxes; local: one"
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.boxes"]
+  - id: cluster.kv_offload
+    section: clusters
+    per: cluster
+    required: false
+    ask: "OPTIONAL — a KV disk tier: for each of its boxes that writes one, where — {<box>: {dir, mount, disk, and for SGLang ram_gb}}. Leave unanswered for none."
+    why: "the tier is per box (a box may write over NFS to another's disk)"
+    kind: map
+    validate: "keys among its boxes; dir under mount; disk a box of the fleet"
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.kv_offload"]
   - id: cluster.blueprint
     section: clusters
     per: cluster
@@ -893,20 +1087,12 @@ questions:
   - id: cluster.url
     section: clusters
     per: cluster
-    ask: "The URL the gateway dials for its API: the head rank's (http://<head address>:8100 for a pair), or the node's (http://<container name>:8000 on the gateway's own box, http://<address>:<port> on another)."
+    when: "cluster.control != ssh"
+    ask: "The URL the gateway dials for its API: the node's (http://<container name>:8000 on the gateway's own box, http://<address>:<port> on another). Not asked for an ssh server: it answers at its head box's address on its group's api_port."
     why: "where its traffic goes"
     kind: url
     validate: "an http(s) URL reachable from the gateway's container"
-    writes: ["lb/fleet.yml clusters.<cluster>.url"]
-  - id: cluster.run_at_boot
-    section: clusters
-    per: cluster
-    when: "len(clusters.names) > 1"
-    ask: "Does it run when the gateway starts (true), or is it declared and activated from the panel's + tab (false)?"
-    why: "with several clusters each says so; two booted on one box must fit its memory together"
-    kind: bool
-    validate: "true or false"
-    writes: ["lb/fleet.yml clusters.<cluster>.run_at_boot"]
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.url"]
   - id: cluster.kv_idle_clear_hours
     section: clusters
     per: cluster
@@ -917,17 +1103,7 @@ questions:
     min: 0.02
     max: 24
     validate: "a number of hours from one minute to 24"
-    writes: ["lb/fleet.yml clusters.<cluster>.kv_idle_clear_hours"]
-  - id: cluster.default
-    section: clusters
-    per: cluster
-    when: "len(clusters.names) > 1"
-    required: false
-    ask: "Is it its task's DEFAULT — where a request naming no model, or a name no cluster serves, goes? Exactly one per task when a task has several clusters; leave unanswered when it is its task's only cluster."
-    why: "routing of unnamed requests"
-    kind: bool
-    validate: "exactly one true per task with several clusters"
-    writes: ["lb/fleet.yml clusters.<cluster>.default"]
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.kv_idle_clear_hours"]
   - id: cluster.model
     section: clusters
     per: cluster
@@ -939,7 +1115,27 @@ questions:
     also_from: models.new
     validate: "a model id[@variant] you stage; its weights must fit the serving card (the fleet loader checks)"
     prefill: ref
-    writes: ["lb/fleet.yml clusters.<cluster>.model"]
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.model"]
+  - id: cluster.protocols
+    section: clusters
+    per: cluster
+    when: "cluster.control in [local, none]"
+    ask: "WHICH API FAMILIES does its server answer? The image is yours, so you say: anthropic_messages (POST /v1/messages — what Claude Code speaks), openai_chat (POST /v1/chat/completions), openai_transcriptions (POST /v1/audio/transcriptions). A chat server answers one or both of the first two, a transcription server the third. A request on a path it does not answer is refused naming the path it does — never relayed to be 404ed."
+    why: "one engine's builds differ (TensorFold's Python server has no /v1/messages, its native build does); the gateway routes a request only to a server that answers its path"
+    kind: multi
+    choices_from: protocols
+    validate: "protocols of the cluster's task, each once; where its models run different images, edit the rendered fleet to a mapping of model id to its list"
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.protocols"]
+  - id: cluster.translate
+    section: clusters
+    per: cluster
+    required: false
+    ask: "OPTIONAL — should the gateway TRANSLATE a family its server does not answer? anthropic_messages: /v1/messages turns (Claude Code, the web chat) are translated to the server's /v1/chat/completions, every field mapped exactly or refused naming it. Only for a server whose protocols are known at load (stated here, or its recipe's build's) that answers openai_chat and not anthropic_messages. Leave unanswered for none: such turns are refused naming the path it answers."
+    why: "a build with only the OpenAI chat API (TensorFold's 27B build) is otherwise unreachable for Anthropic clients; turning the translation on is the deployment's choice"
+    kind: multi
+    choices_from: translations
+    validate: "families of the translations, each once; the fleet loader refuses one the server's protocols cannot take"
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.translate"]
   - id: cluster.choices
     section: clusters
     per: cluster
@@ -953,17 +1149,17 @@ questions:
     validate: "model refs you stage, each once"
     prefill: ref
     prefill_as: list
-    writes: ["lb/fleet.yml clusters.<cluster>.choices"]
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.choices"]
   - id: cluster.first_model
     section: clusters
     per: cluster
     when: "cluster.control == ssh"
     ask: "WHICH MODEL should the pair load on its first Start, with how many concurrent seats (max_num_seqs)? The pair's model is the operator's Start, never the fleet file's."
-    why: "Phase 4's first POST /lb/clusters/<name>"
+    why: "Phase 4's first POST /lb/servers/<name>"
     kind: choice
     choices_from: model_refs
     also_from: models.new
-    validate: "a staged model the pair offers, with a cluster recipe; seats within its limits (GET /lb/cluster/estimate sizes it first). In the vllm-lb image --check shows what it RESOLVES to on the pair's cards: engine/build, accelerator × platform × TP, the matrix's image, measured or not"
+    validate: "a staged model the pair offers, with a cluster recipe; seats within its limits (GET /lb/servers/<name>/estimate sizes it first). In the vllm-lb image --check shows what it RESOLVES to on the pair's cards: engine/build, accelerator × platform × TP, the matrix's image, measured or not"
     prefill: ref
     writes: ["none — sent with the first Start in Phase 4"]
   - id: cluster.first_start
@@ -978,7 +1174,7 @@ questions:
     validate: "answered exactly when the first model is unmeasured there; start-on-estimate only where the estimate can be made (render.py asks the LB's catalog)"
     prefill: estimated
     prefill_values: {"true": start-on-estimate, "false": null}
-    writes: ["none — the first Start's `estimated` (POST /lb/clusters/<name> {\"model_choice\": …, \"estimated\": true}), or no Start until measured"]
+    writes: ["none — the first Start's `estimated` (POST /lb/servers/<name> {\"model_choice\": …, \"estimated\": true}), or no Start until measured"]
   - id: cluster.first_start_settings
     section: clusters
     per: cluster
@@ -989,7 +1185,7 @@ questions:
     kind: map
     validate: "keys of a cluster Start (lb/vllm_lb/blueprints.py CLUSTER_KNOBS); in the vllm-lb image --check holds them, with the first model, to the Start's own validator against the rendered fleet (cluster.DesiredStore.check)"
     prefill: knobs
-    writes: ["none — sent with the first Start in Phase 4 (POST /lb/clusters/<name> {\"enabled\": true, \"model_choice\": …, …these})"]
+    writes: ["none — sent with the first Start in Phase 4 (POST /lb/servers/<name> {\"enabled\": true, \"model_choice\": …, …these})"]
   - id: cluster.reserve
     section: clusters
     per: cluster
@@ -1000,42 +1196,8 @@ questions:
     kind: bool
     validate: "only `false` is written"
     values: {"true": null}
-    writes: ["lb/fleet.yml clusters.<cluster>.reserve"]
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.reserve"]
   # ── pair ────────────────────────────────────────────────────────────────────────────────────────────────────────────
-  - id: cluster.iface
-    section: pair
-    per: cluster
-    when: "cluster.control == ssh"
-    ask: "The network interface the ranks talk over on each box (NCCL_SOCKET_IFNAME), e.g. bond0 — the same name on both."
-    why: "the interconnect address must be on it"
-    kind: text
-    pattern: "[A-Za-z0-9][A-Za-z0-9._:@-]{0,14}"
-    validate: "a Linux interface name present on both boxes"
-    probe: "ip -brief link   # on each rank box"
-    writes: ["lb/fleet.yml clusters.<cluster>.iface"]
-  - id: cluster.link
-    section: pair
-    per: cluster
-    when: "cluster.control == ssh"
-    ask: "How are the ranks' GPUs joined? Across hosts: roce (NCCL over RDMA — a RoCE-capable NIC on both, e.g. a DGX Spark pair's ConnectX) or ethernet (NCCL over plain sockets). Within one host: pcie or nvlink."
-    why: "tp-rank opens /dev/infiniband and locks memory only for roce (CLUSTER_LINK) — a fact of your hardware, never assumed"
-    kind: choice
-    choices_from: links
-    validate: "one its topology takes: roce or ethernet for ranks on two hosts (the fleet loader checks)"
-    probe: "ls /sys/class/infiniband 2>/dev/null; ip -brief link   # on each rank box"
-    writes: ["lb/fleet.yml clusters.<cluster>.link"]
-  - id: cluster.ram_usable_fraction
-    section: pair
-    per: cluster
-    when: "cluster.control == ssh"
-    ask: "What share of each box's MemTotal may a Start take (e.g. 0.98)? The rest is the one reserve the start gate and the memory guard keep."
-    why: "tp-rank's start gate and memory guard"
-    kind: number
-    min: 0.01
-    max: 0.99
-    validate: "a number strictly between 0 and 1"
-    probe: "grep MemTotal /proc/meminfo   # on each rank box"
-    writes: ["lb/fleet.yml clusters.<cluster>.ram_usable_fraction"]
   - id: cluster.max_num_batched_tokens
     section: pair
     per: cluster
@@ -1047,7 +1209,7 @@ questions:
     min: 2048
     max: 65536
     validate: "whole tokens in 2048..65536"
-    writes: ["lb/fleet.yml clusters.<cluster>.max_num_batched_tokens"]
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.max_num_batched_tokens"]
   - id: cluster.kv_cache_dtypes
     section: pair
     per: cluster
@@ -1060,7 +1222,7 @@ questions:
     validate: "dtypes of the library, each once"
     prefill: knobs.kv_cache_dtype
     prefill_as: list
-    writes: ["lb/fleet.yml clusters.<cluster>.kv_cache_dtypes"]
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.kv_cache_dtypes"]
   - id: pair.ssh_key
     section: pair
     when: "any(cluster.control == ssh)"
@@ -1089,35 +1251,6 @@ questions:
     validate: "either; `build` runs on the boxes after your go-ahead"
     probe: "docker image ls --format '{{.Repository}}:{{.Tag}}'   # on each rank box"
     writes: ["none — a Phase 4 step"]
-  - id: pair.roce
-    section: pair
-    when: "any(cluster.control == ssh)"
-    ask: "Will the pair run a TensorFold row whose engine_args use RoCE (roce 1)? Then name the bond's RDMA devices (e.g. mlx5_0,mlx5_1) and the GID index of their RoCE v2 IPv4 GID — the same on both boxes."
-    why: "a roce row is refused without them, never silently NCCL"
-    kind: bool
-    validate: "true or false"
-    writes: ["none — selects the two RoCE questions"]
-  - id: pair.ib_hca
-    section: pair
-    when: "pair.roce == true"
-    ask: "The RDMA device list (NCCL_IB_HCA), comma-separated."
-    why: "tp-rank sends it to every rank"
-    kind: text
-    pattern: "[A-Za-z0-9_]+(,[A-Za-z0-9_]+)*"
-    validate: "device names as `show_gids` / /sys/class/infiniband lists them"
-    probe: "ls /sys/class/infiniband"
-    writes: [lb/.env CLUSTER_IB_HCA]
-  - id: pair.ib_gid_index
-    section: pair
-    when: "pair.roce == true"
-    ask: "The GID index of their RoCE v2 IPv4 GID (NCCL_IB_GID_INDEX)."
-    why: "tp-rank sends it to every rank"
-    kind: number
-    integer: true
-    min: 0
-    validate: "the index whose gid_attrs/types entry says RoCE v2 and whose GID is the IPv4-mapped address"
-    probe: "show_gids 2>/dev/null"
-    writes: [lb/.env CLUSTER_IB_GID_INDEX]
   - id: pair.worker_unit
     section: pair
     when: "any(cluster.control == ssh) and broker.enabled == true"
@@ -1148,7 +1281,7 @@ questions:
     kind: image
     validate: "a digest-pinned ref, {engine: ref} naming exactly the engines its choices run, or {engine: {model: pinned image}} naming every choice's catalog row on that engine (no @variant)"
     probe: "docker image inspect --format '{{index .RepoDigests 0}}' <image:tag>   # after you pull the tag you chose"
-    writes: ["lb/fleet.yml clusters.<cluster>.launch.image"]
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.launch.image"]
   - id: cluster.served_name
     section: node
     per: cluster
@@ -1159,7 +1292,7 @@ questions:
     pattern: "[A-Za-z0-9][A-Za-z0-9._:/+-]*"
     validate: "one token"
     probe: "curl -s <cluster url>/v1/models"
-    writes: ["lb/fleet.yml clusters.<cluster>.launch.served_name"]
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.launch.served_name"]
   - id: cluster.launch_choices
     section: node
     per: cluster
@@ -1172,7 +1305,7 @@ questions:
     validate: "staged model refs including cluster.model, one task, each once"
     prefill: ref
     prefill_as: list
-    writes: ["lb/fleet.yml clusters.<cluster>.launch.choices"]
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.launch.choices"]
   - id: cluster.max_model_len
     section: node
     per: cluster
@@ -1184,7 +1317,7 @@ questions:
     min: 1
     validate: "within the model's catalog limit; the fit check sizes the KV for it"
     prefill: knobs.max_model_len
-    writes: ["lb/fleet.yml clusters.<cluster>.launch.max_model_len"]
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.launch.max_model_len"]
   - id: cluster.max_num_seqs
     section: node
     per: cluster
@@ -1196,7 +1329,7 @@ questions:
     min: 1
     validate: "within the row's limits.max_num_seqs"
     prefill: knobs.max_num_seqs
-    writes: ["lb/fleet.yml clusters.<cluster>.launch.max_num_seqs"]
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.launch.max_num_seqs"]
   - id: cluster.gpu_memory_utilization
     section: node
     per: cluster
@@ -1209,7 +1342,7 @@ questions:
     validate: "0 < x ≤ 1; × the type's visible_gib must be under its free_at_start_gib"
     probe: "nvidia-smi --query-gpu=memory.used,memory.total --format=csv"
     prefill: knobs.gpu_memory_utilization
-    writes: ["lb/fleet.yml clusters.<cluster>.launch.gpu_memory_utilization"]
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.launch.gpu_memory_utilization"]
   - id: cluster.reasoning_parser
     section: node
     per: cluster
@@ -1221,7 +1354,7 @@ questions:
     pattern: "[A-Za-z0-9][A-Za-z0-9._:/+-]*"
     validate: "a parser name the image ships"
     prefill: fixed.reasoning_parser
-    writes: ["lb/fleet.yml clusters.<cluster>.launch.reasoning_parser"]
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.launch.reasoning_parser"]
   - id: cluster.tool_call_parser
     section: node
     per: cluster
@@ -1233,7 +1366,7 @@ questions:
     pattern: "[A-Za-z0-9][A-Za-z0-9._:/+-]*"
     validate: "chat: required; transcription: leave unanswered (the fleet refuses it there)"
     prefill: fixed.tool_call_parser
-    writes: ["lb/fleet.yml clusters.<cluster>.launch.tool_call_parser"]
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.launch.tool_call_parser"]
   - id: cluster.kv_cache_dtype
     section: node
     per: cluster
@@ -1245,7 +1378,7 @@ questions:
     choices_from: kv_dtypes
     validate: "a dtype the image lists (lb/vllm_lb/kv_cache_dtypes.json, keyed by the pinned image)"
     prefill: knobs.kv_cache_dtype
-    writes: ["lb/fleet.yml clusters.<cluster>.launch.kv_cache_dtype"]
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.launch.kv_cache_dtype"]
   - id: cluster.node_max_num_batched_tokens
     section: node
     per: cluster
@@ -1258,7 +1391,7 @@ questions:
     min: 1
     validate: "whole tokens"
     prefill: knobs.max_num_batched_tokens
-    writes: ["lb/fleet.yml clusters.<cluster>.launch.max_num_batched_tokens"]
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.launch.max_num_batched_tokens"]
   - id: cluster.kv_cache_memory
     section: node
     per: cluster
@@ -1271,7 +1404,7 @@ questions:
     min: 1
     validate: "bytes, at most what the boot log says fully uses the card"
     prefill: knobs.kv_cache_memory
-    writes: ["lb/fleet.yml clusters.<cluster>.launch.kv_cache_memory"]
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.launch.kv_cache_memory"]
   - id: cluster.kv_offload_ram_gib
     section: node
     per: cluster
@@ -1284,7 +1417,7 @@ questions:
     min: 1
     validate: "≤ the box's kv_offload_ram_max_gib"
     prefill: knobs.kv_offload_ram_gib
-    writes: ["lb/fleet.yml clusters.<cluster>.launch.kv_offload_ram_gib"]
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.launch.kv_offload_ram_gib"]
   - id: cluster.max_queue
     section: node
     per: cluster
@@ -1296,7 +1429,7 @@ questions:
     integer: true
     min: 1
     validate: "only on a transcription engine that reads it"
-    writes: ["lb/fleet.yml clusters.<cluster>.launch.max_queue"]
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.launch.max_queue"]
   - id: cluster.compute_type
     section: node
     per: cluster
@@ -1307,7 +1440,7 @@ questions:
     kind: choice
     choices: [float16, bfloat16, int8_float16, int8_bfloat16, int8]
     validate: "one of CTranslate2's types"
-    writes: ["lb/fleet.yml clusters.<cluster>.launch.compute_type"]
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.launch.compute_type"]
   - id: cluster.server_file
     section: node
     per: cluster
@@ -1435,6 +1568,32 @@ questions:
     pattern: '(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?)(:[0-9]{1,5})?'
     validate: "host[:port] names (no scheme, no path), or the one word none alone"
     writes: [deploy/standalone/.env EDGE_LB_PROXY_HOSTS]
+  - id: standalone.lb_listen_port
+    section: node
+    when: "shape.kind == standalone"
+    ask: "The gateway's main port INSIDE its container on this standalone server (e.g. 8010) — what standalone.lb_publish publishes."
+    why: "up.sh hands it to the LB as LB_LISTEN_PORT: one place for the number"
+    kind: port
+    validate: "1-65535, outside standalone.lb_endpoint_ports"
+    writes: [deploy/standalone/.env EDGE_LB_LISTEN_PORT]
+  - id: standalone.lb_endpoint_ports
+    section: node
+    when: "shape.kind == standalone"
+    ask: "The TCP range each load balancer's OWN port is chosen from on this standalone server, first-last (e.g. 8020-8029), not holding the gateway's own port."
+    why: "published on loopback in one line; up.sh hands it to the LB as LB_ENDPOINT_PORTS"
+    kind: text
+    pattern: "[0-9]{1,5}-[0-9]{1,5}"
+    validate: "first-last, first ≤ last"
+    writes: [deploy/standalone/.env EDGE_LB_ENDPOINT_PORTS]
+  - id: standalone.lb_endpoint_bind
+    section: node
+    when: "shape.kind == standalone"
+    ask: "The address that range is published on: 127.0.0.1 (this host only), or a LAN / tailnet address this host has — anyone reaching it can run inference with no sign-in."
+    why: "up.sh checks it is this host's and warns when it is not loopback; handed to the LB as LB_ENDPOINT_BIND"
+    kind: text
+    pattern: "[0-9.]+|[0-9A-Fa-f:]+"
+    validate: "127.x, or a LAN / tailnet address this host has (up.sh warns: no sign-in)"
+    writes: [deploy/standalone/.env EDGE_LB_ENDPOINT_BIND]
   - id: standalone.searxng_publish
     section: node
     when: "shape.kind == standalone"
@@ -1470,11 +1629,85 @@ questions:
     per: box
     when: "box.roles has classic"
     ask: "The URL of the plain server already running on this box's serving cards (e.g. http://<address>:8000) — vLLM or SGLang's OpenAI API."
-    why: "a classic backend the gateway dials, named by the box's label"
+    why: "a classic server — the broker starts it, the gateway leases and dials it; the fleet calls it <box>-classic"
     kind: url
     validate: "an http(s) URL; GET <url>/v1/models answers"
     probe: "curl -s <url>/v1/models"
-    writes: ["lb/fleet.yml backends.<box>.url"]
+    writes: ["lb/fleet/fleet.yml servers.<box>-classic.url"]
+  # ── load balancers ──────────────────────────────────────────────────────────────────────────────────────────────────
+  - id: load_balancers.names
+    section: load_balancers
+    ask: "Name each LOAD BALANCER — a named route of ONE task behind the gateway's one port (e.g. chat, transcription). A request goes to the server that serves the model it names; a load balancer settles the rest: which servers a request naming no model walks, and which extra names it claims. One per task is the usual answer."
+    why: "the fleet's routes; every server is attached to one of them, or to none"
+    kind: list
+    pattern: "[A-Za-z0-9][A-Za-z0-9._-]*"
+    validate: "unique names; `none` is no name (it is the word for a server attached to nothing)"
+    writes: ["lb/fleet/fleet.yml load_balancers"]
+  - id: load_balancer.task
+    section: load_balancers
+    per: load_balancer
+    ask: "Which task does it route? chat — /v1/messages and /v1/chat/completions; transcription — /v1/audio/transcriptions."
+    why: "a load balancer routes one task; only servers of that task attach to it"
+    kind: choice
+    choices_from: tasks
+    validate: "one of the tasks"
+    writes: ["lb/fleet/fleet.yml load_balancers.<load_balancer>.task"]
+  - id: load_balancer.default
+    section: load_balancers
+    per: load_balancer
+    ask: "Is it its task's DEFAULT — does it take a request of its task naming NO model, or a name nothing serves or claims (true)? With no default such a request is refused (400 model_required, naming the live models)."
+    why: "where an unnamed request goes; at most one default per task"
+    kind: bool
+    validate: "true or false; at most one true per task"
+    writes: ["lb/fleet/fleet.yml load_balancers.<load_balancer>.default"]
+  - id: load_balancer.names
+    section: load_balancers
+    per: load_balancer
+    ask: "Extra model names it CLAIMS beyond what its servers serve — exact, or `prefix*` (e.g. [claude-*] so every Claude Code model name lands here). [] for none."
+    why: "a claimed name is routed here whatever serves; a name belongs to one load balancer"
+    kind: list
+    may_be_empty: true
+    pattern: "[A-Za-z0-9][A-Za-z0-9._:/@+-]*\\*?"
+    validate: "each exact or prefix*, none claimed by two load balancers of a task"
+    writes: ["lb/fleet/fleet.yml load_balancers.<load_balancer>.names"]
+  - id: load_balancer.loose
+    section: load_balancers
+    per: load_balancer
+    ask: "The ORDER a request with no served name walks its servers in: the first that is ready takes it. Each entry is a server, or a list of servers walked as one (e.g. [[pair, box-a-classic], node]). [] = nobody; `refuse` = it takes served names only."
+    why: "which server answers a request that names no model one of them serves"
+    kind: loose
+    validate: "`refuse`, or a list of its own servers (each once), an entry a server or a list of servers"
+    writes: ["lb/fleet/fleet.yml load_balancers.<load_balancer>.loose"]
+  - id: load_balancer.port
+    section: load_balancers
+    per: load_balancer
+    ask: "Its OWN port — a client dialling it is routed through this load balancer alone (its servers; its order for a request naming no model), and the port answers GET /v1/models and POST /v1/* only. A port inside exposure.lb_endpoint_ports, or none for no endpoint of its own (it is still reached through the main port by the model a request names). Editable later on the board."
+    why: "each load balancer's own address for clients (lb/vllm_lb/endpoints.py); required, so no endpoint is a choice"
+    kind: port
+    none_ok: true
+    validate: "a port inside exposure.lb_endpoint_ports, no two load balancers on one, or none"
+    writes: ["lb/fleet/fleet.yml load_balancers.<load_balancer>.port"]
+  - id: cluster.load_balancer
+    section: load_balancers
+    per: cluster
+    ask: "Which load balancer is this server attached to? `none` = started and never routed (attach it later from the panel)."
+    why: "a request reaches a server only through the load balancer it is attached to"
+    kind: choice
+    choices: [none]
+    also_from: load_balancers.names
+    validate: "a load balancer of its task, or none"
+    writes: ["lb/fleet/fleet.yml servers.<cluster>.load_balancer"]
+  - id: box.backend_load_balancer
+    section: load_balancers
+    per: box
+    when: "box.roles has classic"
+    ask: "Which load balancer is this box's classic server attached to (a chat one), or `none`?"
+    why: "a classic server is a server like any other: it is routed through its load balancer"
+    kind: choice
+    choices: [none]
+    also_from: load_balancers.names
+    validate: "a chat load balancer, or none"
+    writes: ["lb/fleet/fleet.yml servers.<box>-classic.load_balancer"]
   # ── storage ─────────────────────────────────────────────────────────────────────────────────────────────────────────
   - id: box.models_dir
     section: storage
@@ -1526,7 +1759,14 @@ questions:
     env_format: colon
     validate: "absolute or ~/ paths, each existing on the boxes that serve"
     writes: [lb/.env MODELS_SEARCH_DIRS]
-  # WHERE EACH STAGED MODEL SITS (lb/fleet.yml checkpoints.<id>), relative to the models roots above (a node's: its
+  - id: models.recipes_root
+    section: storage
+    ask: "Where are the recipes, as the gateway sees them? /app/vllm_lb/library/recipes is the library shipped in its image; a recipes repository of your own is mounted into the gateway and named by its path there."
+    why: "every recipe server, the board and the catalog read the recipes root (lb/vllm_lb/recipes.py `root`); a gateway naming none refuses to start"
+    kind: text
+    validate: "an absolute path inside the gateway's container holding <model-id>/recipe.yml directories"
+    writes: [lb/.env LB_RECIPES_ROOT]
+  # WHERE EACH STAGED MODEL SITS (lb/fleet/fleet.yml checkpoints.<id>), relative to the models roots above (a node's: its
   # EDGE_MODELS_DIR). The library says what a model IS and how it launches; where you staged it is yours, so it is asked
   # per deployment and never shipped in the library (docs/design/engines.md).
   - id: checkpoint.path
@@ -1538,7 +1778,7 @@ questions:
     pattern: "[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*"
     validate: "a relative path of [A-Za-z0-9_.-] segments that exists under the models root(s)"
     probe: "ls <models dir>"
-    writes: ["lb/fleet.yml checkpoints.<checkpoint>.path"]
+    writes: ["lb/fleet/fleet.yml checkpoints.<checkpoint>.path"]
   - id: checkpoint.uncensored
     section: storage
     per: checkpoint
@@ -1550,7 +1790,7 @@ questions:
     pattern: "[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*"
     validate: "a relative path beside the original"
     probe: "ls <models dir>"
-    writes: ["lb/fleet.yml checkpoints.<checkpoint>.uncensored"]
+    writes: ["lb/fleet/fleet.yml checkpoints.<checkpoint>.uncensored"]
   - id: checkpoint.draft
     section: storage
     per: checkpoint
@@ -1561,7 +1801,7 @@ questions:
     pattern: "[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*"
     validate: "a relative path holding the drafter"
     probe: "ls <models dir>"
-    writes: ["lb/fleet.yml checkpoints.<checkpoint>.draft"]
+    writes: ["lb/fleet/fleet.yml checkpoints.<checkpoint>.draft"]
   # ── download ────────────────────────────────────────────────────────────────────────────────────────────────────────
   - id: download.mode
     section: download
@@ -1573,20 +1813,39 @@ questions:
     writes: ["none — gates the download step"]
   - id: models.download_dir
     section: download
-    when: "shape.kind != standalone and download.mode == download-now"
-    ask: "Where checkpoints are DOWNLOADED to and kept on the gateway's host (the deploy/stage-* scripts write here; a big slow disk is fine)."
-    why: "the internet download never loads a serving box"
+    when: "shape.kind != standalone"
+    required: false
+    ask: "OPTIONAL — where checkpoints are DOWNLOADED to and kept on the gateway's host: deploy/stage-checkpoint.sh fetches here, and so does the gateway itself when a dropped recipe's model is on no box (lb/docker-compose.fetch.yml mounts it at the same path). Each box must read it at that same path. A big slow disk is fine. Leave unanswered and nothing is ever downloaded: a recipe whose model is on no box fails naming MODELS_DIR."
+    why: "the internet download never loads a serving box, and lands in one place only"
     kind: path
-    validate: "an absolute path with room for every download"
+    validate: "an absolute path with room for every download, mounted at the same path on every box"
     probe: "df -h <dir>"
     writes: [lb/.env MODELS_DIR]
+  - id: models.hf_token_file
+    section: download
+    when: "shape.kind != standalone and models.download_dir"
+    required: false
+    ask: "OPTIONAL — the file the gateway reads a Hugging Face read token from, as the gateway container sees it (lb/secrets/ is mounted read-only at /run/secrets: /run/secrets/hf_token). Only a GATED source needs it; leave unanswered when none is. The token itself goes into lb/secrets/hf_token (mode 600) by your own hand — never into lb/.env."
+    why: "a gated fetch is refused without it, naming HF_TOKEN_FILE; the file is re-read on each fetch, so writing it later needs no restart"
+    kind: path
+    validate: "an absolute path inside the gateway container, normally /run/secrets/hf_token"
+    writes: [lb/.env HF_TOKEN_FILE]
+  - id: models.hf_endpoint
+    section: download
+    when: "shape.kind != standalone and models.download_dir"
+    required: false
+    ask: "OPTIONAL — a Hugging Face mirror to download from instead of https://huggingface.co (same API, same revisions). Leave unanswered to download from the hub itself."
+    why: "a mirror closer to the fleet; every file is still checked against the pinned revision's manifest"
+    kind: url
+    validate: "an http(s) URL serving the Hugging Face hub API"
+    writes: [lb/.env HF_ENDPOINT]
   - id: download.which
     section: download
     when: "download.mode == download-now"
-    ask: "Which checkpoints to fetch now: the deploy/stage-<model>.sh wrappers (each pins repo + commit), or the new rows' repos."
+    ask: "Which checkpoints to fetch now: library model ids with a source (lb/vllm_lb/library/models.json `sources`), each with its role (weights, draft, variants.<name>) — deploy/stage-checkpoint.sh fetch <id> <role> — or the new rows' repos."
     why: "each fetch is verified file by file against the pinned commit's manifest"
     kind: list
-    validate: "wrapper names that exist, or new model ids from the sub-wizard"
+    validate: "`<model id> <role>` pairs whose row names that source, or new model ids from the sub-wizard"
     writes: ["none — the Phase 4 download step"]
   - id: download.gated
     section: download
@@ -1600,11 +1859,11 @@ questions:
     section: download
     when: "download.gated == true"
     secret: true
-    ask: "Your Hugging Face read token for the gated repos. It is used once, in the download step's shell environment, and written nowhere."
-    why: "the download step's Authorization header"
+    ask: "Your Hugging Face read token for the gated repos. You write it into lb/secrets/hf_token (mode 600) yourself — the file HF_TOKEN_FILE names (models.hf_token_file); the agent never sees, echoes or writes it."
+    why: "the fetch's Authorization header, read from the file on each fetch"
     kind: secret
-    validate: "a token starting hf_; never echoed, never written to a file, never committed"
-    writes: ["none — exported only for the download command"]
+    validate: "a token starting hf_; never echoed, never written by the agent, never committed"
+    writes: ["none — the file models.hf_token_file names, written by hand"]
   # ── network ─────────────────────────────────────────────────────────────────────────────────────────────────────────
   - id: network.lb_ports_free
     section: network
@@ -1635,6 +1894,41 @@ questions:
     pattern: '(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9])?)(:[0-9]{1,5})?'
     validate: "host[:port] names (no scheme, no path), or the one word loopback alone"
     writes: [lb/.env LB_ALLOWED_HOSTS]
+  - id: exposure.lb_listen_port
+    section: exposure
+    when: "shape.kind != standalone"
+    ask: "The gateway's MAIN port (e.g. 8010): its panel, its API and every load balancer by the model a request names. lb/docker-compose.yml publishes it on 127.0.0.1 and sets the container's LB_LISTEN from it."
+    why: "required, no default in code or compose: one place for the main port (lb/vllm_lb/endpoints.py)"
+    kind: port
+    validate: "a free TCP port, outside exposure.lb_endpoint_ports"
+    writes: [lb/.env LB_LISTEN_PORT]
+  - id: exposure.lb_endpoint_ports
+    section: exposure
+    when: "shape.kind != standalone"
+    ask: "The TCP range each load balancer's OWN port is chosen from, first-last (e.g. 8020-8029). Compose publishes the whole range in one line, so a port set on the board for a new load balancer listens at once. It must not hold the main listener's port."
+    why: "a client dialling a load balancer's port is routed through that load balancer alone; the fleet file's load_balancers.<name>.port must lie in this range"
+    kind: text
+    pattern: "[0-9]{1,5}-[0-9]{1,5}"
+    validate: "first-last, first ≤ last, both 1-65535, not holding exposure.lb_listen's port"
+    writes: [lb/.env LB_ENDPOINT_PORTS]
+  - id: exposure.lb_endpoint_bind
+    section: exposure
+    when: "shape.kind != standalone"
+    ask: "WHERE that range is published on this host — an IP address. 127.0.0.1: this host and its containers only. A tailnet IP: every device your tailnet admits. A LAN IP: anyone on your LAN or Wi-Fi. 0.0.0.0: every interface. The gateway has NO sign-in: anything but 127.0.0.1 gives free inference, the model list and GPU time to everyone who reaches it."
+    why: "who can reach a load balancer's endpoint is this one value (lb/.env.example says what each exposes)"
+    kind: text
+    pattern: "[0-9.]+|[0-9A-Fa-f:]+"
+    validate: "an IP address, no port; 127.0.0.1 unless the user chose a wider exposure knowingly"
+    writes: [lb/.env LB_ENDPOINT_BIND]
+  - id: exposure.lb_endpoint_urls
+    section: exposure
+    ask: "The base a client dials on each network, network=scheme://host with no port and no path (e.g. [loopback=http://127.0.0.1, docker=http://vllm-lb]; add lan=http://<LAN IP> only when the range is published there). Display only: the panel shows each load balancer's URLs for exactly these networks."
+    why: "the gateway never detects an address; a network not listed is said to be not configured"
+    kind: list
+    env_format: csv
+    pattern: "[a-z][a-z0-9_-]*=https?://[^\\s,:/]+"
+    validate: "network=http(s)://host, each network once"
+    writes: [lb/.env LB_ENDPOINT_URLS]
   - id: exposure.tunnel_route
     section: exposure
     when: "exposure.scope == localhost and shape.kind != standalone"
@@ -1808,8 +2102,7 @@ questions:
     section: power
     per: power_box
     when: "power.enabled == true"
-    required: false
-    ask: "OPTIONAL — its SSH port if not 22."
+    ask: "Its SSH port (22 unless its sshd was moved)."
     why: "the forced-command login"
     kind: port
     validate: "1-65535"
@@ -1818,8 +2111,7 @@ questions:
     section: power
     per: power_box
     when: "power.enabled == true"
-    required: false
-    ask: "OPTIONAL — the login user if not fleet-power (the user power/install/host-setup.sh creates)."
+    ask: "The login user (fleet-power is the one power/install/host-setup.sh creates)."
     why: "the forced-command login"
     kind: text
     validate: "a user name"
@@ -1923,6 +2215,15 @@ questions:
     validate: "a free UDP port on the gateway host"
     probe: "ss -lunH"
     writes: [lb/.env LB_HW_PORT, "hosts/<sender>/lb/hw_sender/.env HW_SENDER_PORT"]
+  - id: telemetry.secret
+    section: telemetry
+    when: "telemetry.enabled == true"
+    secret: true
+    ask: "The senders' shared secret: every hardware datagram is HMAC-signed with it and the gateway drops one that does not verify (the start gate reads a box's free memory off them). At least 32 characters, e.g. `python3 -c 'import secrets; print(secrets.token_hex(32))'`."
+    why: "LB_HW_SECRET and every sender's HW_SENDER_SECRET must be the same value"
+    kind: secret
+    validate: "at least 32 characters; never echoed or committed"
+    writes: [lb/.env LB_HW_SECRET, "hosts/<sender>/lb/hw_sender/.env HW_SENDER_SECRET"]
   - id: telemetry.boxes
     section: telemetry
     when: "telemetry.enabled == true"
@@ -2100,6 +2401,14 @@ questions:
     choices: [skip, build-only, build-and-register]
     validate: "register only with this explicit answer"
     writes: ["none — `docker compose build` in usage-mcp/; the `claude mcp add` line is run only after this yes"]
+  - id: usage_mcp.recipes_root
+    section: extras
+    when: "extras.usage_mcp == build-only or extras.usage_mcp == build-and-register"
+    ask: "The recipes root the gateway reads (models.recipes_root), as THIS host sees it? The shipped library is ../lb/vllm_lb/library/recipes (relative to usage-mcp/); a recipes repository of your own is its checkout's path."
+    why: "usage-mcp reports each model's launch and targets from the same recipes the gateway reads, mounted read-only at /recipes; it refuses to start without them"
+    kind: text
+    validate: "a directory on this host holding <model-id>/recipe.yml directories — the one mounted into the gateway as models.recipes_root"
+    writes: [usage-mcp/.env USAGE_MCP_RECIPES_ROOT]
   - id: extras.crawl
     section: extras
     ask: "Run the Crawl4AI scraper service (crawl/) on this host?"
@@ -2165,7 +2474,16 @@ questions:
     kind: choice
     choices_from: panel_styles
     validate: "a key of lb/vllm_lb/static/styles/index.json"
-    writes: ["lb/fleet.yml panel.style"]
+    writes: ["lb/fleet/fleet.yml panel.style"]
+  - id: panel.fleet_backups_keep
+    section: panel
+    ask: "How many backups of the fleet file should the gateway keep? Every change saved from the board keeps the previous file as lb/fleet/backups/fleet.<UTC>.yml; the older ones beyond this many are removed."
+    why: "each board write adds a backup: the count bounds the disk they take (vllm_lb/fleet_store.py), and no number in code stands in"
+    kind: number
+    integer: true
+    min: 1
+    validate: "a whole number of backups, 1 or more"
+    writes: [lb/.env LB_FLEET_BACKUPS_KEEP]
   # ── health ──────────────────────────────────────────────────────────────────────────────────────────────────────────
   - id: health.enabled
     section: health
@@ -2182,7 +2500,7 @@ questions:
     kind: number
     min: 0
     validate: "seconds ≥ 0"
-    writes: ["lb/fleet.yml health.hold_s"]
+    writes: ["lb/fleet/fleet.yml health.hold_s"]
   - id: health.temp_margin_c
     section: health
     when: "health.enabled"
@@ -2191,7 +2509,7 @@ questions:
     kind: number
     min: 0
     validate: "°C ≥ 0"
-    writes: ["lb/fleet.yml health.temp_margin_c"]
+    writes: ["lb/fleet/fleet.yml health.temp_margin_c"]
   - id: health.low_ram_fraction
     section: health
     when: "health.enabled"
@@ -2201,7 +2519,7 @@ questions:
     min: 0.001
     max: 0.999
     validate: "0 < share < 1"
-    writes: ["lb/fleet.yml health.low_ram_fraction"]
+    writes: ["lb/fleet/fleet.yml health.low_ram_fraction"]
   - id: health.busy_gpu_pct
     section: health
     when: "health.enabled"
@@ -2211,7 +2529,7 @@ questions:
     min: 1
     max: 100
     validate: "1-100"
-    writes: ["lb/fleet.yml health.busy_gpu_pct"]
+    writes: ["lb/fleet/fleet.yml health.busy_gpu_pct"]
   - id: health.low_power_margin_w
     section: health
     when: "health.enabled"
@@ -2220,7 +2538,7 @@ questions:
     kind: number
     min: 0
     validate: "W ≥ 0"
-    writes: ["lb/fleet.yml health.low_power_margin_w"]
+    writes: ["lb/fleet/fleet.yml health.low_power_margin_w"]
   - id: health.counter_window_s
     section: health
     when: "health.enabled"
@@ -2229,7 +2547,7 @@ questions:
     kind: number
     min: 1
     validate: "seconds > 0"
-    writes: ["lb/fleet.yml health.counter_window_s"]
+    writes: ["lb/fleet/fleet.yml health.counter_window_s"]
   - id: health.backend_down_s
     section: health
     when: "health.enabled"
@@ -2238,7 +2556,7 @@ questions:
     kind: number
     min: 0
     validate: "seconds ≥ 0"
-    writes: ["lb/fleet.yml health.backend_down_s"]
+    writes: ["lb/fleet/fleet.yml health.backend_down_s"]
   - id: health.disk_full_pct
     section: health
     when: "health.enabled"
@@ -2248,7 +2566,7 @@ questions:
     min: 1
     max: 100
     validate: "1-100"
-    writes: ["lb/fleet.yml health.disk_full_pct"]
+    writes: ["lb/fleet/fleet.yml health.disk_full_pct"]
   - id: health.ntfy_url
     section: health
     required: false

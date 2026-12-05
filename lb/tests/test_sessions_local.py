@@ -40,7 +40,7 @@ from vllm_lb.start_rates import start_rates
 
 #: The node the operator STARTS here (each test writes its own wish): not run at boot, so no boot wish of the fleet's
 #: is written before it (tests/test_engine_status.py: a down boot node is started once an applier listens).
-RAMMED = _RAMMED.replace("    control: local\n", "    control: local\n    run_at_boot: false\n", 1)
+RAMMED = _RAMMED
 
 FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures" / "site-b-2026-10-12"
 ORIGINAL = "qwen3.8-27b-nvidia-nvfp4"
@@ -144,7 +144,8 @@ def test_an_lb_deployed_over_site_bs_serving_node_joins_its_minutes_to_intent_14
     then misses (the node answered before) opens a line that SAYS it is a read again: no start, whatever the log
     held before."""
     clock = Clock(REPORT["heartbeat"])
-    (tmp_path / "cluster.json").write_text((FIXTURES / "cluster.json").read_text())
+    (tmp_path / "servers" / "node").mkdir(parents=True)                   # the server's own switch
+    (tmp_path / "servers" / "node" / "cluster.json").write_text((FIXTURES / "cluster.json").read_text())
     node = Local(tmp_path, LIVE, fleet=RAMMED, record=True, clock=clock, listening=False)
     (node.dir / nc.INTENT).write_text((FIXTURES / "intent.json").read_text())
     node.beat(applied=REPORT["applied"], container=REPORT["container"])

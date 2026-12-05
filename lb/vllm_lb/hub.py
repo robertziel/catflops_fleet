@@ -19,8 +19,11 @@ from vllm_lb.config import Config
 from vllm_lb.cluster import CLASSIC, CLUSTER_MODE, limits_view
 from vllm_lb.cluster_defaults import recommended_for
 from vllm_lb.cores import READ_KEYS
+from vllm_lb.served_window import served_window
 from vllm_lb.state import CLUSTER, LEASE_RUNNING, VLLM, Backend, Lease, Snapshot
 from vllm_lb.throughput import Throughput
+
+log = logging.getLogger(__name__)
 
 #: A backend's history, one entry per probe the meters took, oldest first. `at` is the LB's clock, so
 #: the page can place each sample in a fixed time bucket; `live` says whether a missing rate is a
@@ -35,10 +38,10 @@ ENGINE_READS_KEPT = 32
 
 
 def switch_route(name: str, one: Config) -> str:
-    """WHERE a cluster's Start/Stop is POSTed (`clusters[name].switch`): its own route for a cluster this LB drives
+    """WHERE a cluster's Start/Stop is POSTed (`servers[name].switch`): its own route for a cluster this LB drives
     (fleet.CONTROLS `drives`), "" for one it only observes — the panel offers a switch only where this names one."""
     from vllm_lb.fleet import CONTROLS
-    return f"/lb/clusters/{name}" if CONTROLS[one.cluster_control].drives else ""
+    return f"/lb/servers/{name}" if CONTROLS[one.cluster_control].drives else ""
 
 
 def _desired_mode(view: dict) -> str | None:
@@ -47,6 +50,13 @@ def _desired_mode(view: dict) -> str | None:
 
 
 log = logging.getLogger(__name__)
+
+
+def head_of(backends, cfg: Config):
+    """SERVER `cfg`'s head backend among `backends` (its one-server Config): the cluster backend at its URL that it
+    OWNS — None while another server sharing that address owns it (`Hub.set_address_owner`), so an OFF server of a box
+    group never reads its sibling's engine as its own head (a live head, a loaded model, a KV pool)."""
+    return next((b for b in backends if b.url == cfg.cluster_url and b.cluster == cfg.cluster_name), None)
 
 
 class Hub:
@@ -68,18 +78,22 @@ class Hub:
         #: each event it sends carries the tick's fresh probe and not a status read halfway through one.
         self._ticked = threading.Condition(self._lock)
         self._ticks = 0
-        #: EVERY cluster's one-cluster Config, by its fleet name (worklog/parallel-clusters.md) — the context each
-        #: cluster's loop, view and backend are built from. A cluster the fleet names but does not complete (a pair
-        #: of one host) is not configured: no backend, no view, as before.
-        self.cluster_cfgs: dict[str, Config] = {c.name: cfg.for_cluster(c.name) for c in cfg.clusters if c.boot}
+        #: EVERY server in the run's one-server Config, by its fleet name (worklog/parallel-clusters.md) — the context
+        #: each one's loop, view and backend are built from. The run is every declared server whose launch the fleet
+        #: takes (`ClusterConfig.runs`, 2026-12-03 — nothing chosen to boot); one the fleet names but does not complete
+        #: (a pair of one host) is not configured: no backend, no view, as before.
+        self.cluster_cfgs: dict[str, Config] = {c.name: cfg.for_cluster(c.name) for c in cfg.clusters if c.runs}
         self.cluster_cfgs = {n: c for n, c in self.cluster_cfgs.items() if c.cluster_configured}
         configured = (
             [Backend(kind=VLLM, url=b.url, host_label=b.host_label, box=b.box)
              for b in cfg.vllm_boxes]
             + [Backend(kind=CLUSTER, url=c.cluster_url, cluster=name) for name, c in self.cluster_cfgs.items()]
         )
-        #: ONE server per URL, as first configured. The same URL listed twice used to make two
-        #: backends, one of them never probed: two cards, and a server counted twice.
+        #: ONE backend per URL, as first configured. The same URL listed twice used to make two
+        #: backends, one of them never probed: two cards, and a server counted twice. SERVERS SHARING AN ADDRESS
+        #: (the ssh servers of one box group: the head's api_address on the group's one api_port) share its one
+        #: backend, whose `cluster` is the address's OWNER — the one of them that may have an engine there
+        #: (`set_address_owner`, ClusterRun.publish_wanted); each keeps its own view and loop.
         self._by_url: dict[str, Backend] = {}
         for configured_backend in configured:
             self._by_url.setdefault(configured_backend.url, configured_backend)
@@ -105,6 +119,9 @@ class Hub:
         self.cluster_stopped_at: float | None = None
         #: Declared clusters NOT in this run whose stored wish wants them up (`set_wanted_off_run`).
         self.wanted_off_run: list[str] = []
+        #: Per server: was its view last SEEN holding (observed, not off) — kept across a later `unknown`, cleared by
+        #: `off` (`set_cluster`). An `unknown` that hides what was seen holding still holds (ClusterRun.holding).
+        self.seen_holding: dict[str, bool] = {}
         self.last_pressure_at: float | None = None
         #: Timestamps of admissions that could not get an unsaturated leased vLLM while
         #: a capable box was idle. Our own queueing, made visible to the scaler.
@@ -140,6 +157,8 @@ class Hub:
                 # No pair has been SEEN running yet, so none is claimed; and the
                 # defaults are resolved by the loop (the box's settings, the catalog).
                 "effective": None, "defaults": None,
+                # The window the running launch was started with, and its build (served_window.py): none seen yet.
+                "launch_window": None, "launch_build": None,
                 "since": time.time(),
                 # The stored model's OWN tuned seats, not a hardcoded 16: a page loaded in the
                 # ~2 s before the loop's first tick must already be offered — and
@@ -155,13 +174,13 @@ class Hub:
     @property
     def cluster_view(self) -> dict:
         """THE cluster's view — the one-cluster alias of `cluster_views` (worklog/parallel-clusters.md): the view when
-        exactly one cluster is configured, `{"configured": False}` when none, and `{"configured": False, "clusters":
+        exactly one cluster is configured, `{"configured": False}` when none, and `{"configured": False, "servers":
         [names]}` when several — so no reader of the singular can mistake one of several for the whole."""
         if len(self.cluster_views) == 1:
             return next(iter(self.cluster_views.values()))
         if not self.cluster_views:
             return {"configured": False}
-        return {"configured": False, "clusters": list(self.cluster_views)}
+        return {"configured": False, "servers": list(self.cluster_views)}
 
     # ── reads ──────────────────────────────────────────────────────────────
 
@@ -210,12 +229,12 @@ class Hub:
                        "boxes_detail": self.boxes_detail,
                        "cluster": dict(self.cluster_view),
                        # EVERY active cluster by name, each carrying it and WHERE its switch is posted (its own route
-                       # for a cluster this LB drives; "" for one it only observes): what /lb/status.clusters and the
+                       # for a cluster this LB drives; "" for one it only observes): what /lb/status.servers and the
                        # panel's cards read.
                        "clusters": {n: {**v, "name": n,
                                         "switch": switch_route(n, self.cluster_cfgs[n]) if n in self.cluster_cfgs else "",
                                         # THE DEFAULT CLUSTER (fleet `default`): where a request naming no model goes
-                                        "default": n == self.cfg.default_cluster}
+                                        "default": any(c.name == n and c.default for c in self.cfg.clusters)}
                                     for n, v in self.cluster_views.items()},
                        # Declared clusters NOT in this run whose stored wish wants them up (cluster_run.publish_wanted):
                        # their engines may run, so "a cluster is wanted" counts them (Snapshot.cluster_wanted).
@@ -435,6 +454,13 @@ class Hub:
             new_at = fields.get("last_probe_at")
             for k, v in fields.items():
                 setattr(b, k, v)
+            if "max_model_len" in fields:                   # a /v1/models read: the window it STATED
+                b.stated_window = fields["max_model_len"]
+                if scrape and scrape.get("engine"):         # ...and which engine answered, in its own words
+                    b.engine = scrape["engine"]
+                elif not b.live:
+                    b.engine = None
+                self._resolve_window(b)
             if new_at is not None or "live" in fields:      # a probe result: routability may have moved
                 self._changed_now()
             # A PROBE result carries `last_probe_at`; the proxy's inflight bookkeeping does not.
@@ -594,36 +620,108 @@ class Hub:
             self.gpu_slots_state = state
 
     def add_cluster(self, one: Config, cluster_spec=None) -> None:
-        """A cluster JOINS the run (cluster_run.ClusterRun.activate): its one-cluster Config, its backend (probed from the
-        next tick on, with its own rings and meters), its initial view. ValueError for a name already here or a URL
-        another backend has — one server per URL, as at boot."""
+        """A server JOINS the run (cluster_run.ClusterRun `_add`): its one-server Config, its initial view, and its
+        backend (probed from the next tick on, with its own rings and meters) — or, where another server in the run
+        already answers on its URL (the ssh servers of one box group), that backend, SHARED: the address keeps its
+        owner (`set_address_owner`). ValueError for a name already here or a URL a classic server has."""
         name = one.cluster_name
         with self._lock:
             if name in self.cluster_cfgs:
-                raise ValueError(f"cluster {name!r} is already in this run")
-            if one.cluster_url in self._by_url:
-                raise ValueError(f"cluster {name!r}: {one.cluster_url} is already a backend of this LB")
-            b = Backend(kind=CLUSTER, url=one.cluster_url, cluster=name)
-            self._by_url[b.url] = b
-            self._backends.append(b)
-            self._rings[b.url] = {k: deque(maxlen=max(1, self.cfg.stat_history)) for k in HISTORY_RINGS}
-            self._throughput[b.url] = Throughput(b.kind, self.cfg.probe_interval_s)
-            self._engine_reads[b.url] = deque(maxlen=ENGINE_READS_KEPT)
+                raise ValueError(f"server {name!r} is already in this run")
+            shared = self._by_url.get(one.cluster_url)
+            if shared is not None and shared.kind != CLUSTER:
+                raise ValueError(f"server {name!r}: {one.cluster_url} is already a backend of this LB")
+            if shared is None:
+                b = Backend(kind=CLUSTER, url=one.cluster_url, cluster=name)
+                self._by_url[b.url] = b
+                self._backends.append(b)
+                self._rings[b.url] = {k: deque(maxlen=max(1, self.cfg.stat_history)) for k in HISTORY_RINGS}
+                self._throughput[b.url] = Throughput(b.kind, self.cfg.probe_interval_s)
+                self._engine_reads[b.url] = deque(maxlen=ENGINE_READS_KEPT)
             self.cluster_cfgs[name] = one
             self.cluster_views[name] = self._initial_view(one, cluster_spec)
             self._changed_now()
 
+    def order_clusters(self, names: list[str]) -> None:
+        """The run's servers in `names`' order — the fleet file's, as a fresh boot builds them (cluster_run.ClusterRun
+        `apply_swap`): a server a swap brings in sits where the file puts it, never appended. In place: every holder of
+        these maps sees the one order."""
+        with self._lock:
+            for table in (self.cluster_cfgs, self.cluster_views):
+                kept = [(n, table[n]) for n in names if n in table] + [(n, v) for n, v in table.items() if n not in names]
+                table.clear()
+                table.update(kept)
+            self._changed_now()
+
+    def set_config(self, cfg: Config) -> None:
+        """THE LIVE FLEET SWAP's root Config (cluster_run.ClusterRun.apply_swap): what `snapshot` reads each server's
+        `default` and the classic boxes off. The servers' own configs, views and backends change through
+        `add_cluster` / `remove_cluster` / `replace_cluster`."""
+        with self._lock:
+            self.cfg = cfg
+            self._changed_now()
+
+    def replace_cluster(self, one: Config) -> None:
+        """A server IN the run takes its one-server Config from a swapped fleet in place (ClusterRun.apply_swap): its
+        view, backend and meters are kept — only what the swap may change under a running server (its routes) differs.
+        ValueError for a server not here or one whose address moved: that is a leave and a join, never an update."""
+        name = one.cluster_name
+        with self._lock:
+            old = self.cluster_cfgs.get(name)
+            if old is None:
+                raise ValueError(f"server {name!r} is not in this run")
+            if old.cluster_url != one.cluster_url:
+                raise ValueError(f"server {name!r} moved from {old.cluster_url} to {one.cluster_url}: it leaves the run "
+                                 f"and joins again, never updated in place")
+            self.cluster_cfgs[name] = one
+            self._changed_now()
+
     def remove_cluster(self, name: str) -> None:
-        """A cluster LEAVES the run (cluster_run.ClusterRun.deactivate, once it is off): its view, config and backend go."""
+        """A server LEAVES the run (cluster_run.ClusterRun `_drop`, once nothing it started may run): its view and
+        config go, and its backend — unless another server in the run shares its address, which then keeps it (and
+        owns it, if the leaver did)."""
         with self._lock:
             one = self.cluster_cfgs.pop(name)
             self.cluster_views.pop(name, None)
-            b = self._by_url.pop(one.cluster_url, None)
-            if b is not None:
+            self.seen_holding.pop(name, None)
+            rest = self.sharing(one.cluster_url)
+            b = self._by_url.get(one.cluster_url)
+            if b is not None and rest:
+                if b.cluster == name:
+                    b.cluster = rest[0]
+            elif b is not None:
+                del self._by_url[one.cluster_url]
                 self._backends = [x for x in self._backends if x.url != b.url]
                 for table in (self._rings, self._throughput, self._engine_reads):
                     table.pop(b.url, None)
             self._changed_now()
+
+    def sharing(self, url: str) -> list[str]:
+        """The servers in the run answering on `url`, in the run's order — two or more only for the ssh servers of one
+        box group (one head address, one api_port)."""
+        with self._lock:
+            return [n for n, c in self.cluster_cfgs.items() if c.cluster_url == url]
+
+    def address_owner(self, url: str) -> str | None:
+        """The server whose engine the backend at `url` is read as (`set_address_owner`) — None for no cluster backend
+        there."""
+        with self._lock:
+            b = self._by_url.get(url)
+            return b.cluster if b is not None and b.kind == CLUSTER else None
+
+    def set_address_owner(self, url: str, name: str) -> None:
+        """Server `name` OWNS the backend at `url` it shares (`sharing`): what is probed there is ITS engine — the
+        router reads that backend under its view, and only its loop sees the head as its own. Asked by the run
+        (ClusterRun.publish_wanted): the one of them that may have an engine there. ValueError for a server that does
+        not answer there."""
+        with self._lock:
+            if name not in self.sharing(url):
+                raise ValueError(f"server {name!r} does not answer on {url} in this run")
+            b = self._by_url[url]
+            if b.cluster != name:
+                log.info("[hub] %s now answers for server %s (was %s)", url, name, b.cluster)
+                b.cluster = name
+                self._changed_now()
 
     def set_cluster(self, view: dict, name: str | None = None) -> None:
         """Publish cluster `name`'s loop view (`name` may be left out while ONE cluster is configured). The router
@@ -634,15 +732,43 @@ class Hub:
         with self._lock:
             if name is None:
                 if len(self.cluster_views) != 1:
-                    raise ValueError(f"set_cluster: {len(self.cluster_views)} clusters "
+                    raise ValueError(f"set_cluster: {len(self.cluster_views)} servers "
                                      f"({', '.join(self.cluster_views) or 'none configured'}) — name one")
                 name = next(iter(self.cluster_views))
             if self.cluster_views and name not in self.cluster_views:
-                raise ValueError(f"set_cluster: no cluster {name!r}; the clusters are {', '.join(self.cluster_views)}")
+                raise ValueError(f"set_cluster: no server {name!r}; the servers are {', '.join(self.cluster_views)}")
             if _desired_mode(self.cluster_views.get(name) or {}) == CLUSTER_MODE and _desired_mode(view) == CLASSIC:
                 self.cluster_stopped_at = self.clock()
             self.cluster_views[name] = dict(view)
+            state = view.get("state")
+            if state == "off":
+                self.seen_holding[name] = False
+            elif state not in (None, "unknown"):
+                self.seen_holding[name] = True
+            # A NEW VIEW may carry the launch the head's window is (`launch_window`, `launch_build`): re-read every
+            # head of this cluster that a probe already resolved, so a window never waits a probe interval for it.
+            for b in self._backends:
+                if b.kind == CLUSTER and b.cluster == name and (b.window_source is not None or b.window_why):
+                    self._resolve_window(b)
             self._changed_now()
+
+    def _resolve_window(self, b: Backend) -> None:
+        """`b.max_model_len` = the window it serves (served_window.py): what its /v1/models stated, or — for an engine
+        whose listing never states one — its cluster's `launch_window`; else None, with `window_why` LOGGED once per
+        change of reason. A server that is not live serves no window and is not explained. Under the lock."""
+        if not b.live:
+            b.max_model_len, b.window_source, b.window_why = b.stated_window, None, ""
+            return
+        view = (self.cluster_views.get(b.cluster) or {}) if b.kind == CLUSTER else {}
+        w = served_window(stated=b.stated_window, engine_key=b.engine, launch_window=view.get("launch_window"),
+                          build=view.get("launch_build"))
+        if w.why and w.why != b.window_why:
+            log.warning("[window] %s serves no known context window (/v1/models max_model_len stays null): %s",
+                        b.url, w.why)
+        elif w.source != b.window_source and w.value is not None:
+            log.info("[window] %s serves a %d-token window (from its %s)", b.url, w.value,
+                     "own /v1/models" if w.source == "engine" else "launch record")
+        b.max_model_len, b.window_source, b.window_why = w.value, w.source, w.why
 
     def set_wanted_off_run(self, names: list[str]) -> None:
         """The declared clusters outside this run whose stored wish wants them up (cluster_run.ClusterRun)."""

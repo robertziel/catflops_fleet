@@ -54,7 +54,7 @@ const MODELS = [
     launch: { cluster: { engine: 'vllm', speculative: true, num_speculative_tokens: 4, speculative_method: 'mtp',
       kv_cache_memory: 28000000000, ple_replicate: true, refuses: {} } } },
 ];
-// /lb/status `cluster` as generation 135 serves: SGLang, budget 2048, a 40 GB pin and a disk tier stored.
+// /lb/status `server` as generation 135 serves: SGLang, budget 2048, a 40 GB pin and a disk tier stored.
 const C = {
   configured: true, state: 'running', held: true, models: MODELS,
   desired: { mode: 'cluster', generation: 135, model_choice: SGLANG, max_num_seqs: 32, max_model_len: 262144,

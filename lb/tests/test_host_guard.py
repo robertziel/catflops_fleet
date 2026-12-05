@@ -18,34 +18,35 @@ import sys
 
 import pytest
 
-from tests.fakes import FakeBackend, free_port
+from tests.fakes import FakeBackend, held_port
 from vllm_lb import host_guard
 from vllm_lb.config import Config, VllmBox
 from vllm_lb.host_guard import Authority, HostGuard, parse_allowed, parse_authority
 from vllm_lb.hub import Hub
 from vllm_lb.proxy import Proxy
+from tests.wiring import ENDPOINT_WIRING, WIRING
 
 # ── the variable: required, one deliberate spelling for "loopback only" ──────────────────────────────────────
 
 
 def test_the_env_is_required_and_its_absence_refuses_the_start_by_name():
     with pytest.raises(ValueError, match="LB_ALLOWED_HOSTS is required"):
-        Config.from_env({})
+        Config.from_env(dict(WIRING))
 
 
 @pytest.mark.parametrize("raw", ["", "   "])
 def test_an_empty_value_is_refused_never_read_as_loopback(raw):
     with pytest.raises(ValueError, match="LB_ALLOWED_HOSTS is empty.*loopback"):
-        Config.from_env({"LB_ALLOWED_HOSTS": raw})
+        Config.from_env({"LB_ALLOWED_HOSTS": raw, "LB_HW_SECRET": "s" * 40, **WIRING})
 
 
 @pytest.mark.parametrize("raw", ["loopback", " LOOPBACK "])
 def test_loopback_is_the_stated_choice_of_no_other_name(raw):
-    assert Config.from_env({"LB_ALLOWED_HOSTS": raw}).allowed_hosts == ()
+    assert Config.from_env({"LB_ALLOWED_HOSTS": raw, "LB_HW_SECRET": "s" * 40, **WIRING}).allowed_hosts == ()
 
 
 def test_the_names_are_parsed_lowercased_and_deduplicated():
-    cfg = Config.from_env({"LB_ALLOWED_HOSTS": " vllm.example.com , VLLM-LB:8010,lb:8010,[::1]:9000,vllm-lb:8010"})
+    cfg = Config.from_env({"LB_ALLOWED_HOSTS": " vllm.example.com , VLLM-LB:8010,lb:8010,[::1]:9000,vllm-lb:8010", "LB_HW_SECRET": "s" * 40, **WIRING})
     assert cfg.allowed_hosts == (Authority("vllm.example.com", None), Authority("vllm-lb", 8010),
                                  Authority("lb", 8010), Authority("[::1]", 9000))
 
@@ -55,11 +56,11 @@ def test_the_names_are_parsed_lowercased_and_deduplicated():
                                  "[::1", "[nope]:1", "a b"])
 def test_anything_but_host_and_port_refuses_the_start_by_name(raw):
     with pytest.raises(ValueError, match="LB_ALLOWED_HOSTS"):
-        Config.from_env({"LB_ALLOWED_HOSTS": raw})
+        Config.from_env({"LB_ALLOWED_HOSTS": raw, "LB_HW_SECRET": "s" * 40, **WIRING})
 
 
 def test_the_class_default_is_the_strictest_set_loopback_only():
-    assert Config().allowed_hosts == ()
+    assert Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="").allowed_hosts == ()
 
 
 # ── the rules, without a socket ──────────────────────────────────────────────────────────────────────────────
@@ -149,7 +150,7 @@ def test_parse_authority_refuses_malformed(text):
 @pytest.fixture
 def gateway():
     b = FakeBackend()
-    cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", b.url),), listen_host="127.0.0.1", listen_port=0,
+    cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", b.url),), listen_host="127.0.0.1", listen_port=0,
                  allowed_hosts=parse_allowed("LB_ALLOWED_HOSTS", "vllm.example.com,vllm-lb:8010,lb:8010"))
     p = Proxy(cfg, Hub(cfg))
     p.start()
@@ -198,7 +199,7 @@ def test_a_rebound_name_cannot_read_the_status(gateway):
 
 
 def test_a_rebound_name_cannot_kill_or_switch(gateway):
-    for path in ("/lb/cluster", "/lb/requests/x/kill", "/lb/swarm/start", "/lb/clusters/pair/activate"):
+    for path in ("/lb/servers/pair", "/lb/requests/x/kill", "/lb/swarm/start", "/lb/servers/pair/activate"):
         status, _ = send(gateway, "POST", path, f"attacker.example:{gateway.port}",
                          {"Content-Type": "application/json", "Origin": f"http://attacker.example:{gateway.port}"},
                          b"{}")
@@ -242,7 +243,8 @@ def test_the_gateway_logs_each_host_once(gateway, caplog):
 
 
 def test_the_entrypoint_refuses_to_boot_without_the_variable():
-    env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": "/app", "LB_LISTEN": f"127.0.0.1:{free_port()}"}
+    env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": "/app", "LB_LISTEN": f"127.0.0.1:{held_port()}",
+           "LB_RECIPES_ROOT": os.environ["LB_RECIPES_ROOT"], **ENDPOINT_WIRING}
     proc = subprocess.run([sys.executable, "-m", "vllm_lb"], env=env, cwd="/app", capture_output=True, text=True,
                           timeout=60)
     assert proc.returncode == 78, proc.stdout + proc.stderr

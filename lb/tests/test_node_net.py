@@ -4,7 +4,7 @@ the LB host's iGPU, beside a pair the LB drives over SSH.
 WHY. The node publishes on loopback only (deploy/standalone up.sh refuses anything else: it serves without sign-in),
 and a bridge container cannot dial its host's loopback — so the LB reaches the node by its container name on a network
 both join: the node's EDGE_NODE_NETWORK (its server file; up.sh creates it when missing), named here LB_NODE_NETWORK
-(lb/.env, no default). The fleet file's `clusters.<name>.url` is then `http://<EDGE_NODE_NAME>:8000`.
+(lb/.env, no default). The fleet file's `servers.<name>.url` is then `http://<EDGE_NODE_NAME>:8000`.
 A standalone server (deploy/standalone/lb.override.yml) does the same from its one server file; this is for an LB
 brought up from lb/ with its own lb/.env.
 

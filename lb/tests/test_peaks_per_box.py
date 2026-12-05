@@ -17,6 +17,7 @@ import pytest
 from tests.fleet_files import ENV_OF_PAIR, gb10_pair, write
 from vllm_lb.config import RETIRED_KEYS, Config
 from vllm_lb.saturation import DERIVED_PER_BOX, gpu_view, per_box
+from tests.wiring import WIRING
 
 GB10_TFLOPS, GB10_GBPS = 323.2, 273      # vllm_lb/hardware/types/gb10.yml: nvfp4 (measured), LPDDR5X (spec)
 
@@ -77,7 +78,7 @@ def _sat(**effective) -> dict:
     from vllm_lb.hub import Hub
     from vllm_lb.probe import SCRAPE_FAMILIES
     from vllm_lb.proxy import Proxy
-    cfg = Config(probe_interval_s=5.0, vllm_boxes=(), fleet=gb10_pair(), cluster_url=HEAD,
+    cfg = Config(endpoint_bind="", probe_interval_s=5.0, vllm_boxes=(), fleet=gb10_pair(), cluster_url=HEAD,
                  cluster_hosts=parse_hosts("box-a-gpu=box-a=op@192.0.2.10=198.51.100.1,"
                                            "box-b-gpu=box-b=op@192.0.2.11=198.51.100.2"),
                  listen_host="127.0.0.1", listen_port=0)
@@ -103,8 +104,8 @@ def test_the_pairs_compute_and_bandwidth_are_split_per_box_each_against_its_own_
     assert compute["peak_precision"] == "nvfp4", "the model's precision (cores.py), not an LB-wide setting"
     assert all(b["derived"] == DERIVED_PER_BOX for b in compute["boxes"] + bandwidth["boxes"])
     # The consistency check: the boxes' rates are the engine-wide rate, split — nothing added, nothing lost.
-    assert sum(b["rate"] for b in compute["boxes"]) == pytest.approx(sat["cluster_tflops"], abs=0.11)
-    assert sum(b["rate"] for b in bandwidth["boxes"]) == pytest.approx(sat["cluster_gbps"], abs=0.11)
+    assert sum(b["rate"] for b in compute["boxes"]) == pytest.approx(sat["server_tflops"], abs=0.11)
+    assert sum(b["rate"] for b in bandwidth["boxes"]) == pytest.approx(sat["server_gbps"], abs=0.11)
 
 
 def test_a_model_with_no_recorded_precision_claims_no_compute_share_and_says_why():
@@ -120,12 +121,12 @@ def test_a_model_with_no_recorded_precision_claims_no_compute_share_and_says_why
 def test_an_lb_wide_peak_is_refused_naming_where_peaks_live_now(tmp_path, key, value):
     from tests.fleet_files import PAIR
     with pytest.raises(ValueError) as e:
-        Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, PAIR), key: value})
+        Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, PAIR), key: value})
     assert key in str(e.value) and "hardware type" in RETIRED_KEYS[key]
 
 
 def test_the_config_carries_no_lb_wide_peak():
-    c = Config(probe_interval_s=5.0)
+    c = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", probe_interval_s=5.0)
     for gone in ("gpu_peak_gbps", "gpu_peak_tflops", "gpu_peak_tflops_precision"):
         assert not hasattr(c, gone), gone
     assert set(ENV_OF_PAIR) < set(RETIRED_KEYS)
@@ -141,7 +142,7 @@ def test_the_observed_nodes_ceilings_are_its_5090s_at_its_named_models_precision
     from vllm_lb.hub import Hub
     from vllm_lb.probe import SCRAPE_FAMILIES
     from vllm_lb.proxy import Proxy
-    cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, ONE_HOST), "LB_LISTEN": "127.0.0.1:0"})
+    cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, ONE_HOST), "LB_LISTEN": "127.0.0.1:0"})
     hub = Hub(cfg)
     hub.set_cluster({"configured": True, "state": "running", "effective": None, "boxes": {"solo": {"gpu": None}}})
     for at, flops, read in ((0.0, 0.0, 0.0), (5.0, 6e13, 1.0e12)):

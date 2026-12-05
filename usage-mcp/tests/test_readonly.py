@@ -1,7 +1,7 @@
 """Read-only is a property of the source, proved here - not a promise in a docstring.
 
 Every module in `usage_mcp` is parsed and walked. A future edit that opens a file for writing,
-issues a second HTTP verb, shells out, or so much as mentions `/lb/cluster` fails this file instead
+issues a second HTTP verb, shells out, or so much as mentions `/lb/servers` fails this file instead
 of shipping. That is what makes the guarantee structural: the only way to add a control path is to
 delete a test, which shows up in a diff.
 """
@@ -34,7 +34,7 @@ FORBIDDEN_CALLS = {
     "post", "put", "patch", "delete", "putrequest", "send", "sendall", "urlopen", "dump",
 }
 #: A string literal matching one of these has no business in a read-only server.
-FORBIDDEN_LITERALS = {"POST", "PUT", "PATCH", "DELETE", "/lb/cluster", "/lb/power", "/lb/keep",
+FORBIDDEN_LITERALS = {"POST", "PUT", "PATCH", "DELETE", "/lb/servers", "/lb/power", "/lb/keep",
                       "/lb/swarm", "/lb/classic"}
 
 
@@ -115,7 +115,7 @@ def test_the_endpoint_allowlist_is_frozen_and_read_only():
     assert isinstance(LB_PATHS, frozenset)
     assert LB_PATHS == {"/lb/status", "/lb/perf", "/lb/bench"}
     with pytest.raises(AttributeError):
-        LB_PATHS.add("/lb/cluster")                            # type: ignore[attr-defined]
+        LB_PATHS.add("/lb/servers")                            # type: ignore[attr-defined]
 
 
 def test_no_function_in_the_package_accepts_an_http_method():
@@ -133,7 +133,7 @@ def test_no_function_in_the_package_accepts_an_http_method():
 
 
 def test_lb_get_refuses_a_path_outside_the_allowlist(src: Sources):
-    for path in ("/lb/cluster", "/lb/status/../cluster", "/", "/lb/power"):
+    for path in ("/lb/servers", "/lb/status/../cluster", "/", "/lb/power"):
         with pytest.raises(ReadOnlyViolation):
             readonly.lb_get(path, src)
 
@@ -204,3 +204,35 @@ def test_readonly_is_the_only_module_that_touches_the_outside():
 def test_the_package_docstring_states_the_guarantee():
     assert "READ-ONLY" in (usage_mcp.__doc__ or "")
     assert "GET" in (inspect.getdoc(readonly) or "")
+
+
+# ── the recipes root: required, its own variable, mounted read-only ─────────────────────────────
+def test_the_recipes_root_is_required_and_refused_unset_naming_it():
+    """usage-mcp reads the recipes the gateway reads — LB_RECIPES_ROOT's directory, mounted read-only — never the
+    shipped copy beside the library: a recipes repository mounted into the gateway would be invisible otherwise."""
+    import pytest
+    from usage_mcp.readonly import Sources
+    with pytest.raises(ValueError, match="USAGE_MCP_RECIPES is not set"):
+        Sources.from_env({})
+    got = Sources.from_env({"USAGE_MCP_RECIPES": "/recipes"})
+    assert got.recipes == Path("/recipes") and got.recipes in got.roots
+
+
+def test_the_server_refuses_to_start_without_it_exit_78_naming_it():
+    import subprocess
+    import sys
+    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+    r = subprocess.run([sys.executable, "-m", "usage_mcp"], env=env, capture_output=True, text=True, timeout=60,
+                       stdin=subprocess.DEVNULL)
+    assert r.returncode == 78, r.stderr
+    assert "USAGE_MCP_RECIPES is not set" in r.stderr and "Traceback" not in r.stderr
+
+
+def test_compose_mounts_the_named_recipes_root_read_only_and_requires_it():
+    here = Path(__file__).resolve().parents[1]
+    compose = (here / "docker-compose.yml").read_text()
+    assert "USAGE_MCP_RECIPES: /recipes" in compose
+    assert "- ${USAGE_MCP_RECIPES_ROOT:?set USAGE_MCP_RECIPES_ROOT in usage-mcp/.env" in compose
+    assert ":/recipes:ro" in compose
+    example = (here / ".env.example").read_text()
+    assert "\nUSAGE_MCP_RECIPES_ROOT=" in "\n" + example

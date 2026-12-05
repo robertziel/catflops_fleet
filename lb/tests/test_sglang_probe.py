@@ -44,7 +44,7 @@ MODELS_BODY = (b'{"object":"list","data":[{"id":"qwen38-27b-sglang-tp2","object"
                b'"created":1790977509,"owned_by":"sglang","root":"qwen38-27b-sglang-tp2",'
                b'"parent":null,"max_model_len":262144}]}')
 
-CFG = Config(probe_timeout_s=0.5)
+CFG = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", probe_timeout_s=0.5)
 
 
 def _sglang_getter(metrics: str, *, health: int = 200):

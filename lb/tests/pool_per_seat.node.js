@@ -64,8 +64,8 @@ assert.strictEqual(v.bytes, 28e9);
 assert.strictEqual(v.tokens, Math.floor(28e9 / 16392));
 
 // The KV tile: the share of THAT pool, with its tokens.
-const s = { clusters: { pair: cluster(TF) } };
-const b = { kind: 'cluster', cluster: 'pair', live: true, throughput: {} };
+const s = { servers: { pair: cluster(TF) } };
+const b = { kind: 'cluster', server: 'pair', live: true, throughput: {} };
 const html = api.kvTile(s, b, { kv_pct: [10, 25] });
 assert.ok(html.includes('0.52M / 2.10M'), html);
 

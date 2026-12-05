@@ -6,12 +6,12 @@ import time
 
 import pytest
 
-from tests.fakes import FakeBackend, free_port
+from tests.fakes import FakeBackend, held_port
 from vllm_lb.config import Config
 from vllm_lb.probe import probe_backend
 from vllm_lb.state import VLLM, Backend
 
-CFG = Config(probe_timeout_s=0.5)
+CFG = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", probe_timeout_s=0.5)
 
 
 def test_a_live_vllm_reports_ids_window_and_queue_pressure():
@@ -24,7 +24,7 @@ def test_a_live_vllm_reports_ids_window_and_queue_pressure():
 
 
 def test_a_vllm_that_does_not_answer_is_not_live():
-    out = probe_backend(Backend(kind=VLLM, url=f"http://127.0.0.1:{free_port()}"), CFG, now=1.0)
+    out = probe_backend(Backend(kind=VLLM, url=f"http://127.0.0.1:{held_port()}"), CFG, now=1.0)
     assert out["live"] is False and out["served_models"] == () and out["last_error"]
 
 
@@ -79,7 +79,7 @@ def test_sample_is_stamped_after_the_body_is_read():
 
 
 def test_a_probe_that_found_no_server_is_stamped_too():
-    out = probe_backend(Backend(kind=VLLM, url=f"http://127.0.0.1:{free_port()}"), CFG, now=1.0)
+    out = probe_backend(Backend(kind=VLLM, url=f"http://127.0.0.1:{held_port()}"), CFG, now=1.0)
     assert out["live"] is False and isinstance(out["mono_at"], float)
     assert out["scrape"] is None
 

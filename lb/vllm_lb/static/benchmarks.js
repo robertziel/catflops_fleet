@@ -353,7 +353,7 @@ const UNPLACED_TEXT = {
   'no config stamp': 'no config stamp, so the file does not say which workload or settings it ran under '
     + '(worklog/bench/annotate.py writes the stamp; a run saved after its last pass has none yet)',
   'no max_num_seqs': 'the file records no max_num_seqs, so there is no place on the axis to put it',
-  'not serving': 'the cluster was not serving when it started, so it is not comparable with a run that was',
+  'not serving': 'the server was not serving when it started, so it is not comparable with a run that was',
   unreadable: 'the file cannot be read',
 };
 
@@ -690,7 +690,7 @@ function panelHTML(g, caps, o) {
       <h3>${esc(workloadName(g.workload))}${models.size > 1 && g.model ? ` <span class="sub">${esc(g.model)}</span>` : ''}</h3>
       ${desc ? `<span class="sub">${esc(desc)}</span>` : ''}
       <span class="sub">${runs.length} run${runs.length === 1 ? '' : 's'}${gens.length
-        ? ` · cluster generation${gens.length === 1 ? '' : 's'} ${esc(gens.join(', '))}` : ''}</span>
+        ? ` · server generation${gens.length === 1 ? '' : 's'} ${esc(gens.join(', '))}` : ''}</span>
     </header>
     ${WORKLOADS[g.workload] ? `<p class="why">${esc(WORKLOADS[g.workload].what)}.</p>` : ''}
     <div class="cmp-legend">${legendHTML(series, runs, o.ring)}</div>
@@ -1106,7 +1106,7 @@ function workloadText(r) {
   return bits.join(' \u00b7 ');
 }
 
-/** A run the table already marks "!" — the cluster was not serving when it started — is the run
+/** A run the table already marks "!" — the server was not serving when it started — is the run
  *  this page says outright is "not comparable with a run measured while serving". So it sets
  *  nobody's scale and gets no tier of its own. An UNRECORDED state ('' on every run saved before
  *  runmeta.py) is not a claim that it was starting: those stay in, exactly as the "!" mark does. */
@@ -1146,7 +1146,7 @@ function numTd(r, measure, text) {
   const title = (t) => ` title="${esc(t)}"`;
   if (!spec || spec.wash === false || v == null) return `<td class="num">${text}</td>`;
   if (!comparable(r)) {
-    return `<td class="num"${title(`${spec.name} \u2014 not tiered: the cluster was `
+    return `<td class="num"${title(`${spec.name} \u2014 not tiered: the server was `
       + `'${r.cluster_state}' when this run started, so it is not comparable with a run measured `
       + 'while serving')}>${text}</td>`;
   }
@@ -1322,7 +1322,7 @@ function renderDetail() {
         &middot; ${esc(r.harness || '')}
         &middot; ${esc(r.model || 'model not recorded')}${r.model_choice ? ` &middot; ${esc(r.model_choice)}` : ''}</span>
       <span class="sub ${set.derived ? 'derived' : ''}">${esc(set.text)}</span>
-      ${r.cluster_state ? `<span class="sub">cluster was <b>${esc(r.cluster_state)}</b></span>` : ''}
+      ${r.cluster_state ? `<span class="sub">server was <b>${esc(r.cluster_state)}</b></span>` : ''}
       <button type="button" class="close" id="d-close">close</button>
     </div>`;
   if (r.kind === 'prefill') {
@@ -1635,11 +1635,19 @@ const RANGE_TEXT = { 1: '24 h', 7: '7 d', 30: '30 d', all: 'all' };
 /** A matrix group's configuration: its first minute's, or — a configuration that only ever BOOTED — its first boot's. */
 const gcfg = (g) => cfgOf(g.ws[0] || (g.boots || [])[0]);
 
-/** Seconds since the epoch in the reader's own clock. */
+/** Seconds since the epoch in the reader's own clock. A time that is no number (missing, a word, an infinity from
+ *  the min of no minute) is "—": `new Date(NaN)` printed "Invalid Date" on the page. */
 function when(t, withDate) {
+  if (typeof t !== 'number' || !Number.isFinite(t)) return '—';
   const d = new Date(t * 1000);
   const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
   return withDate ? `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${hm}` : hm;
+}
+
+/** First → last, each with its date — or "no range" when either end cannot be read (never half a span). */
+function whenSpan(first, last) {
+  const ok = (t) => typeof t === 'number' && Number.isFinite(t);
+  return ok(first) && ok(last) ? `${when(first, true)} \u2192 ${when(last, true)}` : 'no range';
 }
 
 /** The windows' own bucket counts ([le, n], +Inf as null) summed per bound: the engine's histogram over
@@ -1756,7 +1764,7 @@ function winAsRun(w) {
 function configCell(g) {
   const c = gcfg(g);
   const assumed = (v) => (g.agg.fallback
-    ? `<span class="derived" title="assumed: this gateway did not publish cluster.effective yet, so the recorder took cluster.desired and the launch default for this value — not a value read off the running engine">${v}*</span>` : v);
+    ? `<span class="derived" title="assumed: this gateway did not publish server.effective yet, so the recorder took server.desired and the launch default for this value — not a value read off the running engine">${v}*</span>` : v);
   const st = cfgStyle(c);
   // The memory settings that tell this configuration from its model's others (cfgText's rule); the context
   // has its own place in the sub-line.
@@ -1828,14 +1836,14 @@ function pmDetailHTML(g) {
   return `<div class="pm-dhead"><div class="pm-cfg">${configCell(g)}</div>
       <button type="button" class="pm-close" title="hide these figures (Escape does too)">hide details</button></div>
     <p class="pm-n">${a.n ? `${esc(fmtInt(a.n))} recorded minute${a.n === 1 ? '' : 's'} &middot; ${esc(fmtInt(a.requests))} requests
-      &middot; ${esc(when(a.first, true))} &rarr; ${esc(when(a.last, true))}` : 'no traffic minute recorded'}${a.n < MIN_WINDOWS
+      &middot; ${esc(whenSpan(a.first, a.last))}` : 'no traffic minute recorded'}${a.n < MIN_WINDOWS
         ? ` <span class="few-tag" title="fewer than ${MIN_WINDOWS} recorded minutes: shown, not compared">too few to compare</span>` : ''}</p>
     <div class="pm-tables">${a.n ? `<table class="runs-t pm-t"><caption>results</caption><tbody>
       ${PERF_QUALITY.map(([key, label]) => {
         const unit = MEASURES[key].unit;
         const u = unit && !MEASURES[key].frac && unit !== 'requests' && !label.includes(unit) ? ` <span class="th-unit">${esc(unit)}</span>` : '';
         return row(`${esc(label)}${dirHTML(key, false)}${u}`, esc(val(key, a[key])), perfTier(g, key, pm.scales))
-          + (tails[key] ? `<tr class="tail-row"><td colspan="2">${esc(tails[key])}; the distribution itself is under &ldquo;distributions and cluster boot&rdquo; below.</td></tr>` : '');
+          + (tails[key] ? `<tr class="tail-row"><td colspan="2">${esc(tails[key])}; the distribution itself is under &ldquo;distributions and server boot&rdquo; below.</td></tr>` : '');
       }).join('')}
     </tbody></table>
     <table class="runs-t pm-t"><caption>traffic, load and hardware</caption><tbody>
@@ -1849,7 +1857,7 @@ function pmDetailHTML(g) {
       ${row('gb/s per GPU', esc(plain(a.gbps, 0)))}
     </tbody></table>` : ''}
     </div>
-    ${a.n ? `<details class="pm-more" data-keep="pm-more"><summary>distributions and cluster boot</summary>
+    ${a.n ? `<details class="pm-more" data-keep="pm-more"><summary>distributions and server boot</summary>
       <div class="pm-tables">${distBlock('time to first token', pooledRows(g.ws, 'ttft'), 'waits')}${distBlock('inter-token latency, per engine gap', pooledRows(g.ws, 'itl'), 'gaps')}${bootTableHTML(g.boots || [])}</div></details>`
       : `<div class="pm-tables">${bootTableHTML(g.boots || [])}</div>`}`;
 }
@@ -1906,7 +1914,7 @@ function bootTableHTML(boots) {
   const last = [...failed].sort((a, b) => b.t_end - a.t_end)[0];
   const stepRows = BOOT_STEPS.map(([step]) => step).concat(['other']).filter((s) => steps.has(s))
     .map((s) => row(`${esc(s)} <span class="th-unit">median</span>`, esc(dur(median(steps.get(s))))));
-  return `<table class="runs-t pm-t pm-boot-t"><caption>cluster boot</caption><tbody>
+  return `<table class="runs-t pm-t pm-boot-t"><caption>server boot</caption><tbody>
     ${row('starts', `${esc(fmtInt(boots.length))}${failed.length ? ` &middot; <b>${esc(fmtInt(failed.length))} failed</b>` : ''}${stopped ? ` &middot; ${esc(fmtInt(stopped))} stopped` : ''}`)}
     ${served.length ? row('to serving <span class="th-unit">median</span>', esc(dur(median(totals))))
       + row('fastest / slowest', `${esc(dur(Math.min(...totals)))} / ${esc(dur(Math.max(...totals)))}`)
@@ -2528,7 +2536,7 @@ function cfgLegendHTML(lines, o) {
   // A configuration that is compared reads in full ink and weight; one shown-but-not-compared (`few`)
   // is set quieter — the app's bold row against its hollow one. Its words still say why, on its own line.
   const items = lines.map((l) => `<span class="lg${l.minutes < MIN_WINDOWS ? ' few' : ''}" data-k="${esc(l.key)}">${swatchHTML(l.style, { line: opt.line })}<span class="lg-name">${cfgTextHTML(l.cfg)}</span>`
-    + `${l.fallback ? '<span class="derived" title="spec and batched assumed: no cluster.effective published yet">*</span>' : ''}`
+    + `${l.fallback ? '<span class="derived" title="spec and batched assumed: no server.effective published yet">*</span>' : ''}`
     + ` <span class="lg-n">${esc(fmtInt(l.minutes))} min${l.minutes < MIN_WINDOWS ? ' — too few to compare' : ''}</span></span>`);
   return `<div class="cmp-legend cfg-legend">${items.join('')}</div>`;
 }
@@ -2712,7 +2720,7 @@ function renderCurve(ws) {
         + (b ? `<span class="rng" title="p10 · median · p90 across the ${esc(fmtInt(b.n))} minutes recorded at this level — minutes, not requests">`
           + `${esc(valText(sp, b.lo, true))} · <b>${esc(valText(sp, b.mid, true))}</b> · ${esc(valText(sp, b.hi, true))}</span>` : '')
         + '</td>'; };
-    return `<tr><td>${swatchHTML(l.style, { few: tooFewAt(l, x) })} ${esc(cfgText(l.cfg))}${l.fallback ? '<span class="derived" title="spec and batched assumed: no cluster.effective published yet">*</span>' : ''}</td>
+    return `<tr><td>${swatchHTML(l.style, { few: tooFewAt(l, x) })} ${esc(cfgText(l.cfg))}${l.fallback ? '<span class="derived" title="spec and batched assumed: no server.effective published yet">*</span>' : ''}</td>
       <td class="num">${esc(parLabel(lv))}</td><td class="num">${esc(fmtInt(x.pairs))}${tooFewAt(l, x)
         ? ` <span class="few-mark" title="${esc(tooFewWhy(l, x))}: shown, not compared" role="img" aria-label="shown, not compared">&#9676;</span>` : ''}</td>
       <td class="num">${esc(fmt(x.minutes, 1))}</td>
@@ -3132,9 +3140,9 @@ function drawPerf() {
     blank.innerHTML = `<span class="me-name">${esc(cur.label)}</span><span class="me-fig"><b>${esc(fmtInt(cur.minutes))}</b> min</span>`
       + `<span class="me-sub">${esc(RANGE_TEXT[perf.days] || perf.days)} &middot; every one older than the minutes shown</span>`;
   } else if (d && !has) {
-    const why = !d.cluster_configured ? 'This gateway has no cluster configured, so there is nothing to record.'
+    const why = !d.cluster_configured ? 'This gateway has no server configured, so there is nothing to record.'
       : rec.enabled === false ? `The recorder is switched off on this gateway (<code>LB_PERF=0</code>).`
-        : 'The gateway writes one line for every minute the cluster serves real requests; an idle minute writes nothing.';
+        : 'The gateway writes one line for every minute the server serves real requests; an idle minute writes nothing.';
     // NOTHING RECORDED: no model to offer, and the page says so — never a catalog model at 0 min in its place.
     blank.innerHTML = `<p><b>Nothing recorded ${d.days ? `in the last ${esc(perf.days === '1' ? '24 hours' : `${perf.days} days`)}` : 'yet'}.</b></p>
       <p>${why}</p><p class="why">Recorded under <code>${esc(d.dir)}</code> (<code>lb/state/perf</code>).
@@ -3229,7 +3237,7 @@ function render() {
          &mdash; <code>lb/state/bench</code>, which the compose file already mounts.</p>
       <p class="why">The harnesses write there themselves: <code>worklog/bench/load100.py --label &lt;name&gt;</code>
          (synthetic) and <code>worklog/bench/load_corpus.py --label &lt;name&gt;</code> (real corpus).
-         Each records what the cluster was launched with by asking this gateway, so a saved run states
+         Each records what the server was launched with by asking this gateway, so a saved run states
          its own model and concurrency cap.</p>`;
   }
   $('filters').hidden = !has;

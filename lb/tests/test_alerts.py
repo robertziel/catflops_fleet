@@ -15,6 +15,7 @@ from vllm_lb import events
 from vllm_lb.alerts import AlertSender, Channel, channels_from_env
 from vllm_lb.config import Config
 from vllm_lb.events import EventLog
+from tests.wiring import WIRING
 
 
 class Receiver:
@@ -112,8 +113,8 @@ def test_a_channel_set_but_unusable_refuses_the_boot_naming_the_variable(env, sa
 
 def test_the_config_refuses_an_unusable_channel_at_boot(tmp_path):
     from tests.fleet_files import PAIR, write
-    env = {"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, PAIR),
-           "LB_CLUSTER_STATE": str(tmp_path / "c.json"), "LB_ALERT_WEBHOOK_URL": "not a url"}
+    env = {"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, PAIR),
+           "LB_SERVER_STATE": str(tmp_path / "c.json"), "LB_ALERT_WEBHOOK_URL": "not a url"}
     with pytest.raises(ValueError, match="LB_ALERT_WEBHOOK_URL"):
         Config.from_env(env)
     env["LB_ALERT_WEBHOOK_URL"] = "https://hooks.example.org/x"

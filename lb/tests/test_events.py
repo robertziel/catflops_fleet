@@ -112,10 +112,10 @@ def test_a_missing_directory_reads_as_no_events_with_why(tmp_path):
 
 def test_from_config_lives_in_the_perf_dir_and_is_off_with_the_perf_log(tmp_path):
     from vllm_lb.config import Config
-    on = EventLog.from_config(Config(perf_dir=str(tmp_path), perf_enabled=True))
+    on = EventLog.from_config(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", perf_dir=str(tmp_path), perf_enabled=True))
     assert on is not None and on.dir == str(tmp_path)
     on.close()
-    assert EventLog.from_config(Config(perf_dir=str(tmp_path), perf_enabled=False)) is None
+    assert EventLog.from_config(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", perf_dir=str(tmp_path), perf_enabled=False)) is None
 
 
 # ── the hooks that feed it ──────────────────────────────────────────────────────────────────────────────────────────
@@ -149,7 +149,7 @@ def lb(tmp_path):
     from vllm_lb.proxy import Proxy
     from tests.fakes import FakeBackend
     engine = FakeBackend()
-    cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", engine.url),), listen_host="127.0.0.1", listen_port=0,
+    cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", engine.url),), listen_host="127.0.0.1", listen_port=0,
                  perf_dir=str(tmp_path))
     lg = EventLog(str(tmp_path), max_total_bytes=1 << 20)
     events.install(lg)

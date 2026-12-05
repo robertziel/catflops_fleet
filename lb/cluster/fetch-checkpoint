@@ -1,0 +1,589 @@
+#!/usr/bin/env python3
+"""fetch-checkpoint — fetch ONE pinned Hugging Face checkpoint, verify every file, rename it into place; or stage a
+verified copy onto a box's store; or verify a folder.
+
+  fetch-checkpoint fetch --repo <org>/<name> --revision <40 hex> --dest <dir> --endpoint <hub url> [--gated]
+                         [--jobs <n>]
+  fetch-checkpoint fetch --verify-only --repo <org>/<name> --revision <40 hex> --dest <dir> --manifest <file|->
+  fetch-checkpoint manifest --repo <org>/<name> --revision <40 hex> --endpoint <hub url> [--gated]
+  fetch-checkpoint stage --src <dir> --dest <dir>
+  fetch-checkpoint verify <dir> [--sizes] [--direct]
+
+WHO RUNS IT. The gateway (vllm_lb/provision.py) when a dropped recipe's model is on no box: `fetch` in the gateway's
+own container into MODELS_DIR (the download disk deploy/models-env.sh names — the slow internet download never loads
+a serving box), then `stage` ON the server's head box (its bytes sent on ssh's stdin, run by the box's python3; nothing
+is installed on a box) into the head's store, `boxes.<head>.storage.models`. deploy/stage-checkpoint.sh runs the same
+two verbs by hand. One fetcher, so the gateway and the operator write the same folder the same way.
+
+WHERE. `--dest` is the STANDARD LAYOUT, the Hugging Face cache form `<store>/hub/models--<org>--<name>/snapshots/<rev>`
+(catalog.ModelSource.hub_path): a folder found there under a store is that revision, so a box that sees the same drive
+sees the checkpoint without a second copy. A leading `~` is the home of the machine the script runs on.
+
+WHOLE OR ABSENT. A fetch writes `<dest>.partial`, verifies every file against the revision's own manifest (the hub's
+tree API: sha256 for an LFS file, the git blob sha1 for a plain one), writes `.verified` into it and renames it to
+`<dest>` — so the final name always means a whole, verified checkpoint, and `<dest>/.verified` is how presence is read
+(vllm_lb/provision.py). A cut fetch keeps its .partial: the next run resumes every short file where it stopped (HTTP
+Range), and a file whose bytes failed their hash is deleted so the rerun fetches only it.
+
+VERIFY IN PLACE. `--verify-only` checks a folder already at `<dest>` (one copied in by hand) and stamps it, downloading
+nothing. It is judged against the manifest it is GIVEN (`--manifest <file>`, or `-`: the rest of stdin), never one found
+in the folder it judges — a copy of another revision brought in with its own self-consistent `.hf-manifest.json` would
+otherwise be stamped as the pinned one (REVIEW r4794806609) — and never the hub: on a box it holds no token and may
+reach no hub. The gateway runs `manifest` (the pinned repo@revision's tree, with ITS token over ITS network, printed as
+{"ok": true, "manifest": [...]}) and sends that to the box. `--verify-only` without `--manifest` is refused.
+
+THE TOKEN. A gated repo needs a Hugging Face token: read from the file HF_TOKEN_FILE names, on EVERY run (a Retry after
+the operator writes the file goes through with no restart). It is sent only to the hub's own host (a redirect to a CDN
+host gets no Authorization), only over https (an http endpoint with a token in hand is refused naming it), and never
+printed. `--gated` without a readable token fails before any download, naming
+the variable; a hub that refuses (401/403) says the same.
+
+ONE WRITER PER FOLDER. `fetch` and `stage` hold `flock` on `<dest>.lock` for their whole run and read `<dest>/.verified`
+only once they hold it: two jobs writing one item (two heads sharing one models store, two servers of one model) never
+write one `.partial` at once — the second waits, then answers `present`.
+
+OUTPUT. `progress <done bytes> <total bytes>` lines while it works, then ONE JSON line: {"ok": true, "state":
+fetched|present|verified|staged, "dest", "bytes"} or {"ok": false, "error"}; exit 0 / 1. Stdlib only: it runs on a box
+as it stands.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import mmap
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+MANIFEST = ".hf-manifest.json"     # a dotfile: the engines and tp-rank's drafter view skip it
+VERIFIED = ".verified"
+REVISION = re.compile(r"[0-9a-f]{40}")
+REPO_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")     # never a leading dot: `.` and `..` are no part
+SEGMENT = re.compile(r"[A-Za-z0-9_.+-]+")
+CHUNK = 16 << 20
+#: A file this big is copied and re-hashed with O_DIRECT on a box: a unified-memory box has a few GiB of headroom in
+#: one pool, and a checkpoint pushed through the page cache is pressure it does not need.
+DIRECT_MIN = 64 << 20
+TOKEN_ENV = "HF_TOKEN_FILE"
+
+
+class Failed(Exception):
+    """A refusal or a failure, said in one line."""
+
+
+def say(obj: dict) -> None:
+    print(json.dumps(obj), flush=True)
+
+
+# ── the token ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def token(gated: bool) -> str | None:
+    """The Hugging Face token from the file HF_TOKEN_FILE names, read now — or None for an ungated repo with no file.
+    A gated repo without one is refused naming the variable (never a download tried anonymously)."""
+    path = os.environ.get(TOKEN_ENV, "").strip()
+    if not path:
+        if gated:
+            raise Failed(f"model is gated — {TOKEN_ENV} is not set: name the file holding a Hugging Face token in "
+                         f"lb/.env ({TOKEN_ENV}=/run/secrets/hf_token, the file lb/secrets/hf_token), then restart "
+                         f"the gateway")
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            value = f.read().strip()
+    except OSError:
+        value = ""
+    if not value:
+        if gated:
+            raise Failed(f"model is gated — put a Hugging Face token in the file {TOKEN_ENV} names ({path}), "
+                         f"then Retry")
+        return None
+    return value
+
+
+def token_for(endpoint: str, gated: bool) -> str | None:
+    """`token(gated)`, refused when it would cross to `endpoint` in the clear: a token in hand (gated, or a token file
+    present for an ungated repo — it is sent then too) goes only to an https endpoint. An http mirror (HF_ENDPOINT,
+    `--endpoint`) would carry the bearer token readable on the wire (security review, 2026-12-03); it is refused
+    naming the endpoint, before anything is asked of it. No token: nothing to leak, and http stays the operator's
+    choice."""
+    tok = token(gated)
+    if tok and urllib.parse.urlsplit(endpoint).scheme != "https":
+        raise Failed(f"the hub endpoint {endpoint} is not https: a Hugging Face token is never sent in the clear — "
+                     f"point HF_ENDPOINT (lb/.env) or --endpoint at the mirror's https address, or remove "
+                     f"{TOKEN_ENV} for an ungated repo")
+    return tok
+
+
+class _SameHostAuth(urllib.request.HTTPRedirectHandler):
+    """Keep the Authorization header on a redirect only within the hub's own scheme and host: the token is the hub's,
+    and a signed CDN URL needs none."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None:
+            old, nxt = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+            if (old.scheme, old.netloc) != (nxt.scheme, nxt.netloc):
+                new.remove_header("Authorization")
+        return new
+
+
+_OPENER = urllib.request.build_opener(_SameHostAuth())
+
+
+def _get(url: str, tok: str | None, headers: dict | None = None):
+    req = urllib.request.Request(url, headers={"User-Agent": "fetch-checkpoint", **(headers or {})})
+    if tok:
+        req.add_header("Authorization", f"Bearer {tok}")
+    try:
+        return _OPENER.open(req, timeout=60)
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            raise Failed(f"the hub refused {url.split('?')[0]} (HTTP {exc.code}): the repo needs a Hugging Face token "
+                         f"with access — put one in the file {TOKEN_ENV} names, then Retry") from None
+        raise Failed(f"{url.split('?')[0]}: HTTP {exc.code}") from None
+    except (urllib.error.URLError, OSError) as exc:
+        raise Failed(f"{url.split('?')[0]}: {getattr(exc, 'reason', exc)}") from None
+
+
+# ── the manifest ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def files_of(manifest: list) -> list[dict]:
+    """The manifest's files, each path checked: relative segments of [A-Za-z0-9_.+-], never `.` or `..` (a path that
+    climbs out of the folder is refused, never written)."""
+    out = []
+    for e in manifest:
+        if not isinstance(e, dict) or e.get("type") != "file":
+            continue
+        path = e.get("path")
+        parts = path.split("/") if isinstance(path, str) else []
+        if not parts or not all(SEGMENT.fullmatch(p) and p not in (".", "..") for p in parts):
+            raise Failed(f"refusing a manifest file named {path!r}: not a relative path of plain segments")
+        size = (e.get("lfs") or e).get("size")
+        if not isinstance(size, int) or size < 0:
+            raise Failed(f"manifest file {path!r} states no size")
+        out.append(e)
+    return out
+
+
+def fetch_manifest(endpoint: str, repo: str, revision: str, tok: str | None) -> list:
+    """The revision's tree, every page (`Link: rel="next"`), recursive. A next page on another scheme or host than the
+    endpoint's is refused, never asked with the token (the token is the hub's own)."""
+    url = f"{endpoint}/api/models/{repo}/tree/{revision}?recursive=true"
+    home = urllib.parse.urlsplit(url)[:2]
+    out: list = []
+    while url:
+        with _get(url, tok) as r:
+            page = json.loads(r.read().decode("utf-8"))
+            link = r.headers.get("Link") or ""
+        if not isinstance(page, list):
+            raise Failed(f"the hub's tree of {repo}@{revision} is not a list")
+        out += page
+        m = re.search(r'<([^>]+)>;\s*rel="next"', link)
+        url = m.group(1) if m else ""
+        if url and urllib.parse.urlsplit(url)[:2] != home:
+            raise Failed(f"the hub's tree of {repo}@{revision} names its next page on another host "
+                         f"({url.split('?')[0]}): refusing to send the hub's token there")
+    return out
+
+
+def _size(e: dict) -> int:
+    return (e.get("lfs") or e)["size"]
+
+
+# ── verification ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def _digest(path: str, algo: str, size: int, direct: bool) -> str:
+    h = hashlib.new(algo)
+    if algo == "sha1":
+        h.update(b"blob %d\0" % size)
+    if direct and size >= DIRECT_MIN and hasattr(os, "O_DIRECT"):
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
+        buf = mmap.mmap(-1, CHUNK)          # page-aligned, as O_DIRECT requires
+        try:
+            while True:
+                n = os.readv(fd, [buf])
+                if n <= 0:
+                    break
+                h.update(buf[:n])
+        finally:
+            os.close(fd)
+            buf.close()
+    else:
+        with open(path, "rb") as f:
+            while True:
+                b = f.read(CHUNK)
+                if not b:
+                    break
+                h.update(b)
+    return h.hexdigest()
+
+
+def problems(root: str, files: list[dict], *, sizes_only: bool = False, direct: bool = False) -> list[tuple]:
+    """(kind, path, detail) for every file of `files` under `root` that is missing, the wrong size or the wrong
+    content. [] = whole."""
+    out = []
+    for e in files:
+        path = os.path.join(root, e["path"])
+        want = _size(e)
+        if not os.path.isfile(path):
+            out.append(("MISSING", e["path"], ""))
+            continue
+        have = os.path.getsize(path)
+        if have != want:
+            out.append(("SIZE", e["path"], f"{have} of {want} bytes"))
+            continue
+        if sizes_only:
+            continue
+        lfs = e.get("lfs")
+        got = _digest(path, "sha256" if lfs else "sha1", want, direct)
+        if got != (lfs["oid"] if lfs else e["oid"]):
+            out.append(("HASH", e["path"], f"{got} is not the manifest's"))
+    return out
+
+
+def _said(found: list[tuple]) -> str:
+    return "; ".join(f"{k} {p}" + (f" ({d})" if d else "") for k, p, d in found[:8]) + (
+        f"; and {len(found) - 8} more" if len(found) > 8 else "")
+
+
+def _read_manifest(root: str) -> list:
+    try:
+        with open(os.path.join(root, MANIFEST), encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        raise Failed(f"{root} holds no {MANIFEST}") from None
+    except (OSError, ValueError) as exc:
+        raise Failed(f"{root}/{MANIFEST} cannot be read: {exc}") from None
+
+
+def _stamp(root: str, repo: str, revision: str, files: list[dict]) -> None:
+    with open(os.path.join(root, VERIFIED), "w", encoding="utf-8") as f:
+        json.dump({"repo": repo, "revision": revision, "files": len(files),
+                   "bytes": sum(_size(e) for e in files), "verified_at": int(time.time())}, f)
+    _open_up(root)
+
+
+def stamp_problem(root: str, repo: str, revision: str) -> str:
+    """Why the `.verified` at `root` does not say it holds `repo`@`revision` — "" when it does. A copy is present only
+    when its stamp names what is wanted (the gateway asks the same of a box: vllm_lb/inventory.py `marker_problem`;
+    this copy runs on the box, where the package is not)."""
+    try:
+        with open(os.path.join(root, VERIFIED), encoding="utf-8") as f:
+            said = json.load(f)
+    except (OSError, ValueError) as exc:
+        return f"its {VERIFIED} is unreadable ({type(exc).__name__})"
+    if not isinstance(said, dict):
+        return f"its {VERIFIED} is unreadable (not an object)"
+    for key, want in (("repo", repo), ("revision", revision)):
+        if said.get(key) != want:
+            return f"its {VERIFIED} names {key} {str(said.get(key))[:64]!r}, not {want!r}"
+    return ""
+
+
+def _open_up(root: str) -> None:
+    """755 dirs, 644 files: a box that reads this copy over NFS with root_squash reads it as `nobody`."""
+    for d, dirs, names in os.walk(root):
+        os.chmod(d, 0o755)
+        for n in names:
+            os.chmod(os.path.join(d, n), 0o644)
+
+
+class Progress:
+    """`progress <done> <total>` once a second while files grow, and once at the end."""
+
+    def __init__(self, total: int, done: int = 0):
+        self.total, self.done, self.lock = total, done, threading.Lock()
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._tick, daemon=True)
+
+    def add(self, n: int) -> None:
+        with self.lock:
+            self.done += n
+
+    def line(self) -> None:
+        with self.lock:
+            print(f"progress {self.done} {self.total}", flush=True)
+
+    def _tick(self) -> None:
+        while not self.stop.wait(1.0):
+            self.line()
+
+    def __enter__(self):
+        self.line()
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop.set()
+        self.thread.join()
+        self.line()
+
+
+@contextlib.contextmanager
+def _one_writer(dest: str):
+    """`flock` on `<dest>.lock`, held until the run ends (see ONE WRITER PER FOLDER)."""
+    os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+    fd = os.open(f"{dest}.lock", os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+# ── fetch ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def _download(endpoint: str, repo: str, revision: str, tok: str | None, part: str, e: dict, prog: Progress) -> None:
+    path = os.path.join(part, e["path"])
+    want = _size(e)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    have = os.path.getsize(path) if os.path.isfile(path) else 0
+    if have > want:
+        os.unlink(path)
+        prog.add(-have)
+        have = 0
+    if have == want:
+        return
+    url = f"{endpoint}/{repo}/resolve/{revision}/{urllib.parse.quote(e['path'])}"
+    with _get(url, tok, {"Range": f"bytes={have}-"} if have else None) as r:
+        if have and r.status != 206:            # the server ignored the Range: start the file again
+            prog.add(-have)
+            have = 0
+        with open(path, "r+b" if have else "wb") as f:
+            f.seek(have)
+            f.truncate()
+            while True:
+                b = r.read(1 << 20)
+                if not b:
+                    break
+                f.write(b)
+                prog.add(len(b))
+
+
+def _pinned(a) -> None:
+    """`--repo` is <org>/<name> and `--revision` a full commit, or Failed — before anything is asked or written."""
+    if not isinstance(a.repo, str) or len(a.repo.split("/")) != 2 or not all(
+            REPO_PART.fullmatch(p) for p in a.repo.split("/")):
+        raise Failed(f"repo must be <org>/<name>, not {a.repo!r}")
+    if not REVISION.fullmatch(a.revision or ""):
+        raise Failed(f"revision must be the full 40-hex commit, never a branch: {a.revision!r}")
+
+
+def cmd_fetch(a) -> dict:
+    _pinned(a)
+    if a.verify_only:
+        if not a.manifest:
+            raise Failed("--verify-only needs --manifest <file|->: the pinned revision's manifest, fetched by whoever "
+                         "holds the hub (fetch-checkpoint manifest) — never the folder's own, never asked here")
+        if a.endpoint:
+            raise Failed("--verify-only asks no hub: give the manifest with --manifest, not --endpoint")
+    else:
+        if a.manifest:
+            raise Failed("--manifest is for --verify-only: a fetch reads the manifest from the hub it downloads from")
+        if not a.endpoint:
+            raise Failed("fetch needs --endpoint <hub url>")
+    dest = os.path.expanduser(a.dest)
+    with _one_writer(dest):
+        return _fetch(a, dest, (a.endpoint or "").rstrip("/"))
+
+
+def _fetch(a, dest: str, endpoint: str) -> dict:
+    if os.path.isfile(os.path.join(dest, VERIFIED)):
+        wrong = stamp_problem(dest, a.repo, a.revision)
+        if wrong:
+            raise Failed(f"{dest} holds something else: {wrong} — move it away, then Retry")
+        files = files_of(_read_manifest(dest))
+        found = problems(dest, files, sizes_only=True)
+        if found:
+            raise Failed(f"{dest} is stamped verified but {_said(found)}: move it away, then Retry")
+        return {"ok": True, "state": "present", "dest": dest, "bytes": sum(_size(e) for e in files)}
+    if a.verify_only:
+        if not os.path.isdir(dest):
+            raise Failed(f"--verify-only: {dest} is not there")
+        manifest = _given_manifest(a.manifest, a.repo, a.revision)
+        files = files_of(manifest)
+        found = problems(dest, files)
+        if found:
+            raise Failed(f"{dest} is not {a.repo}@{a.revision[:12]}: {_said(found)}")
+        with open(os.path.join(dest, MANIFEST), "w", encoding="utf-8") as f:
+            json.dump(manifest, f)
+        _stamp(dest, a.repo, a.revision, files)
+        return {"ok": True, "state": "verified", "dest": dest, "bytes": sum(_size(e) for e in files)}
+    if os.path.exists(dest):
+        raise Failed(f"{dest} is there without {VERIFIED}: check it with --verify-only, or move it away")
+    tok = token_for(endpoint, a.gated)
+    part = f"{dest}.partial"
+    os.makedirs(part, exist_ok=True)
+    manifest = fetch_manifest(endpoint, a.repo, a.revision, tok)
+    files = files_of(manifest)
+    with open(os.path.join(part, MANIFEST), "w", encoding="utf-8") as f:
+        json.dump(manifest, f)
+    total = sum(_size(e) for e in files)
+    done = sum(min(os.path.getsize(p), _size(e)) for e in files
+               for p in [os.path.join(part, e["path"])] if os.path.isfile(p))
+    errors: list[str] = []
+    with Progress(total, done) as prog, ThreadPoolExecutor(max(1, a.jobs)) as pool:
+        # The big files last: the small ones (config, tokenizer) are whole first, and a checkpoint's shards are its bulk.
+        futures = {pool.submit(_download, endpoint, a.repo, a.revision, tok, part, e, prog): e
+                   for e in sorted(files, key=_size)}
+        for fut, e in futures.items():
+            try:
+                fut.result()
+            except Failed as exc:
+                errors.append(str(exc))
+            except OSError as exc:
+                errors.append(f"{e['path']}: {exc}")
+    if errors:
+        raise Failed(f"{len(errors)} download(s) failed ({errors[0]}): the .partial is kept, Retry resumes it")
+    found = problems(part, files)
+    if found:
+        for kind, path, _ in found:
+            if kind == "HASH":
+                os.unlink(os.path.join(part, path))     # the rerun fetches only these
+        raise Failed(f"{a.repo}@{a.revision[:12]} failed verification: {_said(found)} — {part} is kept and a Retry "
+                     f"fetches only those")
+    _stamp(part, a.repo, a.revision, files)
+    os.rename(part, dest)
+    return {"ok": True, "state": "fetched", "dest": dest, "bytes": total}
+
+
+# ── stage ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def _copy(src: str, dst: str, size: int, prog: Progress) -> None:
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if os.path.isfile(dst) and os.path.getsize(dst) == size:
+        prog.add(size)
+        return
+    if size >= DIRECT_MIN and shutil.which("dd"):
+        subprocess.run(["dd", f"if={src}", f"of={dst}", "bs=16M", "iflag=direct", "oflag=direct", "status=none"],
+                       check=True)
+    else:
+        shutil.copyfile(src, dst)
+    prog.add(size)
+
+
+def cmd_stage(a) -> dict:
+    src, dest = os.path.expanduser(a.src), os.path.expanduser(a.dest)
+    if not os.path.isfile(os.path.join(src, VERIFIED)):
+        raise Failed(f"{src} on {os.uname().nodename} has no {VERIFIED}: fetch it first (and check the download "
+                     f"disk is mounted here at that path)")
+    with open(os.path.join(src, VERIFIED), encoding="utf-8") as f:
+        stamp = json.load(f)
+    if os.path.realpath(src) == os.path.realpath(dest):
+        return {"ok": True, "state": "present", "dest": dest}
+    with _one_writer(dest):
+        return _stage(src, dest, stamp)
+
+
+def _stage(src: str, dest: str, stamp: dict) -> dict:
+    if os.path.isfile(os.path.join(dest, VERIFIED)):
+        wrong = stamp_problem(dest, stamp.get("repo", ""), stamp.get("revision", ""))
+        if wrong:
+            raise Failed(f"{dest} on {os.uname().nodename} holds something else: {wrong} — move it away, then Retry")
+        return {"ok": True, "state": "present", "dest": dest}
+    if os.path.exists(dest):
+        raise Failed(f"{dest} is there without {VERIFIED}: check it with fetch --verify-only, or move it away")
+    manifest = _read_manifest(src)
+    files = files_of(manifest)
+    part = f"{dest}.partial"
+    os.makedirs(part, exist_ok=True)
+    with Progress(sum(_size(e) for e in files)) as prog:
+        for e in sorted(files, key=_size):
+            _copy(os.path.join(src, e["path"]), os.path.join(part, e["path"]), _size(e), prog)
+    shutil.copyfile(os.path.join(src, MANIFEST), os.path.join(part, MANIFEST))
+    found = problems(part, files, direct=True)
+    if found:
+        for kind, path, _ in found:
+            if kind == "HASH":
+                os.unlink(os.path.join(part, path))
+        raise Failed(f"the copy on {os.uname().nodename} failed verification: {_said(found)} — Retry copies only "
+                     f"those")
+    _stamp(part, stamp.get("repo", ""), stamp.get("revision", ""), files)
+    os.rename(part, dest)
+    return {"ok": True, "state": "staged", "dest": dest, "bytes": sum(_size(e) for e in files)}
+
+
+def _given_manifest(src: str, repo: str, revision: str) -> list:
+    """The pinned revision's manifest as `--manifest` hands it over: a file, or `-` for the rest of stdin (the gateway
+    sends it after the script's own bytes, vllm_lb/provision.py). Never the folder's own `.hf-manifest.json`."""
+    try:
+        if src == "-":
+            raw = sys.stdin.buffer.read()
+        else:
+            with open(os.path.expanduser(src), "rb") as f:
+                raw = f.read()
+        manifest = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError) as exc:
+        raise Failed(f"--manifest {src}: not the manifest of {repo}@{revision[:12]} ({type(exc).__name__}: {exc})") \
+            from None
+    if not isinstance(manifest, list):
+        raise Failed(f"--manifest {src}: the manifest of {repo}@{revision[:12]} is a list of the tree's entries")
+    return manifest
+
+
+def cmd_manifest(a) -> dict:
+    """The pinned revision's manifest, asked of the hub with this machine's token — the gateway's half of a verify in
+    place (the box's half is `fetch --verify-only --manifest -`)."""
+    _pinned(a)
+    endpoint = a.endpoint.rstrip("/")
+    return {"ok": True, "manifest": fetch_manifest(endpoint, a.repo, a.revision, token_for(endpoint, a.gated))}
+
+
+def cmd_verify(a) -> dict:
+    root = os.path.expanduser(a.dir)
+    files = files_of(_read_manifest(root))
+    found = problems(root, files, sizes_only=a.sizes, direct=a.direct)
+    if found:
+        raise Failed(f"{root}: {_said(found)}")
+    return {"ok": True, "state": "whole", "dest": root, "bytes": sum(_size(e) for e in files)}
+
+
+def main(argv: list[str]) -> int:
+    p = argparse.ArgumentParser(prog="fetch-checkpoint", description=__doc__.split("\n\n")[0])
+    sub = p.add_subparsers(dest="verb", required=True)
+    f = sub.add_parser("fetch")
+    f.add_argument("--repo", required=True)
+    f.add_argument("--revision", required=True)
+    f.add_argument("--dest", required=True)
+    f.add_argument("--endpoint")
+    f.add_argument("--gated", action="store_true")
+    f.add_argument("--verify-only", action="store_true")
+    f.add_argument("--manifest")
+    f.add_argument("--jobs", type=int, default=4)
+    m = sub.add_parser("manifest")
+    m.add_argument("--repo", required=True)
+    m.add_argument("--revision", required=True)
+    m.add_argument("--endpoint", required=True)
+    m.add_argument("--gated", action="store_true")
+    s = sub.add_parser("stage")
+    s.add_argument("--src", required=True)
+    s.add_argument("--dest", required=True)
+    v = sub.add_parser("verify")
+    v.add_argument("dir")
+    v.add_argument("--sizes", action="store_true")
+    v.add_argument("--direct", action="store_true")
+    a = p.parse_args(argv)
+    try:
+        say({"fetch": cmd_fetch, "stage": cmd_stage, "verify": cmd_verify, "manifest": cmd_manifest}[a.verb](a))
+        return 0
+    except Failed as exc:
+        say({"ok": False, "error": str(exc)})
+        return 1
+    except OSError as exc:
+        say({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

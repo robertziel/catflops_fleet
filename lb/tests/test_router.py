@@ -26,7 +26,7 @@ def _auto_leases(backends):
 
 
 def cfg(**over) -> Config:
-    return Config(**{"broker_enabled": True, **over})
+    return Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", **{"broker_enabled": True, **over})
 
 
 def vllm(label, url, *, live=True, inflight=0, served=("qwen3.8:latest",), penalty_until=0.0):

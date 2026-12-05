@@ -18,6 +18,8 @@ The sqlite engine is the same `node_queue` the lanes claim from (tests/conftest.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 from tests.fakes import FakeProber, claim_gpu
 from tests.test_cluster_local import FLEET, Local
 from tests.test_cluster_one_host import DOWN, LIVE, NODE, Clock
@@ -37,13 +39,16 @@ class Reserved(Local):
 
     def __init__(self, tmp_path, answer: dict, *, listening: bool = True) -> None:  # noqa: D107 — see the class
         self.perf_dir = str(tmp_path / "perf")
-        self.cfg = Config(cluster_hosts=(ClusterHost("node-a-gpu", "node-a"),), cluster_url=NODE,
+        self.cfg = Config(endpoint_bind="", cluster_hosts=(ClusterHost("node-a-gpu", "node-a"),), cluster_url=NODE,
                           cluster_control="local", fleet=parse_fleet(FLEET, "fleet.yml"), probe_interval_s=0,
                           cluster_state_path=str(tmp_path / "cluster.json"), listen_host="127.0.0.1", listen_port=0,
                           perf_dir=self.perf_dir, broker_enabled=True, lease_workflow="vllm_lb_lease",
                           lease_node_module="system.vllm_lease")
-        self.dir = tmp_path / nc.NODE_DIR
-        self.dir.mkdir(exist_ok=True)
+        # The LB's per-server view (`Config.for_cluster`, as `Hub` builds it): its switch and node dir are
+        # <state dir>/servers/<name>/, one server or several.
+        self.cfg = self.cfg.for_cluster(self.cfg.cluster_name)
+        self.dir = Path(nc.node_dir(self.cfg.cluster_state_path))
+        self.dir.mkdir(parents=True, exist_ok=True)
         self.clock = Clock()
         self.hub = Hub(self.cfg, clock=self.clock)
         self.leases = BrokerLeases(self.cfg)

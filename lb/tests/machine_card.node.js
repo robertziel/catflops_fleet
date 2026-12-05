@@ -38,7 +38,7 @@ const window = { addEventListener() {}, innerWidth: 1280, innerHeight: 800, matc
 
 const api = new Function('document', 'window', 'fetch', 'location', 'setInterval', 'setTimeout',
   'getComputedStyle', 'ResizeObserver', 'localStorage', 'navigator', 'performance',
-  `${src}\n;return { machineBody, scaleColor, coreColour, loadColour, SPARKLINE_H };`)(
+  `${src}\n;return { machineBody, machineBoxes, scaleColor, coreColour, loadColour, SPARKLINE_H };`)(
   document, window, () => new Promise(() => {}), { search: '', href: '' }, () => 0, () => 0,
   () => ({}), undefined, window.localStorage, { userAgent: 'node' },
   // A FIXED page clock: the GPU fan's phase is the clock's (gateway.js `fanSpin`), so the pinned card (§3) is
@@ -309,6 +309,24 @@ for (const box of ['box-a', 'box-c']) {
   // The ring a GPU or MEM still draws wears the same rule: one definition.
   assert.strictEqual(ringsOf(api.machineBody(STATUS, 'site-b'))['GPU 0'].number, api.loadColour(31), 'GPU 0 ring off loadColour');
   checks += 1;
+}
+
+// ── §6 a machine card for EVERY box the fleet declares ────────────────────────────────────────────────────────────
+// The cards are where a box's power control lands (/power/button.js). A fleet of servers only, with no telemetry
+// sender, drew none — so its boxes could not be switched from the panel. The status names the fleet's boxes
+// (`boxes`); telemetry only adds a card's figures.
+{
+  const servers = { backends: [{ kind: 'cluster', box: null, server: 'pair' }], hardware: {}, boxes: ['box-a', 'box-b', 'box-c'] };
+  assert.deepStrictEqual(api.machineBoxes(servers), ['box-a', 'box-b', 'box-c'], 'servers only, no telemetry: every declared box');
+  assert.strictEqual(api.machineBody(servers, 'box-a'), '<p class="machine-none">no hardware broadcast</p>',
+    'a box with no telemetry says so, and draws no invented figure');
+  // the order: boxes of classic servers as their rows list them, then the fleet's other boxes in the fleet's order,
+  // then a box that only broadcasts (one the fleet file does not declare) — each once
+  const mixed = { backends: [{ kind: 'vllm', box: 'box-c' }, { kind: 'cluster', box: null }], boxes: ['box-a', 'box-b', 'box-c'],
+    hardware: { 'box-z': {}, 'box-a': {} } };
+  assert.deepStrictEqual(api.machineBoxes(mixed), ['box-c', 'box-a', 'box-b', 'box-z']);
+  assert.deepStrictEqual(api.machineBoxes({ backends: [], hardware: {} }), [], 'a status that names no box: no card');
+  checks += 4;
 }
 
 console.log(`ok - ${checks} checks: every machine figure's ring (the CPU's tag), headline and graph read one value in one colour; `

@@ -79,7 +79,7 @@ const head = (url, kvOffload, live = true) => {
 };
 const status = (topology, boxes, saturation, b) => ({ now: NOW, backends: [b], leases: [], hardware: {},
   broker: { enabled: false }, config: {}, models: { cluster: [], classic: [] }, saturation,
-  cluster: { configured: true, state: 'running', held: true, topology,
+  server: { configured: true, state: 'running', held: true, topology,
     boxes: Object.fromEntries(boxes.map((x) => [x, { label: x, rank: { present: true, running: true }, hold: { blockers: [] } }])) } });
 
 const NO_LINK = { rate: null, peak: null, pct: null, why: 'TP=1: one GPU, no link between ranks', boxes: {} };

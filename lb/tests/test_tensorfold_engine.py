@@ -21,6 +21,7 @@ import pytest
 
 from tests.test_tp_rank import LIVE_BOX_ENV, last_run, box_a, ssh  # noqa: F401 — the fake GB10 box fixtures
 from vllm_lb.catalog import LIBRARY_DIR, document, CLUSTER_ENGINES, CLUSTER_MODE, ENGINE_REFUSES, TENSORFOLD, ModelCatalog
+from tests.wiring import WIRING
 
 FIXTURES = Path(__file__).parent / "fixtures"
 #: The fleet's build of the mia-ai image (deploy/images/tensorfold): the same TensorFold tree and recipe patch set
@@ -129,7 +130,7 @@ def test_launch_env_names_the_engine_and_its_own_settings_and_no_vllm_or_sglang_
     assert env["CLUSTER_IMAGE"] == FLEET_IMAGE
     args = json.loads(env["CLUSTER_ENGINE_ARGS"])
     assert args["cli"] == "tensorfold-native" and args["kv_cache_dtype"] == "fp8_e4m3"
-    assert args["roce"] == 1, "the native leg's RoCE all-gather is the reason it is the primary"
+    assert "roce" not in args, "how two boxes are joined is the fleet's link (CLUSTER_LINK), never the recipe's"
     for absent in ("CLUSTER_KV_CACHE_MEMORY", "CLUSTER_GPU_MEMORY_UTILIZATION", "CLUSTER_SPECULATIVE_CONFIG_x"):
         assert absent not in env
     assert env["CLUSTER_SPECULATIVE_CONFIG"] == "" and env["CLUSTER_MTP_PREFIX"] == ""
@@ -210,14 +211,37 @@ def test_the_066_rank_runs_the_python_engine_on_nccl(box_a, ssh):  # noqa: F811
     assert "--vision" not in run
 
 
+@pytest.mark.parametrize("link, roce", [("roce", "1"), ("ethernet", "0")])
+def test_the_native_roce_gather_follows_the_box_groups_link(box_a, ssh, link, roce):  # noqa: F811
+    """engine_args.roce is gone from the recipe (2026-12-03): the box group's `link` (CLUSTER_LINK) decides it — the
+    native engine's one-shot RoCE all-gather on a roce group, NCCL alone on an ethernet one."""
+    ok, msg, _ = _up(box_a, ssh, NATIVE, rank=0, env={"CLUSTER_LINK": link})
+    assert ok is True, msg
+    assert envs(last_run(box_a))["TF_FLASHNEXT_ROCE"] == roce
+
+
+def test_tp_rank_refuses_an_engine_args_roce(box_a, ssh):  # noqa: F811
+    """A launch still carrying engine_args.roce (an old recipe) is refused naming where the link is set."""
+    s = spec(NATIVE)
+    models = place(box_a, s)
+    from vllm_lb.cluster_exec import launch_env
+    env = launch_env(s)
+    args = json.dumps({**json.loads(env["CLUSTER_ENGINE_ARGS"]), "roce": 1})
+    proc = box_a.run("up", "0", "303", "16", "131072", s.id,
+                     config={**LIVE_BOX_ENV, **FABRIC, "CLUSTER_HOST_IP": "192.0.2.201", **env,
+                             "CLUSTER_MODELS_DIRS": str(models), "CLUSTER_ENGINE_ARGS": args})
+    assert proc.returncode != 0 and "box_groups.<group>.link" in proc.stdout, proc.stdout
+
+
 def test_a_roce_launch_without_the_fabric_settings_is_refused_before_docker(box_a, ssh):  # noqa: F811
     """TensorFold leaves BOTH ranks on NCCL when a rank cannot open RoCE (no NCCL_IB_HCA) — the engine's own silent
-    fallback. So the launch that asks for RoCE and has no HCA list to give is refused, naming the setting."""
+    fallback. So the launch that asks for RoCE and has no HCA list to give is refused, naming where it is set: the
+    fleet file's box group (docs/design/box-groups.md), never lb/.env."""
     s = spec(NATIVE)
     models = place(box_a, s)
     ex, host = ssh.executor(env={**LIVE_BOX_ENV, "CLUSTER_MODELS_DIRS": str(models)})
     ok, msg = ex.up(host, rank=0, gen=302, max_num_seqs=16, max_model_len=131072, spec=s)
-    assert ok is False and "CLUSTER_IB_HCA" in msg, msg
+    assert ok is False and "box_groups.<group>.roce" in msg and "lb/.env" not in msg, msg
     assert not any(c[:1] == ["run"] for c in box_a.calls())
 
 
@@ -412,9 +436,20 @@ def test_the_engine_is_named_for_a_reader():
     assert ENGINE_NAMES[TENSORFOLD] == "TensorFold"
 
 
-def test_cluster_run_sends_the_fabric_settings_to_every_rank():
-    from vllm_lb.cluster_run import TP_RANK_SETTINGS
-    assert {"CLUSTER_IB_HCA", "CLUSTER_IB_GID_INDEX"} <= set(TP_RANK_SETTINGS)
+def test_cluster_run_sends_the_fabric_settings_to_every_rank(tmp_path):
+    """The RoCE ports are the box group's (`box_groups.<g>.roce`): tp_rank_env sends them on every call, and the LB's
+    own env names for them are retired — never passed through beside the fleet's."""
+    from tests.fleet_files import PAIR, write
+    from vllm_lb.cluster_run import TP_RANK_SETTINGS, tp_rank_env
+    from vllm_lb.config import Config
+    cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, PAIR),
+                           "LB_SERVER_STATE": str(tmp_path / "c.json")})
+    env = tp_rank_env(cfg)
+    assert (env["CLUSTER_IB_HCA"], env["CLUSTER_IB_GID_INDEX"]) == (FABRIC["CLUSTER_IB_HCA"], "3")
+    assert not {"CLUSTER_IB_HCA", "CLUSTER_IB_GID_INDEX"} & set(TP_RANK_SETTINGS)
+    with pytest.raises(ValueError, match="box_groups.<group>.roce"):
+        Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, PAIR),
+                         "LB_SERVER_STATE": str(tmp_path / "c.json"), "CLUSTER_IB_HCA": "mlx_a"})
 
 
 def test_the_page_is_told_the_engine_drafts_by_itself():
@@ -495,7 +530,7 @@ def test_the_probe_reads_the_pool_through_the_engines_own_health():
             return 200, b'{"data": [{"id": "Qwen/Qwen3.8-Flash-Next-TensorFold"}]}'
         return 200, metrics
 
-    out = probe_backend(Backend(kind=CLUSTER, url="http://head:8000"), Config(probe_timeout_s=0.5), now=1.0, get=get)
+    out = probe_backend(Backend(kind=CLUSTER, url="http://head:8000"), Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", probe_timeout_s=0.5), now=1.0, get=get)
     assert out["scrape"]["kv_cache_usage"] == pytest.approx(0.0058 / 16)
 
 

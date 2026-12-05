@@ -48,16 +48,30 @@ boxes:
     cards:
       - {index: 0, type: radeon8060s, serves: false}
 
-clusters:
+gateway: {box: box-d}                # the box the load balancers run on (its group is the root cluster)
+memory_free: {ram_gib: 5, vram_gib: 0.5}
+box_groups:
+  box-a: {boxes: [box-a]}
+  box-b: {boxes: [box-b]}
+  box-c: {boxes: [box-c]}
+  box-d: {boxes: [box-d]}
+
+load_balancers:                       # the gateway's routes (lb/fleet.example.yml documents every key)
+  chat: {port: none, task: chat, default: true, names: [], loose: [[node, box-c-classic]]}
+
+servers:
   node:
+    load_balancer: chat
     control: none
+    protocols: [anthropic_messages, openai_chat]
     model: qwen3.8-27b-nvidia-nvfp4
     url: http://127.0.0.1:8100
-    ranks:
-      - {box: box-a}
-
-backends:
-  box-c: {url: http://127.0.0.1:8001}
+    boxes: [box-a]
+  box-c-classic:                      # a classic server the broker starts on demand, on its one box
+    load_balancer: chat
+    control: broker
+    url: http://127.0.0.1:8001
+    boxes: [box-c]
 
 checkpoints:
   qwen3.8-27b-nvidia-nvfp4: {path: Qwen3.8-27B-NVFP4, uncensored: Qwen3.8-27B-NVFP4_uncensored}

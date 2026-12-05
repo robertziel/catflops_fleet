@@ -57,7 +57,7 @@ function sat(model, rate) {
     sm_fill_means: 'x', compute: split({ rate, peak: 323.2, pct: Math.round(rate / 3.232 * 10) / 10, why: null,
       peak_precision: 'nvfp4' }),
     bandwidth: split({ rate: 99.8, peak: 273, pct: 36.6, why: null }), bandwidth_model: null, compute_model: model,
-    per_gpu: true, gpu_count: 2, cluster_tflops: rate * 2, cluster_gbps: 199.6, window_s: 40,
+    per_gpu: true, gpu_count: 2, server_tflops: rate * 2, server_gbps: 199.6, window_s: 40,
     window_widened: null, rates_from: 'box-a', rates_means: 'means', boxes: [], sm_fill_gap_pts: null,
     history: {}, network: { rate: null, peak: null, pct: null, why: 'x' }, cores: null };
 }

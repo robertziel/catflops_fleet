@@ -17,7 +17,12 @@
 # READ-ONLY from the NFS checkout the fleet itself runs — the LB always speaks the fleet's schema.
 services:
   vllm-lb:
-    build: .
+    build:
+      context: .
+      # The image pins (deploy/images), copied to /deploy/images by the Dockerfile: recipes.unlit reads them.
+      additional_contexts:
+        pins: ../deploy/images
+        standalone: ../deploy/standalone
     image: vllm-lb:latest
     container_name: vllm-lb
     restart: unless-stopped
@@ -32,7 +37,14 @@ services:
       # them on the LAN and the tailnet with no authentication — the retired dashboard bound
       # 127.0.0.1 and this pass must not widen that. frpc is network_mode: host, so the tunnel
       # still reaches it, and the authenticated vhost on the edge stays the only way in.
-      - "127.0.0.1:8010:8010"
+      - "127.0.0.1:${LB_LISTEN_PORT:?set LB_LISTEN_PORT in lb/.env — the gateway's main port (lb/.env.example)}:${LB_LISTEN_PORT:?set LB_LISTEN_PORT in lb/.env (lb/.env.example)}"
+      # EACH LOAD BALANCER'S OWN ENDPOINT (vllm_lb/endpoints.py): the WHOLE range, in one line, so a port chosen on the
+      # board for a new load balancer is already published — the gateway opens its listener live, no restart, no edit
+      # here. Published on LB_ENDPOINT_BIND: who can reach an endpoint is that one value (127.0.0.1 = this host and
+      # its containers; the gateway has no sign-in, so anything wider is the operator's explicit choice —
+      # lb/.env.example says what each address exposes). A port serves the inference API only (GET /v1/models,
+      # POST /v1/*), routed through its load balancer alone — never the panel or /lb/.
+      - "${LB_ENDPOINT_BIND:?set LB_ENDPOINT_BIND in lb/.env — where load balancer endpoints are published (lb/.env.example)}:${LB_ENDPOINT_PORTS:?set LB_ENDPOINT_PORTS in lb/.env — the range load balancer ports are chosen from (lb/.env.example)}:${LB_ENDPOINT_PORTS}"
       # HARDWARE INTAKE (UDP). Each box's sender (lb/hw_sender: fleet_telemetry) sends one sample per box every 5 s
       # to the LAN broadcast address, and a bridge-network container never sees those — the
       # datagram is addressed to the LAN's broadcast address, not to us. Publishing the port
@@ -56,13 +68,28 @@ services:
       # THE NAMES THE GATEWAY ANSWERS TO (vllm_lb/host_guard.py, the DNS-rebinding guard): beyond its loopback names
       # (127.0.0.1:8010 — the healthcheck below — localhost:8010, [::1]:8010), the Host your proxy / tunnel presents and
       # the docker names containers dial (vllm-lb:8010). No default: `loopback` states "nothing else" (lb/.env.example).
+      # THE MAIN LISTENER inside the container (vllm_lb/endpoints.py): every interface of the container, at the ONE
+      # port lb/.env states (LB_LISTEN_PORT) — the same value the `ports:` line above publishes on 127.0.0.1 and the
+      # healthcheck below reads back from this variable. One place for the port; the container side is compose's.
+      - LB_LISTEN=0.0.0.0:${LB_LISTEN_PORT:?set LB_LISTEN_PORT in lb/.env — the gateway's main port (lb/.env.example)}
+      # Each load balancer's endpoint wiring (vllm_lb/endpoints.py), every one required: the published range, where,
+      # and the base a client on each network dials (shown on the panel, and the names each port answers to there).
+      - LB_ENDPOINT_PORTS=${LB_ENDPOINT_PORTS:?set LB_ENDPOINT_PORTS in lb/.env (lb/.env.example)}
+      - LB_ENDPOINT_BIND=${LB_ENDPOINT_BIND:?set LB_ENDPOINT_BIND in lb/.env (lb/.env.example)}
+      - LB_ENDPOINT_URLS=${LB_ENDPOINT_URLS:?set LB_ENDPOINT_URLS in lb/.env (lb/.env.example)}
       - LB_ALLOWED_HOSTS=${LB_ALLOWED_HOSTS:?set LB_ALLOWED_HOSTS in lb/.env — the names the gateway answers to, or loopback (lb/.env.example)}
       # THE FLEET FILE (vllm_lb/fleet.py): what this deployment IS — its boxes and their hostnames, every card and
-      # which serve, the cluster (its ranks, URL, control) and the classic servers. lb/fleet.yml, gitignored like
-      # lb/.env (lb/fleet.example.yml and lb/fleet.one-host.example.yml document every key), mounted read-only below.
+      # which serve, the cluster (its ranks, URL, control) and the classic servers. lb/fleet/fleet.yml, gitignored like
+      # lb/.env (lb/fleet.example.yml and lb/fleet.one-host.example.yml document every key), its DIRECTORY mounted
+      # read-write below: the gateway saves every board change to it (vllm_lb/fleet_store.py).
       # It REPLACES LB_VLLM_BOXES, LB_HW_HOSTS, LB_CLUSTER_HOSTS and LB_CLUSTER_URL: any of those still in lb/.env
       # refuses the start, naming where its value lives now (config.py RETIRED_KEYS).
       - LB_FLEET=/etc/vllm-lb/fleet.yml
+      # How many backups of the fleet file stay (vllm_lb/fleet_store.py prunes older ones as board writes add them).
+      - LB_FLEET_BACKUPS_KEEP=${LB_FLEET_BACKUPS_KEEP:?set LB_FLEET_BACKUPS_KEEP in lb/.env — how many backups of the fleet file the gateway keeps (lb/.env.example)}
+      # The recipes root, as the gateway sees it (vllm_lb/recipes.py `root`): the image's own library, or a recipes
+      # repository mounted beside it. Required: a gateway naming none refuses to start.
+      - LB_RECIPES_ROOT=${LB_RECIPES_ROOT:?set LB_RECIPES_ROOT in lb/.env — the recipes root inside the gateway, /app/vllm_lb/library/recipes for the shipped one (lb/.env.example)}
       # Timeouts measure PROGRESS: a generous budget for the FIRST byte (queueing behind a
       # broker_parrot job on the shared ollama, an 18 GB model load, a 200k-token prefill are
       # all legitimate waiting), and a short one for SILENCE once bytes flow.
@@ -76,7 +103,7 @@ services:
       - LB_DRAIN_S=${LB_DRAIN_S:-900}
       # THE HOLD (a restart or model switch of the pair): how long a turn waits for the cluster, no byte
       # sent, before a 503 — 41 of 43 measured starts were under 900 s — and how many may wait at once.
-      - LB_CLUSTER_HOLD_S=${LB_CLUSTER_HOLD_S:-900}
+      - LB_SERVER_HOLD_S=${LB_SERVER_HOLD_S:-900}
       - LB_HOLD_MAX=${LB_HOLD_MAX:-64}
       # The Retry-After on a 503 no_backend. Sent capped at 60: past that Claude Code gives up at once.
       - LB_RETRY_AFTER_S=${LB_RETRY_AFTER_S:-30}
@@ -108,9 +135,9 @@ services:
       # THE CLUSTER (worklog/vllm-cluster-control-plane.md) is the fleet file's `clusters:` — its ranks head first,
       # the head's URL, and how it is controlled (ssh = tp-rank over SSH, the key below; none = observed only). None
       # declared = no cluster: the panel stays hidden and routing is exactly the classic LB's.
-      - LB_CLUSTER_STATE=/data/cluster.json
-      - LB_CLUSTER_SSH_KEY=/run/cluster-ssh/id_ed25519
-      - LB_CLUSTER_KNOWN_HOSTS=/run/cluster-ssh/known_hosts
+      - LB_SERVER_STATE=/data/cluster.json
+      - LB_SERVER_SSH_KEY=/run/cluster-ssh/id_ed25519
+      - LB_SERVER_KNOWN_HOSTS=/run/cluster-ssh/known_hosts
       # A selection is gated on its own measured need per rank role (vllm_lb/memory_estimate.py: the catalog's memory
       # footprint at the chosen context, concurrency and budget); one the LB cannot size is REFUSED naming why.
       # LB_CLUSTER_MIN_MEM_GIB (the old flat requirement for such a selection) is RETIRED and refuses the boot.
@@ -118,19 +145,19 @@ services:
       # `freeing` may wait before it fails naming what still holds the RAM. MemAvailable swings by the
       # size of the ollama model while a hold and a chat client fight over the box, and one lucky 5 s
       # sample once launched 99 GB of weights onto a box at 77 GiB (§3, L3).
-      - LB_CLUSTER_MEM_SAMPLES=${LB_CLUSTER_MEM_SAMPLES:-3}
-      - LB_CLUSTER_FREEING_DEADLINE_S=${LB_CLUSTER_FREEING_DEADLINE_S:-600}
+      - LB_SERVER_MEM_SAMPLES=${LB_SERVER_MEM_SAMPLES:-3}
+      - LB_SERVER_FREEING_DEADLINE_S=${LB_SERVER_FREEING_DEADLINE_S:-600}
       # A start that says nothing new for its step's own limit is HUNG — 4 x that step's slowest healthy
       # start in the boot log, never under 180 s; this is the ceiling, and the limit of every step with no
       # measured basis. A hung start's logs and stacks are saved to state/start-hangs/, it is torn down and
-      # relaunched (same generation, same settings) up to LB_CLUSTER_START_RETRIES times, and only then
+      # relaunched (same generation, same settings) up to LB_SERVER_START_RETRIES times, and only then
       # FAILS with both ranks halted (kept, with their logs). And a rank is stopped before the box under it
       # runs out of memory. On 2026-09-18 a start sat 53 minutes in one phase and box-b sat at 0.1 GB until
       # it died (worklog/vllm-cluster-start-robustness.md); on 2026-10-02/03 the SGLang pair deadlocked in
       # graph capture on 2 of 7 starts and came up when relaunched (generations 122, 131).
-      - LB_CLUSTER_START_STALL_S=${LB_CLUSTER_START_STALL_S:-600}
-      - LB_CLUSTER_START_RETRIES=${LB_CLUSTER_START_RETRIES:-2}
-      - LB_CLUSTER_KILL_FLOOR_GIB=${LB_CLUSTER_KILL_FLOOR_GIB:-0.5}
+      - LB_SERVER_START_STALL_S=${LB_SERVER_START_STALL_S:-600}
+      - LB_SERVER_START_RETRIES=${LB_SERVER_START_RETRIES:-2}
+      - LB_SERVER_KILL_FLOOR_GIB=${LB_SERVER_KILL_FLOOR_GIB:-0.5}
       # THE ORIGINAL CONFIGURATION is what the cluster panel offers where nothing is stored (operator,
       # 2026-09-30: "Set as default variables that were set at the beginning before benchmarks"):
       # concurrency 8 at the full 262,144 window, the 8192 prefill budget below and the catalog's 4
@@ -147,7 +174,7 @@ services:
       # out". Each GB10 box's GPU comes back on every `tp-rank status` (one nvidia-smi dmon, ~0.1 s, no new
       # SSH call), and the FLOP/s and GB/s come off the SAME /metrics scrape the router already takes.
       # THE CEILINGS are each SERVING CARD's, per box (operator, 2026-10-11): its hardware type
-      # (vllm_lb/hardware/types/<type>.yml, every figure with its source), named by lb/fleet.yml. The
+      # (vllm_lb/hardware/types/<type>.yml, every figure with its source), named by lb/fleet/fleet.yml. The
       # LB-wide LB_GPU_PEAK_GBPS / LB_GPU_PEAK_TFLOPS / LB_GPU_PEAK_TFLOPS_PRECISION are RETIRED: present
       # in lb/.env, they refuse the start. The GB10's compute peaks there were MEASURED on ONE idle GB10 of
       # this pair, 2026-09-30 (the pair must be stopped: with vLLM holding 99 of 128 GB unified, a second
@@ -166,7 +193,7 @@ services:
       # --max-num-batched-tokens) and costs a full cold start of the pair.
       - CLUSTER_GPU_TELEMETRY=${CLUSTER_GPU_TELEMETRY:-1}
       # The prefill budget (vLLM --max-num-batched-tokens) a launch uses when neither the operator's knob (the cluster
-      # panel) nor the model's own says is the FLEET's: lb/fleet.yml clusters.<name>.max_num_batched_tokens, sent to
+      # panel) nor the model's own says is the FLEET's: lb/fleet/fleet.yml servers.<name>.max_num_batched_tokens, sent to
       # tp-rank on every call. CLUSTER_MAX_NUM_BATCHED_TOKENS is RETIRED here and refuses the boot naming that key.
     depends_on:
       - searxng
@@ -178,12 +205,17 @@ services:
       - ./state:/data
       # The cluster executor's key and the GB10 boxes' pinned host keys (gitignored; README).
       - ./cluster-ssh:/run/cluster-ssh:ro
-      # THE FLEET FILE (LB_FLEET above), read-only. `create_host_path: false`: a missing lb/fleet.yml fails
-      # `docker compose up` instead of becoming an empty directory the LB would refuse anyway.
+      # THE FLEET FILE'S DIRECTORY (LB_FLEET above names the file in it), READ-WRITE: the gateway saves every
+      # board change to lb/fleet/fleet.yml and keeps the old file as lb/fleet/backups/fleet.<UTC>.yml, both owned
+      # and moded as the file was (vllm_lb/fleet_store.py). A DIRECTORY, never the file alone: a single-file bind
+      # mount is a mount point, so the gateway's atomic rename onto it fails (EBUSY), and a host editor that saves by
+      # rename (vim, most) leaves the container reading the old inode — it would neither write nor see a hand edit.
+      # `create_host_path: false`: a missing lb/fleet/ fails `docker compose up` ("bind source path does not exist")
+      # instead of becoming an empty root-owned directory. Upgrading from lb/fleet.yml (before 2026-12-03):
+      #   mkdir -p lb/fleet && mv lb/fleet.yml lb/fleet/fleet.yml
       - type: bind
-        source: ./fleet.yml
-        target: /etc/vllm-lb/fleet.yml
-        read_only: true
+        source: ./fleet
+        target: /etc/vllm-lb
         bind:
           create_host_path: false
     # No `networks:` here: both services share this project's default network, so `searxng` resolves.
@@ -194,7 +226,8 @@ services:
         max-size: "20m"
         max-file: "5"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8010/healthz', timeout=3).status == 200 else 1)"]
+      # the port LB_LISTEN holds (compose sets it above from LB_LISTEN_PORT): never a second copy of the number
+      test: ["CMD", "python", "-c", "import os,urllib.request,sys; p=os.environ['LB_LISTEN'].rpartition(':')[2]; sys.exit(0 if urllib.request.urlopen(f'http://127.0.0.1:{p}/healthz', timeout=3).status == 200 else 1)"]
       interval: 30s
       timeout: 5s
       retries: 3

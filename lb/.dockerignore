@@ -4,8 +4,10 @@
 .env
 cluster-ssh/
 state/
-# This deployment's fleet file (vllm_lb/fleet.py): hostnames, SSH targets and addresses. Mounted read-only
-# at LB_FLEET (docker-compose.yml), like .env is read; the committed *.example.yml files are generic.
+# This deployment's fleet file (vllm_lb/fleet.py): hostnames, SSH targets and addresses — lb/fleet/fleet.yml and its
+# backups, the directory mounted at run time (docker-compose.yml); the committed *.example.yml files are generic.
+# fleet.yml: the pre-2026-12-03 place, kept out of a layer too until every checkout has moved it.
+fleet/
 fleet.yml
 .pytest_cache/
 # What the running LB never imports: the suite (the README runs it from a mount) and host-side bytecode,

@@ -1,4 +1,4 @@
-/* THE FLIGHT RECORDER, one per box: a narrow strip under each machine card in the Cluster section, and the box's last
+/* THE FLIGHT RECORDER, one per box: a narrow strip under each machine card in the Fleet section, and the box's last
  * hour behind it (operator, 2026-10-30: "make them wrapped as small narrow section below each box in fleet, allow
  * expand").
  *

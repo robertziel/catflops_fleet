@@ -32,11 +32,11 @@ from __future__ import annotations
 
 from vllm_lb.hardware.accelerator import (ACCELERATORS_DIR, Accelerator, accelerator, accelerators, compatibility,
                                           load_accelerators)
-from vllm_lb.hardware.facts import GPU_RUNTIMES, fact as read_fact, keys as read_keys
+from vllm_lb.hardware.facts import GPU_RUNTIMES, LINKS, fact as read_fact, keys as read_keys
 from vllm_lb.hardware.memory import DISCRETE, UNIFIED, DiscreteMemory, GpuRow, MemoryModel, UnifiedMemory
 from vllm_lb.hardware.profiles import (FAMILIES, PLATFORMS, TYPES_DIR, DiscreteProfile, Fact, HardwareProfile,
                                        UnifiedProfile, load_types, profile, types)
 
-__all__ = ["read_fact", "read_keys", "ACCELERATORS_DIR", "Accelerator", "GPU_RUNTIMES", "accelerator", "accelerators", "compatibility",
+__all__ = ["read_fact", "read_keys", "LINKS", "ACCELERATORS_DIR", "Accelerator", "GPU_RUNTIMES", "accelerator", "accelerators", "compatibility",
            "load_accelerators", "DISCRETE", "FAMILIES", "PLATFORMS", "TYPES_DIR", "UNIFIED", "DiscreteMemory", "DiscreteProfile", "Fact", "GpuRow",
            "HardwareProfile", "MemoryModel", "UnifiedMemory", "UnifiedProfile", "load_types", "profile", "types"]

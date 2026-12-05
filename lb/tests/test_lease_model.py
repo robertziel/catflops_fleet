@@ -22,8 +22,9 @@ import pytest
 
 from vllm_lb.config import Config
 from vllm_lb.leases import BrokerLeases
+from tests.wiring import WIRING
 
-CFG = Config(lease_max_hold_s=1234, lease_workflow="vllm_lb_lease",
+CFG = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", lease_max_hold_s=1234, lease_workflow="vllm_lb_lease",
              lease_node_module="system.vllm_lease")
 
 
@@ -58,7 +59,7 @@ def test_the_declared_model_comes_from_config_not_a_hardcoded_string(broker_db):
     """Any row's served name (the lease's window is that row's: a name no row serves gets no lease)."""
     from vllm_lb.catalog import ModelCatalog
     other = next(s.served_name for s in ModelCatalog.load().specs if s.served_name != "qwen3.8:latest")
-    cfg = Config(lease_model=other)
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", lease_model=other)
     lease = BrokerLeases(cfg, clock=lambda: 100.0).create(avoid_boxes=())
     assert _job(lease.job_id)["inputs"]["model"] == other
 
@@ -68,10 +69,10 @@ def test_LB_LEASE_MODEL_names_the_model_and_the_catalogs_classic_default_is_the_
     LB_FALLBACK_MODEL no longer stands in, and is refused at boot)."""
     import pytest
     from vllm_lb.catalog import CLASSIC, ModelCatalog
-    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback"}).lease_model_id == ModelCatalog.load().default(CLASSIC).served_name == "qwen3.8:latest"
-    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_LEASE_MODEL": "y:latest"}).lease_model_id == "y:latest"
+    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_HW_SECRET": "s" * 40, **WIRING}).lease_model_id == ModelCatalog.load().default(CLASSIC).served_name == "qwen3.8:latest"
+    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_HW_SECRET": "s" * 40, **WIRING, "LB_LEASE_MODEL": "y:latest"}).lease_model_id == "y:latest"
     with pytest.raises(ValueError, match="LB_FALLBACK_MODEL is retired"):
-        Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FALLBACK_MODEL": "x:latest"})
+        Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_HW_SECRET": "s" * 40, **WIRING, "LB_FALLBACK_MODEL": "x:latest"})
 
 
 def test_declaring_the_model_leaves_the_claim_facing_columns_alone(leases):

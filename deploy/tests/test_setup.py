@@ -14,7 +14,7 @@ deployment value is a deliberate answer. These tests keep that true as the code 
     platforms, controls, links, the node and sender compose overrides) IS that library, read here with the LB's own
     code (the vllm-lb image); in python:3.12-slim every source still reads, without PyYAML, so --check runs there.
   * RENDERING — each committed answer sheet renders, and what it renders is the shipped example: the pair sheet's
-    lb/fleet.yml is lb/fleet.example.yml as data, its power/.env is power/.env.example's inventory as the power
+    lb/fleet/fleet.yml is lb/fleet.example.yml as data, its power/.env is power/.env.example's inventory as the power
     service parses it. A sheet with a gap, an unknown id, a bad choice or an answer to a question its `when` skips is
     refused, naming it; a secret never appears in the summary.
   * THE LB'S OWN LOADER accepts what the renderer writes (fleet.load_fleet; node-env for the standalone node). That
@@ -28,6 +28,7 @@ import importlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -48,7 +49,8 @@ try:
 except ImportError:
     HAS_YAML = False
 IN_LB_IMAGE = ('docker run --rm -v "$PWD":/repo:ro -w /repo vllm-lb:dev '
-               'python -m unittest discover -s deploy/tests -p test_setup.py')
+               'python -m unittest discover -s deploy/tests -p test_setup.py — the deploy gate '
+               '(deploy/ci/gates.sh deploy) runs the suite in both images, so no test is skipped in CI')
 needs_lb_loader = unittest.skipUnless(HAS_YAML, "the LB's fleet loader needs PyYAML (the vllm-lb image): " + IN_LB_IMAGE)
 
 PAIR = SETUP / "answers.example.yml"
@@ -77,14 +79,17 @@ def _compose_required(paths) -> set[str]:
 
 
 def _fleet_paths(node, prefix="") -> set[str]:
-    """Every key path in a fleet document, names generalised (boxes.<box>, clusters.<cluster>, backends.<box>)."""
+    """Every key path in a fleet document, names generalised (boxes.<box>, servers.<cluster> — an engine's or a classic
+    server's — load_balancers.<load_balancer>)."""
     out = set()
     if isinstance(node, dict):
         for k, v in node.items():
-            if prefix in ("boxes", "backends"):
+            if prefix == "boxes":
                 key = f"{prefix}.<box>"
-            elif prefix == "clusters":
+            elif prefix == "servers":
                 key = f"{prefix}.<cluster>"
+            elif prefix == "load_balancers":
+                key = f"{prefix}.<load_balancer>"
             elif prefix == "checkpoints":          # a model id has dots of its own: never split into path segments
                 key = f"{prefix}.<checkpoint>"
             elif prefix.endswith(".launch.image") and isinstance(node, dict):
@@ -98,9 +103,31 @@ def _fleet_paths(node, prefix="") -> set[str]:
     return out
 
 
-def _render(sheet: Path, out: Path, *extra: str) -> subprocess.CompletedProcess:
+#: The recipes root the LB's own code reads in these tests (lb/vllm_lb/recipes.py `root`, LB_RECIPES_ROOT, required):
+#: the checkout's shipped library — the one render.py reads its choices from (render.RECIPES).
+SHIPPED_RECIPES = REPO / "lb" / "vllm_lb" / "library" / "recipes"
+_OLD_ROOT = os.environ.get("LB_RECIPES_ROOT")
+
+
+def setUpModule():
+    """The tests that import the LB's library directly (the PyYAML run) read the shipped recipes, as lb/tests'
+    conftest does. render.py is run WITHOUT it (`_render`): the renderer names its own root, never the caller's."""
+    os.environ["LB_RECIPES_ROOT"] = str(SHIPPED_RECIPES)
+
+
+def tearDownModule():
+    os.environ.pop("LB_RECIPES_ROOT") if _OLD_ROOT is None else os.environ.__setitem__("LB_RECIPES_ROOT", _OLD_ROOT)
+
+
+def _render(sheet: Path, out: Path, *extra: str, recipes_root: str | None = None) -> subprocess.CompletedProcess:
+    """render.py as an operator runs it: no LB_RECIPES_ROOT in its environment (the answer sheet's
+    models.recipes_root is the GATEWAY's path, written to lb/.env — not where the renderer reads the library) — or,
+    with `recipes_root`, a shell that names another root, which the renderer must not read."""
+    env = {k: v for k, v in os.environ.items() if k != "LB_RECIPES_ROOT"}
+    if recipes_root is not None:
+        env["LB_RECIPES_ROOT"] = recipes_root
     return subprocess.run([sys.executable, str(SETUP / "render.py"), str(sheet), "--out", str(out), *extra],
-                          cwd=REPO, capture_output=True, text=True)
+                          cwd=REPO, capture_output=True, text=True, env=env)
 
 
 class MiniYaml(unittest.TestCase):
@@ -209,9 +236,9 @@ class QuestionLibrary(unittest.TestCase):
                        "power.enabled", "search.searxng_secret", "telemetry.enabled", "extras.usage_mcp",
                        "clients.kinds", "hwtype.new", "newmodel.hf_repo",
                        # the engines × accelerators redesign (docs/design/engines.md): where each checkpoint sits, the
-                       # link a pair's ranks are joined by, a new card's accelerator, an unmeasured first Start
+                       # link a box group's boxes are joined by, a new card's accelerator, an unmeasured first Start
                        "models.staged", "checkpoint.path", "checkpoint.uncensored", "checkpoint.draft",
-                       "cluster.link", "hwtype.accelerator", "accel.new", "accel.arch", "cluster.first_start",
+                       "group.link", "hwtype.accelerator", "accel.new", "accel.arch", "cluster.first_start",
                        # the gateway panel's default style (operator, 2026-10-31: "allow setup default in yml config")
                        "panel.style"):
             self.assertIn(needed, ids)
@@ -273,7 +300,7 @@ class Coverage(unittest.TestCase):
         self.assertFalse(hit, f"a question writes a RETIRED name: {hit}")
 
     def test_every_key_of_every_shipped_fleet_example_is_written(self):
-        written = self._written(r"lb/fleet\.yml")
+        written = self._written(r"lb/fleet/fleet\.yml")
         for p in sorted((REPO / "lb").glob("fleet*.example.yml")):
             with self.subTest(p=p.name):
                 paths = _fleet_paths(miniyaml.parse(p.read_text(encoding="utf-8"), p.name))
@@ -287,7 +314,7 @@ class Coverage(unittest.TestCase):
         reads the rendered file in InLbImage."""
         names = render.fleet_keys(REPO)
         self.assertTrue({"hostname", "platform", "cards", "kv_offload_ram_max_gib", "max_queue"} <= names)
-        for _, key in [w for w in self.writes if w[0] == "lb/fleet.yml"]:
+        for _, key in [w for w in self.writes if w[0] == "lb/fleet/fleet.yml"]:
             for seg in key.split("."):
                 if not seg.startswith("<"):
                     with self.subTest(key=key, seg=seg):
@@ -306,9 +333,9 @@ class Coverage(unittest.TestCase):
         """The sub-wizards' writes (a hardware type, an accelerator, a model's library entries) are files the agent
         writes by hand with its test: each still names a field its loader takes — `arch` and `gpu_runtime` are an
         ACCELERATOR's since the engines × accelerators redesign, never a type's; a model's row is split into
-        models.json (facts), recipes.json (engine settings) and measurements.json (what was measured), and where its
-        checkpoint sits is the fleet file's (docs/design/engines.md)."""
-        from vllm_lb import catalog
+        models.json (facts), recipes/<model-id>/recipe.yml (engine settings, per-hardware targets) and measurements.json (what
+        was measured), and where its checkpoint sits is the fleet file's (docs/design/engines.md)."""
+        from vllm_lb import catalog, recipes
         from vllm_lb.hardware import profiles
         # The module, not the function the package re-exports under the same name.
         accelerator = importlib.import_module("vllm_lb.hardware.accelerator")
@@ -317,26 +344,31 @@ class Coverage(unittest.TestCase):
             "lb/vllm_lb/hardware/accelerators/*.yml": (set(accelerator._TOP), set(accelerator._FACTS)),
         }
         models_row = (catalog._SPEC_REQUIRED | catalog._SPEC_OPTIONAL) - set(catalog.RETIRED_ROW_KEYS) - {"measured_on"}
-        recipe = {"model", "launch", "node_engine", "overrides"}
+        recipe = set(recipes.RECIPE_KEYS)
         profile = set(catalog._PROFILE_OPTIONAL) | {"build", "draft_checkpoint"}
         measurement = {"model", "covers", "covers_source", "memory", "engine_memory", "launch"}
         self.assertNotIn("lb/vllm_lb/catalog.json", self.lib.files, "catalog.json is retired: the library is split")
         manual = [(f, k) for f, k in self.writes if self.lib.files.get(f, {}).get("format") == "manual"]
+        self.assertNotIn("lb/vllm_lb/library/recipes.json", self.lib.files,
+                         "recipes.json is retired: one library/recipes/<model-id>/recipe.yml a model")
         self.assertEqual({f for f, _ in manual}, set(hardware) | {
-            "lb/vllm_lb/library/models.json", "lb/vllm_lb/library/recipes.json", "lb/vllm_lb/library/measurements.json"})
+            "lb/vllm_lb/library/models.json", "lb/vllm_lb/library/recipes/*/recipe.yml", "lb/vllm_lb/library/measurements.json"})
         for f, k in manual:
             with self.subTest(f=f, k=k):
                 if f in hardware:
                     top, facts = hardware[f]
                     self.assertTrue(k in top or (k.startswith("facts.") and k.split(".")[1] in facts), k)
                     continue
+                if f == "lb/vllm_lb/library/recipes/*/recipe.yml":
+                    # One file a model: the key is the recipe's own (`launch.<mode>.engine`), no row selector.
+                    field, _, rest = k.partition(".")
+                    self.assertIn(field, recipe)
+                    if field == "launch" and rest:
+                        self.assertIn(rest.split(".")[1], profile, k)
+                    continue
                 field, rest = re.fullmatch(r"\w+\[[^\]]+\]\.([\w-]+)(.*)", k).groups()
                 if f == "lb/vllm_lb/library/models.json":
                     self.assertIn(field, models_row)
-                elif f == "lb/vllm_lb/library/recipes.json":
-                    self.assertIn(field, recipe)
-                    if field == "launch" and rest:
-                        self.assertIn(rest.split(".")[2], profile, k)
                 else:
                     self.assertIn(field, measurement)
 
@@ -352,11 +384,11 @@ class Libraries(unittest.TestCase):
     def test_each_library_source_is_what_the_repo_holds(self):
         """Each source against the library as the LB's OWN code reads it — the renderer reads the files without
         PyYAML (python:3.12-slim), so this is the independent read."""
-        from vllm_lb import blueprints, catalog, engine_library, executors, fleet, panel_styles
+        from vllm_lb import blueprints, catalog, engine_library, executors, fleet, panel_styles, protocols, recipes
         from vllm_lb.hardware import FAMILIES, accelerators, facts, types
         kv = json.loads((REPO / "lb/vllm_lb/kv_cache_dtypes.json").read_text())["layouts"]
         models = catalog.library_models()
-        recipes = json.loads((REPO / "lb/vllm_lb/library/recipes.json").read_text())["recipes"]
+        recipe_lib = recipes.library()
         expect = {
             "hardware_types": sorted(types()),
             "accelerators": sorted(accelerators()),
@@ -365,8 +397,8 @@ class Libraries(unittest.TestCase):
             "model_refs": [r for m in models for r in ([m["id"]] + ([f"{m['id']}@uncensored"] if "uncensored" in m
                                                                      else []))],
             "uncensored_models": [m["id"] for m in models if "uncensored" in m],
-            "draft_models": [r["model"] for r in recipes
-                             if r.get("node_draft_checkpoint") or any(p.get("draft_checkpoint") for p in r["launch"].values())],
+            "draft_models": [r.model for r in recipe_lib.values()
+                             if r.node_draft_checkpoint or any(p.get("draft_checkpoint") for p in r.launch.values())],
             "node_engines": list(catalog.NODE_ENGINES),
             "cluster_engines": list(catalog.CLUSTER_ENGINES),
             "engines": sorted(engine_library.engines()),
@@ -378,6 +410,8 @@ class Libraries(unittest.TestCase):
             "panel_styles": list(panel_styles.keys()),
             "links": [*executors.LINKS_ACROSS_HOSTS, *executors.LINKS_ONE_HOST],
             "tasks": list(catalog.TASKS),
+            "protocols": list(protocols.PROTOCOLS),
+            "translations": list(protocols.TRANSLATED),
             "quant_methods": sorted({m["quant_method"]["value"] for m in models if m["quant_method"]["value"]}),
             "node_gpu_overrides": sorted(p.stem.split(".", 1)[1] for p in (REPO / "deploy/standalone").glob("node-gpu.*.yml")),
             "node_engine_overrides": sorted(p.stem.split(".", 1)[1] for p in (REPO / "deploy/standalone").glob("node-engine.*.yml")),
@@ -430,10 +464,44 @@ class Rendering(unittest.TestCase):
         p.write_text(miniyaml.dump(doc), encoding="utf-8")
         return p
 
+    def test_the_load_balancers_and_each_servers_attachment_are_rendered_from_their_answers(self):
+        """The gateway's routes are asked (`load_balancers.names`, `load_balancer.*`), every server names the one it is
+        attached to, and a classic server — a box whose role is `classic` — is rendered as a server the broker
+        starts: its URL and load balancer answered, its `control: broker` and its one rank derived, never asked."""
+        r = _render(PAIR, self.tmp / "out")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        fleet = miniyaml.parse((self.tmp / "out/lb/fleet/fleet.yml").read_text(), "rendered")
+        self.assertEqual(fleet["load_balancers"], {"chat": {
+            "task": "chat", "default": True, "names": [], "loose": [["pair", "box-a-classic", "box-b-classic"]],
+            "port": "none"}})
+        self.assertEqual(fleet["servers"]["pair"]["load_balancer"], "chat")
+        self.assertEqual(fleet["servers"]["box-a-classic"], {
+            "url": "http://192.0.2.10:8000", "load_balancer": "chat", "control": "broker", "boxes": ["box-a"]})
+        self.assertNotIn("clusters", fleet)
+        self.assertNotIn("backends", fleet)
+
+    def test_a_loose_order_is_refuse_or_a_list_of_servers_and_lists_of_servers(self):
+        for good in ("refuse", [], ["pair"], [["pair", "box-a-classic", "box-b-classic"]]):
+            with self.subTest(good=good):
+                r = _render(self._sheet(lambda d, v=good: d.__setitem__("load_balancer.loose", {"chat": v})),
+                            self.tmp / "out", "--check")
+                self.assertNotIn("load_balancer.loose", r.stderr)
+        for bad in ("sometimes", [[]], [3], {"pair": 1}):
+            with self.subTest(bad=bad):
+                r = _render(self._sheet(lambda d, v=bad: d.__setitem__("load_balancer.loose", {"chat": v})),
+                            self.tmp / "out", "--check")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("load_balancer.loose [chat]", r.stderr)
+
+    def test_a_sheet_still_answering_the_retired_default_question_is_refused_naming_it(self):
+        r = _render(self._sheet(lambda d: d.__setitem__("cluster.default", {"pair": True})), self.tmp / "out", "--check")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("cluster.default", r.stderr)
+
     def test_the_pair_sheet_renders_lb_fleet_example_as_data(self):
         r = _render(PAIR, self.tmp / "out")
         self.assertEqual(r.returncode, 0, r.stderr)
-        got = miniyaml.parse((self.tmp / "out/lb/fleet.yml").read_text(), "rendered")
+        got = miniyaml.parse((self.tmp / "out/lb/fleet/fleet.yml").read_text(), "rendered")
         want = miniyaml.parse((REPO / "lb/fleet.example.yml").read_text(), "fleet.example.yml")
         self.assertEqual(got, want)
 
@@ -595,11 +663,14 @@ class Rendering(unittest.TestCase):
         self.assertNotIn("blueprint", [s["id"] for s in lib.sections])
         self.assertNotIn("blueprint", lib.scopes)
         retired = render.retired_fleet_keys(REPO)
-        self.assertEqual(retired, {"blueprints", "blueprint"})
-        hit = [k for f, k in lib.all_writes() if f == "lb/fleet.yml" and set(k.split(".")) & retired]
+        self.assertEqual(retired, {"blueprints", "clusters", "backends", "servers.<cluster>.blueprint",
+                                   "servers.<cluster>.default", "servers.<cluster>.ranks", "servers.<cluster>.iface",
+                                   "servers.<cluster>.link", "servers.<cluster>.ram_usable_fraction",
+                                   "servers.<cluster>.run_at_boot", "servers.<cluster>.parked", "presets"})
+        hit = [k for f, k in lib.all_writes() if f == "lb/fleet/fleet.yml" and render.writes_retired(k, retired)]
         self.assertFalse(hit, f"a question writes a retired fleet key: {hit}")
         ids = [x.id for x in lib.questions]
-        self.assertLess(ids.index("cluster.ranks"), ids.index("cluster.blueprint"), "it fits the ranks' cards")
+        self.assertLess(ids.index("cluster.boxes"), ids.index("cluster.blueprint"), "it fits its boxes' cards")
         for p in [x.id for x in lib.questions if "prefill" in x.raw and x.per == "cluster"]:
             self.assertGreater(ids.index(p), ids.index("cluster.blueprint"), f"{p} is prefilled: asked after it")
 
@@ -674,9 +745,9 @@ class Rendering(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         r = _render(sheet, self.tmp / "out")
         self.assertEqual(r.returncode, 0, r.stderr)
-        text = (self.tmp / "out/lb/fleet.yml").read_text()
+        text = (self.tmp / "out/lb/fleet/fleet.yml").read_text()
         self.assertNotIn("blueprint", text)
-        pair = miniyaml.parse(text, "rendered")["clusters"]["pair"]
+        pair = miniyaml.parse(text, "rendered")["servers"]["pair"]
         self.assertEqual((pair["choices"], pair["kv_cache_dtypes"]),
                          (["qwen3.8-flash-next-hibrid48@uncensored"], ["fp8_e4m3"]))
 
@@ -689,10 +760,10 @@ class Rendering(unittest.TestCase):
         self.assertIn("cluster.first_start_settings [pair]: gpu_memory_utilization is no knob of a cluster Start",
                       r.stderr)
 
-    def test_an_ssh_clusters_link_is_asked(self):
-        r = _render(self._sheet(lambda d: d.pop("cluster.link")), self.tmp / "out", "--check")
+    def test_a_two_box_groups_link_is_asked(self):
+        r = _render(self._sheet(lambda d: d.pop("group.link")), self.tmp / "out", "--check")
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("cluster.link [pair]: missing", r.stderr)
+        self.assertIn("group.link [pair]: missing", r.stderr)
 
     def test_each_cards_accelerator_is_shown_not_asked(self):
         """The accelerator is the card type's (hardware/types/<key>.yml `accelerator`): the summary shows it beside the
@@ -754,9 +825,82 @@ class Docs(unittest.TestCase):
                        "--diff", "--replace"):
             self.assertIn(needed, text)
 
+    def test_setup_md_section_table_counts_each_sections_questions(self):
+        """The section table's `n` is how many questions questions.yml asks in that section — read from the library,
+        so a question added or removed without the table following goes red. One row per section, in order."""
+        text = (REPO / "SETUP.md").read_text(encoding="utf-8")
+        rows = re.findall(r"^\| `([a-z_]+)` \| .* \| (\d+) \|$", text, re.M)
+        lib = _questions()
+        want = [(sec["id"], sum(1 for q in lib.questions if q.section == sec["id"])) for sec in lib.sections]
+        self.assertEqual([(sid, int(n)) for sid, n in rows], want)
+
+    def _agent_prompt(self) -> str:
+        """The README's "Set it up with an agent" section's ONE copyable prompt (its only ```text block)."""
+        readme = (REPO / "README.md").read_text(encoding="utf-8")
+        section = readme.split("## Set it up with an agent", 1)[1].split("\n## ", 1)[0]
+        blocks = re.findall(r"```text\n(.*?)```", section, re.S)
+        self.assertEqual(len(blocks), 1, "one copyable prompt, nothing to stitch together")
+        return blocks[0]
+
+    def test_the_agent_prompt_points_at_the_written_standards_and_the_proofs(self):
+        """R11 (operator, 2026-12-03): one prompt any coding agent can be given — SETUP.md the reference it cites, the
+        written standards it learns the configuration from, every question of the library it cannot read from the
+        machines, the gitignored files it writes, and the loader, compose --wait and /lb/status as its proof. Every
+        path it names exists; the loader's `check` is a real command; no one-shot install script stands in."""
+        prompt = self._agent_prompt()
+        for needed in ("SETUP.md", "docs/design/box-groups.md", "docs/design/recipes.md", "lb/fleet.example.yml",
+                       "lb/fleet.*.example.yml", ".env.example", "deploy/setup/questions.yml",
+                       "deploy/setup/answers.yml", "deploy/setup/render.py", "gitignored",
+                       "python -m vllm_lb.fleet check", "docker compose up -d --build --wait", "/lb/status"):
+            self.assertIn(needed, prompt, f"the agent prompt does not name {needed}")
+        # what it WRITES is a deployment's own and gitignored; everything else it names is in the repo
+        written = {"deploy/setup/answers.yml": (REPO / "deploy/setup/.gitignore", "answers.yml"),
+                   "lb/fleet/fleet.yml": (REPO / ".gitignore", "lb/fleet/")}
+        for path in re.findall(r"(?<![\w/.-])((?:docs|deploy|lb)/[\w./*-]+\.(?:md|yml|py))", prompt):
+            if path in written:
+                ignore, line = written[path]
+                self.assertIn(line, ignore.read_text(encoding="utf-8").splitlines(), f"{path} is written: gitignored")
+                continue
+            hits = list(REPO.glob(path)) if "*" in path else [REPO / path]
+            self.assertTrue(hits and all(h.exists() for h in hits), f"the prompt names {path}, which is not in the repo")
+        self.assertIn('argv[:1] == ["check"]', (REPO / "lb/vllm_lb/fleet.py").read_text(encoding="utf-8"),
+                      "`python -m vllm_lb.fleet check` is the loader's own command")
+        self.assertNotRegex(prompt, r"curl [^\n]*\| *(ba)?sh|install\.sh", "no one-shot install script")
+
+    def test_the_agent_prompt_runs_only_what_it_builds_and_reads_the_gateway_address_it_rendered(self):
+        """Two ways a copied prompt breaks on a fresh machine: running an image tag nothing in the prompt built (the
+        loader step would pull or fail on `vllm-lb:dev`), and a literal port (a deployment that publishes the gateway
+        elsewhere would curl the wrong place — the address is the rendered compose file's, not the prompt's). So the
+        loader runs through `docker compose run --build` from lb/ (compose's own build, its additional contexts
+        included, against the fleet file the compose env names), and /lb/status is read at LB_ADDR, taken from the
+        running gateway's published port."""
+        prompt = self._agent_prompt()
+        self.assertNotRegex(prompt, r"docker run\b", "every container the prompt runs is compose's, built by it")
+        self.assertIn('docker compose run --rm --build --no-deps vllm-lb sh -c \'python -m vllm_lb.fleet check "$LB_FLEET"\'',
+                      prompt, "the loader runs in the image compose builds, on the file compose mounts")
+        compose = (REPO / "lb/docker-compose.yml").read_text(encoding="utf-8")
+        self.assertIn("  vllm-lb:\n", compose)
+        self.assertIn("LB_FLEET=", compose, "the prompt reads the fleet path compose gives the gateway")
+        self.assertNotRegex(prompt, r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}|localhost|:\d{2,5}\b",
+                            "no literal address or port: the gateway's is read from what was rendered")
+        self.assertIn("LB_ADDR=$(docker compose ps vllm-lb --format", prompt)
+        self.assertIn('curl -s "http://$LB_ADDR/lb/status"', prompt)
+
+    def test_setup_md_is_the_reference_the_prompt_cites_and_names_the_same_standards_and_loader(self):
+        """The prompt says WHAT to do; SETUP.md holds the rules per phase, so it must name the same written standards
+        (Phase 0) and the same loader proof (Phase 4) — a standard the prompt points at but the reference never
+        mentions would leave the agent without its rules."""
+        setup = (REPO / "SETUP.md").read_text(encoding="utf-8")
+        self.assertIn("Set it up with an agent", setup.split("## Phase 0", 1)[0], "the header names the prompt it serves")
+        for needed in ("docs/design/box-groups.md", "docs/design/recipes.md", ".env.example",
+                       'python -m vllm_lb.fleet check "$LB_FLEET"', 'curl -s "http://$LB_ADDR/lb/status"'):
+            self.assertIn(needed, setup, f"SETUP.md does not name {needed}")
+        for variant in sorted(REPO.glob("lb/fleet*.example.yml")):
+            self.assertIn(f"lb/{variant.name}", setup, f"SETUP.md Phase 0 does not list the fleet variant {variant.name}")
+
     def test_the_readme_prompt_and_the_agent_guides_point_at_the_wizard(self):
         readme = (REPO / "README.md").read_text(encoding="utf-8")
-        prompt = readme.split("## Hand it to a coding agent", 1)[1].split("\n## ", 1)[0]
+        prompt = self._agent_prompt()
         self.assertIn("SETUP.md", prompt)
         self.assertNotIn("[e.g.", prompt, "the prompt asks the user nothing itself: the wizard does")
         self.assertIn("SETUP.md", readme.split("## Contents", 1)[1].split("\n## ", 1)[0])
@@ -775,6 +919,23 @@ class Docs(unittest.TestCase):
 class InLbImage(unittest.TestCase):
     """The LB's own loader accepts what the renderer writes — run inside the vllm-lb image."""
 
+    def test_render_reads_the_checkouts_shipped_recipes_whatever_the_callers_environment(self):
+        """The renderer checks the rendered fleet with the LB's loader, which needs a recipes root: it is the
+        checkout's (render.RECIPES — where the wizard's choices come from), set by render itself; an operator's shell
+        naming none, or another, changes nothing."""
+        self.assertEqual(REPO / render.RECIPES, SHIPPED_RECIPES)
+        r = _render(PAIR, self.tmp / "out", "--check")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("read against the checkout's recipes (lb/vllm_lb/library/recipes)", r.stdout + r.stderr)
+        # A shell naming ANOTHER root — one holding a different recipe set (only mai-ui-2b: the pair's first model
+        # absent) — changes nothing: reading it would refuse the sheet's models, so a renderer that honoured the
+        # caller's value goes red here.
+        other = self.tmp / "other-recipes"
+        shutil.copytree(SHIPPED_RECIPES / "mai-ui-2b", other / "mai-ui-2b")
+        r = _render(PAIR, self.tmp / "out2", "--check", recipes_root=str(other))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("read against the checkout's recipes (lb/vllm_lb/library/recipes)", r.stdout + r.stderr)
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
 
@@ -783,7 +944,7 @@ class InLbImage(unittest.TestCase):
         old = os.environ.get("MODELS_SEARCH_DIRS")
         os.environ["MODELS_SEARCH_DIRS"] = roots
         try:
-            return load_fleet(out / "lb/fleet.yml")      # its catalog: the library resolved against THIS fleet
+            return load_fleet(out / "lb/fleet/fleet.yml")      # its catalog: the library resolved against THIS fleet
         finally:
             os.environ.pop("MODELS_SEARCH_DIRS") if old is None else os.environ.__setitem__("MODELS_SEARCH_DIRS", old)
 
@@ -791,7 +952,7 @@ class InLbImage(unittest.TestCase):
         r = _render(PAIR, self.tmp / "out")
         self.assertEqual(r.returncode, 0, r.stderr)
         fleet = self._load(self.tmp / "out", render.read_env(self.tmp / "out/lb/.env")["MODELS_SEARCH_DIRS"])
-        self.assertEqual(list(fleet.clusters), ["pair"])
+        self.assertEqual(list(fleet.servers), ["pair"])
 
     def test_the_pair_sheets_first_start_resolves_to_the_image_matrixs_image(self):
         """The first Start's image is the matrix's (library/images) for its recipe × the pair's accelerator × platform,
@@ -849,11 +1010,11 @@ class InLbImage(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         server = next((self.tmp / "out/deploy/standalone").glob("*.env"))
         fleet = self._load(self.tmp / "out", render.read_env(server)["EDGE_MODELS_DIR"])
-        node = fleet.clusters["node"]
+        node = fleet.servers["node"]
         self.assertEqual((node.launch.max_num_seqs, node.launch.max_model_len, node.launch.kv_offload_ram_gib),
                          (32, 98304, 32))
         self.assertEqual(fleet.boxes["box-s"].kv_offload_ram_max_gib, 32)
-        self.assertNotIn("blueprint", (self.tmp / "out/lb/fleet.yml").read_text())
+        self.assertNotIn("blueprint", (self.tmp / "out/lb/fleet/fleet.yml").read_text())
 
     def test_the_blueprints_read_by_the_wizard_are_the_library_checks_own(self):
         """render.py reads library/blueprints with miniyaml (python:3.12-slim); the library check (vllm_lb.blueprints,
@@ -871,7 +1032,7 @@ class InLbImage(unittest.TestCase):
         server = next((self.tmp / "out/deploy/standalone").glob("*.env"))
         env = render.read_env(server)
         fleet = self._load(self.tmp / "out", env["EDGE_MODELS_DIR"])
-        self.assertEqual([c.control for c in fleet.clusters.values()], ["local"])
+        self.assertEqual([c.control for c in fleet.servers.values()], ["local"])
         for k in ("EDGE_NODE_IMAGE", "EDGE_NODE_GPU_RUNTIME", "EDGE_NODE_ENGINE", "EDGE_NODE_MODEL", "EDGE_BOX"):
             self.assertIn(k, env)
         check = subprocess.run(["bash", str(REPO / "deploy/standalone/up.sh"), "--check", "--env", str(server), "node"],

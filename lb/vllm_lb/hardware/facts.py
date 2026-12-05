@@ -19,6 +19,9 @@ GPU_RUNTIMES = ("nvidia", "rocm")
 #: The CPU platforms an image is built for — the fleet's `platform`, a type's `host_platform` and an accelerator's
 #: `platforms` speak these.
 PLATFORMS = ("linux/amd64", "linux/arm64")
+#: How the boxes of a two-box server are joined (the fleet's `link`; a type's and a build's `links` state which they
+#: run over): `roce` (NCCL over RDMA) or `ethernet` (NCCL sockets). Within one host nothing is chosen (executors.py).
+LINKS = ("roce", "ethernet")
 #: A precision or a quant format's word: lower case, digits, `_` and `-` (compressed-tensors).
 WORD = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
@@ -42,6 +45,12 @@ class Fact:
     def view(self) -> dict:
         value = list(self.value) if isinstance(self.value, tuple) else self.value
         return {"value": value, "source": self.source}
+
+
+#: TensorFold's OWN startup reserve rule (tensorfold/cuda/capacity.py `reserve_bytes`, every TensorFold image of the
+#: matrix): max(4 GiB, a tenth of the memory's total) — the word a build states when its image sets no
+#: TENSORFOLD_MEMORY_RESERVE_GIB (vllm_lb/images.py `startup_reserve_gib` turns it into GiB for a card).
+STOCK_RESERVE = "max_4gib_or_tenth"
 
 
 def keys(where: str, d: Any, required, optional=()) -> dict:
@@ -75,9 +84,14 @@ def _ok(kind: str, v: Any) -> bool:
     if kind == "names":
         return (isinstance(v, list) and all(isinstance(w, str) and w.strip() == w and w for w in v)
                 and len(set(v)) == len(v))
+    if kind == "links":
+        return isinstance(v, list) and all(w in LINKS for w in v) and len(set(v)) == len(v)
     if kind == "words":
         return (isinstance(v, list) and all(isinstance(w, str) and WORD.fullmatch(w) for w in v)
                 and len(set(v)) == len(v))
+    if kind == "reserve":
+        # a TensorFold start's reserve: STOCK_RESERVE (its own rule) or the GiB its image sets (0 allowed: the knob's floor)
+        return v == STOCK_RESERVE or (isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0)
     raise AssertionError(f"no fact kind {kind!r}")
 
 

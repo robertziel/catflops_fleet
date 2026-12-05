@@ -356,7 +356,7 @@ def backend():
 
 
 def serving(backend, tmp_path, *, live=True):
-    cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", backend.url),),
+    cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", backend.url),),
                  listen_host="127.0.0.1", listen_port=0, perf_dir=str(tmp_path / "perf"))
     hub = Hub(cfg)
     if live:

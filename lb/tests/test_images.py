@@ -14,7 +14,9 @@ import pytest
 from vllm_lb.catalog import CLASSIC, CLUSTER_MODE, ModelCatalog, document
 from vllm_lb.fleet import catalog_deployment_of, catalog_targets_of
 from vllm_lb.hardware import accelerator
-from vllm_lb.images import ENTRY_KEYS, IMAGES_DIR, ImageMissing, evicts_by_last_use, image_for, images, load_images
+from vllm_lb.engine_library import model_problem
+from vllm_lb.images import (ENTRY_KEYS, IMAGES_DIR, ImageMissing, build_of, evicts_by_last_use, image_for, images,
+                            load_images)
 from vllm_lb.resolve import Target, resolve
 
 LB = Path(__file__).resolve().parent.parent
@@ -55,7 +57,7 @@ def test_every_catalog_row_resolves_on_the_reference_fleet_to_exactly_the_image_
 
 
 def test_the_default_catalog_resolves_against_the_fleet_lb_fleet_names():
-    """conftest points LB_FLEET at the reference fleet, as compose points it at lb/fleet.yml."""
+    """conftest points LB_FLEET at the reference fleet, as compose points it at lb/fleet/fleet.yml."""
     catalog = ModelCatalog.load()
     assert catalog.get("glm-5.3-flash-nvfp4").profile(CLUSTER_MODE).image == "myllmbox/glm53-flash-cluster-vllm:v2"
 
@@ -65,19 +67,23 @@ def test_the_default_catalog_resolves_against_the_fleet_lb_fleet_names():
 ONE_5090_PAIR = """
 panel:
   style: vibe
+gateway: {box: a}
+memory_free: {ram_gib: 5, vram_gib: 0.5}
 boxes:
-  a: {hostname: a-host, label: a-gpu, platform: linux/amd64, ssh: op@192.0.2.10, cards: [{index: 0, type: rtx5090, serves: true}]}
-  b: {hostname: b-host, label: b-gpu, platform: linux/amd64, ssh: op@192.0.2.11, cards: [{index: 0, type: rtx5090, serves: true}]}
-clusters:
+  a: {hostname: a-host, label: a-gpu, platform: linux/amd64, ssh: op@192.0.2.10, interconnect: 198.51.100.1,
+      api_address: 192.0.2.10, cards: [{index: 0, type: rtx5090, serves: true}]}
+  b: {hostname: b-host, label: b-gpu, platform: linux/amd64, ssh: op@192.0.2.11, interconnect: 198.51.100.2,
+      cards: [{index: 0, type: rtx5090, serves: true}]}
+box_groups:
+  pair: {boxes: [a, b], link: ethernet, iface: eth0, ram_usable_fraction: 0.9, api_port: 8100}
+servers:
   pair:
+    load_balancer: chat
     control: ssh
-    iface: eth0
-    link: roce
-    url: http://192.0.2.10:8100
-    ram_usable_fraction: 0.9
     max_num_batched_tokens: 8192
-    ranks: [{box: a, interconnect: 198.51.100.1}, {box: b, interconnect: 198.51.100.2}]
-backends: {}
+    boxes: [a, b]
+load_balancers:
+  chat: {port: none, task: chat, default: true, names: [], loose: [pair]}
 """
 
 
@@ -103,12 +109,12 @@ def test_a_quant_format_the_accelerator_has_no_kernel_for_is_refused_before_any_
 
 def test_a_fleet_with_no_ssh_cluster_refuses_every_cluster_profile_naming_why(tmp_path):
     f = tmp_path / "fleet.yml"
-    f.write_text("panel: {style: vibe}\nboxes:\n  solo: {hostname: s, platform: linux/amd64, cards: [{index: 0, type: rtx5090, "
-                 "serves: true}]}\nclusters: {}\nbackends: {}\n")
+    f.write_text("panel: {style: vibe}\ngateway: {box: solo}\nmemory_free: {ram_gib: 5, vram_gib: 0.5}\nbox_groups: {solo: {boxes: [solo]}}\nboxes:\n  solo: {hostname: s, platform: linux/amd64, cards: [{index: 0, type: rtx5090, "
+                 "serves: true}]}\nservers: {}\nload_balancers: {}\n")
     catalog = ModelCatalog.from_dict(document(catalog_deployment_of(REFERENCE)), targets=catalog_targets_of(f))
     assert not catalog.error
     for s in catalog.for_mode(CLUSTER_MODE):
-        assert "fleet.yml names no cluster" in s.profile(CLUSTER_MODE).refused, s.id
+        assert "fleet.yml names no server" in s.profile(CLUSTER_MODE).refused, s.id
 
 
 def test_no_fleet_file_refuses_every_profile_naming_lb_fleet():
@@ -159,8 +165,12 @@ GOOD = (IMAGES_DIR / "sglang.yml").read_text()
     (GOOD.replace("build: fleet.2,", "build: fleet.9,", 1), "fleet.9"),
     (GOOD.replace("build: fleet.4,", "build: fleet.2,", 1), "twice"),
     (GOOD + "extra: 1\n", "extra"),
-    (GOOD.replace(", kv_evict: false}", "}", 1), "kv_evict"),
+    (GOOD.replace(", kv_evict: false", "", 1), "kv_evict"),
     (GOOD.replace("kv_evict: false", 'kv_evict: "no"', 1), "kv_evict"),
+    (re.sub(r", links: \{value: [^}]*\}", "", GOOD, count=1), "links"),
+    (re.sub(r", quant_formats: \{value: [^}]*\}", "", GOOD, count=1), "quant_formats"),
+    (re.sub(r"links: \{value: \[roce\]", "links: {value: [pcie]", GOOD, count=1), "links"),
+    (re.sub(r"(architectures: \{value: \[[^]]*\]), source: ", r"\1, origin: ", GOOD, count=1), "source"),
 ])
 def test_a_broken_matrix_is_refused_naming_file_and_value(tmp_path, broken, says):
     assert broken != GOOD
@@ -197,6 +207,49 @@ def test_a_resolution_names_its_image_and_the_entry_source():
     assert v["target"]["accelerator"] == "nvidia-sm121" and v["image_source"]
 
 
+# ── what a build serves: its capabilities and links, each sourced ───────────────────────────────────
+
+def test_every_build_states_its_formats_architectures_quant_formats_and_links_with_sources():
+    for m in images().values():
+        for b in m.builds.values():
+            c = b.capabilities
+            for f in (c.formats, c.architectures, c.quant_formats, b.links):
+                assert len(f.source) >= 20, (m.engine, b.name, f)
+
+
+def test_a_qwen3_5_checkpoint_is_refused_on_tensorfold_native_naming_the_architecture():
+    why = model_problem(build_of("tensorfold", "native"), fmt="hf", architectures=("Qwen3_5ForConditionalGeneration",),
+                        quant_format="modelopt_mixed")
+    assert "Qwen3_5ForConditionalGeneration" in why and "native" in why, why
+
+
+def test_flash_next_nvfp4_is_accepted_on_tensorfold_native():
+    assert model_problem(build_of("tensorfold", "native"), fmt="hf",
+                         architectures=("Qwen4ExpForConditionalGeneration",), quant_format="modelopt") == ""
+
+
+def test_the_capabilities_are_the_builds_not_the_engines():
+    """TensorFold's native build serves the NVFP4 (modelopt) checkpoint, its Python 0.6.6 build the MLX one
+    (worklog/tensorfold-spike.md legs a and b): one engine, two builds, two answers."""
+    py066 = build_of("tensorfold", "py066")
+    assert model_problem(py066, fmt="hf", architectures=("Qwen4ExpForConditionalGeneration",), quant_format="mlx") == ""
+    why = model_problem(py066, fmt="hf", architectures=("Qwen4ExpForConditionalGeneration",), quant_format="modelopt")
+    assert "modelopt" in why and "py066" in why, why
+
+
+def test_the_resolver_checks_the_model_against_the_build():
+    r = resolve(engine="tensorfold", build="py066", target=GB10_PAIR, fmt="hf",
+                architectures=("Qwen4ExpForConditionalGeneration",), quant_format="modelopt")
+    assert r.image is None and "py066" in r.refused and "modelopt" in r.refused, r.refused
+
+
+def test_the_pairs_builds_state_roce_and_a_build_never_run_across_two_boxes_says_so():
+    assert build_of("tensorfold", "native").links.value == ("roce",)
+    assert build_of("vllm", "fleet").links.value == ("roce",)
+    inkling = build_of("tensorfold", "inkling2").links
+    assert inkling.value is None and inkling.source
+
+
 # ── what a build can do beyond serving ──────────────────────────────────────────────────────────────
 
 def test_every_build_says_whether_it_drops_cached_kv_by_last_use():
@@ -206,3 +259,59 @@ def test_every_build_says_whether_it_drops_cached_kv_by_last_use():
     assert all(isinstance(b.kv_evict, bool) for m in images().values() for b in m.builds.values())
     with pytest.raises(ImageMissing, match="no build 'latest'"):
         evicts_by_last_use("sglang", "latest")
+
+
+# ── the vLLM node builds: what a one-box vLLM node served, carried by a build line ─────────────────
+
+ROCM_NODE = Target(accelerator("amd-gfx1151"), "linux/amd64", 1, source="test")
+
+
+def test_the_rocm_node_build_serves_mai_ui_2b_unquantised_and_resolves_to_its_pinned_image():
+    """MAI-UI-2B (Qwen3VLForConditionalGeneration, unquantised) served on rocm/vllm 0.19.1 on a Radeon 8060S,
+    2026-10-17: the fact the engine-wide vLLM list carried, now its build's."""
+    r = resolve(engine="vllm", build="rocm-0.19.1", target=ROCM_NODE, fmt="hf",
+                architectures=("Qwen3VLForConditionalGeneration",), quant_format="none")
+    assert r.refused == "" and r.image.startswith("rocm/vllm@sha256:394194d36edc"), r.refused
+
+
+def test_the_audio_node_build_serves_whisper_unquantised():
+    """whisper-large-v3-turbo (WhisperForConditionalGeneration, unquantised) served on the vllm-audio image,
+    2026-10-23: its build serves it, and the chat build on the same base does not."""
+    assert model_problem(build_of("vllm", "audio"), fmt="hf", architectures=("WhisperForConditionalGeneration",),
+                         quant_format="none") == ""
+    why = model_problem(build_of("vllm", "rocm-0.19.1"), fmt="hf",
+                        architectures=("WhisperForConditionalGeneration",), quant_format="none")
+    assert "WhisperForConditionalGeneration" in why and "rocm-0.19.1" in why, why
+
+
+def test_the_audio_build_has_no_matrix_image_the_deployment_builds_it_and_resolve_says_so():
+    """The vllm-audio image is built per deployment on its card's base (deploy/standalone/images/vllm-audio.Dockerfile):
+    no published tag, so the matrix names none and resolve refuses at the image check, naming the build."""
+    r = resolve(engine="vllm", build="audio", target=ROCM_NODE, fmt="hf",
+                architectures=("WhisperForConditionalGeneration",), quant_format="none")
+    assert r.image is None and "no image of vllm build audio" in r.refused, r.refused
+
+
+# ── resolve's refusals are strings, never exceptions ───────────────────────────────────────────────
+
+def test_resolve_refuses_an_unknown_build_naming_the_builds_instead_of_raising():
+    """resolve's `except images.ImageMissing` around build_of: an unknown build is a refusal string naming the
+    builds the engine has — never an exception out of resolve (ModelCatalog.load would fail for every row)."""
+    r = resolve(engine="tensorfold", build="nosuch", target=GB10_PAIR, fmt="hf",
+                architectures=("Qwen4ExpForConditionalGeneration",), quant_format="modelopt")
+    assert r.image is None
+    assert "tensorfold has no build 'nosuch'" in r.refused and "native" in r.refused and "inkling2" in r.refused
+
+
+def test_a_target_is_its_cards_not_the_server_it_was_read_from():
+    """The catalog's deployment is compared to tell a live fleet edit from a restart-bound one (proxy
+    `_restart_bound`): the same cards read off another server (the first of two pairs removed) are the same target."""
+    from vllm_lb.fleet import catalog_targets
+    from tests.fleet_files import PAIR
+    import yaml
+    raw = yaml.safe_load(PAIR)
+    twin = yaml.safe_load(PAIR)
+    twin["servers"]["pair-b"] = twin["servers"].pop("pair")
+    twin["load_balancers"]["chat"]["loose"] = [["pair-b", "node-1-classic", "node-2-classic"]]
+    a, b = catalog_targets(raw, "fleet.yml")["cluster"], catalog_targets(twin, "fleet.yml")["cluster"]
+    assert a.source != b.source and a == b

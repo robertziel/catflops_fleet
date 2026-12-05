@@ -14,6 +14,7 @@ import json
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -253,13 +254,13 @@ class StageModelSearch(unittest.TestCase):
 
     #: Every script that names a model folder, the box-side launchers included since the operator decided
     #: nothing is hardcoded: launch-pair.sh sends them the list, and they refuse without one.
-    SCRIPTS = ("deploy/models-env.sh", "deploy/stage-qwen38-27b-nvfp4.sh", "deploy/stage-checkpoint.sh",
-               "deploy/stage-glm53-flash-nvfp4.sh", "deploy/stage-deepseek-v4-flash-nvfp4.sh",
+    SCRIPTS = ("deploy/models-env.sh", "deploy/stage-checkpoint.sh",
                "deploy/sglang-27b-tp2/stage-dflash2-draft.sh", "deploy/dflash2-27b-tp2/stage-hf-model.sh",
                "deploy/dflash2-27b-tp2/rank.sh", "deploy/sglang-27b-tp2/sglang-rank")
     #: The checkout's own lb/.env must not answer for a test.
-    NO_FILE = {"MODELS_ENV_FILE": "/nonexistent/lb.env", "STAGE_HEAD": "head-box", "STAGE_WORKER": "worker-box"}
-    STAGE = "deploy/stage-qwen38-27b-nvfp4.sh"
+    NO_FILE = {"MODELS_ENV_FILE": "/nonexistent/lb.env"}
+    STAGE = "deploy/stage-checkpoint.sh"
+    MODEL = ("glm-5.3-flash-nvfp4", "weights")
 
     def test_no_script_carries_a_literal_model_folder(self):
         for rel in self.SCRIPTS:
@@ -268,31 +269,14 @@ class StageModelSearch(unittest.TestCase):
                 self.assertNotIn("/mnt/box-a-models", code)
                 self.assertNotIn("/srv/models", code)
 
-    def test_check_searches_exactly_the_configured_dirs(self):
-        tmp = scratch(self)
-        ssh = FakeSsh(tmp)
-        run_script(self.STAGE, ["check"], {**self.NO_FILE, "MODELS_DIR": str(tmp),
-                                           "MODELS_SEARCH_DIRS": "/data-one/models:/data-two/models"}, ssh=ssh)
-        dialled = " ".join(ssh.calls())
-        self.assertIn("/data-one/models/Qwen3.8-27B-NVFP4", dialled)
-        self.assertIn("/data-two/models/Qwen3.8-27B-NVFP4", dialled)
-        self.assertNotIn("/mnt/box-a-models", dialled)
-
-    def test_a_home_relative_entry_is_left_for_the_box_to_expand(self):
-        tmp = scratch(self)
-        ssh = FakeSsh(tmp)
-        run_script(self.STAGE, ["check"], {**self.NO_FILE, "MODELS_DIR": str(tmp), "MODELS_SEARCH_DIRS": "~/fast"},
-                   ssh=ssh)
-        self.assertIn("$HOME/fast/Qwen3.8-27B-NVFP4", " ".join(ssh.calls()))
-
-    def test_check_refuses_without_either_setting_and_dials_nothing(self):
+    def test_staging_refuses_without_either_setting_and_dials_nothing(self):
         for missing in ("MODELS_DIR", "MODELS_SEARCH_DIRS"):
             with self.subTest(missing=missing):
                 tmp = scratch(self)
                 ssh = FakeSsh(tmp)
                 env = {**self.NO_FILE, "MODELS_DIR": str(tmp), "MODELS_SEARCH_DIRS": "/y"}
                 del env[missing]
-                r = run_script(self.STAGE, ["check"], env, ssh=ssh)
+                r = run_script(self.STAGE, ["stage", *self.MODEL, "head-box", "/store"], env, ssh=ssh)
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn(missing, r.stderr)
                 self.assertEqual(ssh.calls(), [])
@@ -301,80 +285,79 @@ class StageModelSearch(unittest.TestCase):
         tmp = scratch(self)
         ssh = FakeSsh(tmp)
         env_file = tmp / "lb.env"
-        env_file.write_text(f'OTHER=1\nMODELS_DIR="{tmp}"\nMODELS_SEARCH_DIRS=/from-the-file/models\n')
-        run_script(self.STAGE, ["check"], {"MODELS_ENV_FILE": str(env_file), "STAGE_HEAD": "h", "STAGE_WORKER": "w"},
-                   ssh=ssh)
-        self.assertIn("/from-the-file/models/Qwen3.8-27B-NVFP4", " ".join(ssh.calls()))
-
-    def test_the_boxes_are_required_settings_never_a_default_pair(self):
-        """STAGE_HEAD (the box whose fast disk the copy lands on) and STAGE_WORKER (the box that reads its export) are
-        this deployment's, from the environment; without either the script names it and dials nothing."""
-        for missing in ("STAGE_HEAD", "STAGE_WORKER"):
-            with self.subTest(missing=missing):
-                tmp = scratch(self)
-                ssh = FakeSsh(tmp)
-                env = {**self.NO_FILE, "MODELS_DIR": str(tmp), "MODELS_SEARCH_DIRS": "/y"}
-                del env[missing]
-                r = run_script(self.STAGE, ["check"], env, ssh=ssh)
-                self.assertNotEqual(r.returncode, 0)
-                self.assertIn(missing, r.stderr)
-                self.assertEqual(ssh.calls(), [])
-
-    def test_the_configured_boxes_are_the_hosts_dialled(self):
-        tmp = scratch(self)
-        ssh = FakeSsh(tmp)
-        run_script(self.STAGE, ["check"], {**self.NO_FILE, "MODELS_DIR": str(tmp), "MODELS_SEARCH_DIRS": "/y"}, ssh=ssh)
-        hosts = {w for c in ssh.calls() for w in c.split() if w in ("head-box", "worker-box")}
-        self.assertEqual(hosts, {"head-box", "worker-box"})
+        env_file.write_text('OTHER=1\nMODELS_DIR="/from-the-file/models"\nMODELS_SEARCH_DIRS=/y\n')
+        r = run_script(self.STAGE, ["stage", *self.MODEL, "head-box", "/store"], {"MODELS_ENV_FILE": str(env_file)},
+                       ssh=ssh)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("/from-the-file/models/hub/models--RedHatAI--GLM-5.3-Flash-NVFP4/snapshots/",
+                      " ".join(ssh.calls()))
 
 
 class StageCheckpoint(unittest.TestCase):
-    """ONE staging script for every checkpoint (operator 2026-10-20, GLM-5.3-Flash: "keep code DRY"): fetch into
-    MODELS_DIR verified against the repo's own manifest, stage onto box-a's NVMe with direct I/O, check every root.
-    WHICH checkpoint is the caller's three settings — a per-model wrapper is its repo, its pinned revision and its
-    folder under the models roots (a catalog row's `path`, group folder included), and nothing else."""
+    """ONE staging script for every checkpoint (operator 2026-10-20, GLM-5.3-Flash: "keep code DRY"), and it is the
+    gateway's own fetcher run by hand (lb/cluster/fetch-checkpoint): WHICH checkpoint is a library model's `sources`
+    entry in lb/vllm_lb/library/models.json, never a pin restated in a per-model wrapper; WHERE it lands is the
+    standard layout `hub/models--<org>--<name>/snapshots/<rev>` under MODELS_DIR, then under the box's store."""
 
-    GENERIC = "deploy/stage-checkpoint.sh"
-    GLM = "deploy/stage-glm53-flash-nvfp4.sh"
-    ENV = {"MODELS_ENV_FILE": "/nonexistent/lb.env", "MODELS_SEARCH_DIRS": "/data-one/models:~/fast",
-           "STAGE_HEAD": "head-box", "STAGE_WORKER": "worker-box"}
-    PIN = {"STAGE_REPO": "org/Model", "STAGE_REV": "a" * 40, "STAGE_NAME": "group/Model-NVFP4"}
+    SCRIPT = "deploy/stage-checkpoint.sh"
+    ENV = {"MODELS_ENV_FILE": "/nonexistent/lb.env", "MODELS_SEARCH_DIRS": "/y"}
+    REL = "hub/models--RedHatAI--GLM-5.3-Flash-NVFP4/snapshots/"
 
-    def test_the_glm_wrapper_checks_its_grouped_folder_in_every_root(self):
+    @staticmethod
+    def source(model: str, role: str) -> dict:
+        rows = {m["id"]: m for m in json.loads((REPO / "lb/vllm_lb/library/models.json").read_text())["models"]}
+        return rows[model]["sources"][role]
+
+    def test_fetch_downloads_the_library_source_into_the_standard_layout(self):
+        sys.path.insert(0, str(REPO / "lb" / "tests" / "demo"))
+        from fake_hub import FakeHub
+        src = self.source("glm-5.3-flash-nvfp4", "weights")
+        hub = FakeHub(src["repo"], src["revision"])
+        self.addCleanup(hub.close)
+        tmp = scratch(self)
+        r = run_script(self.SCRIPT, ["fetch", "glm-5.3-flash-nvfp4", "weights"],
+                       {**self.ENV, "MODELS_DIR": str(tmp), "HF_ENDPOINT": hub.url})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        dest = tmp / f"{self.REL}{src['revision']}"
+        self.assertTrue((dest / ".verified").is_file(), r.stdout)
+        self.assertEqual(json.loads(r.stdout.splitlines()[-1])["state"], "fetched")
+        self.assertEqual(set(hub.repos_fetched), {src["repo"]})
+
+    def test_stage_copies_from_the_download_into_the_boxs_store_at_the_same_layout(self):
         tmp = scratch(self)
         ssh = FakeSsh(tmp)
-        run_script(self.GLM, ["check"], {**self.ENV, "MODELS_DIR": str(tmp)}, ssh=ssh)
-        dialled = " ".join(ssh.calls())
-        self.assertIn("/data-one/models/glm53-flash-cluster/GLM-5.3-Flash-NVFP4", dialled)
-        self.assertIn("$HOME/fast/glm53-flash-cluster/GLM-5.3-Flash-NVFP4", dialled)
+        r = run_script(self.SCRIPT, ["stage", "glm-5.3-flash-nvfp4", "weights", "head-box", "/store"],
+                       {**self.ENV, "MODELS_DIR": "/dl"}, ssh=ssh)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rev = self.source("glm-5.3-flash-nvfp4", "weights")["revision"]
+        (call,) = ssh.calls()
+        self.assertIn("head-box", call)
+        self.assertIn(f"stage --src /dl/{self.REL}{rev} --dest /store/{self.REL}{rev}", call)
 
-    def test_the_generic_script_refuses_without_each_setting_and_dials_nothing(self):
-        for missing in self.PIN:
-            with self.subTest(missing=missing):
+    def test_a_home_relative_store_is_left_for_the_box_to_expand(self):
+        tmp = scratch(self)
+        ssh = FakeSsh(tmp)
+        r = run_script(self.SCRIPT, ["check", "glm-5.3-flash-nvfp4", "weights", "head-box", "~/fast"], self.ENV,
+                       ssh=ssh)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f'"$HOME"/fast/{self.REL}', " ".join(ssh.calls()))
+
+    def test_a_model_or_role_with_no_source_is_refused_naming_it_and_dials_nothing(self):
+        for model, role, said in (("no-such-model", "weights", "no-such-model"),
+                                  ("glm-5.3-flash-nvfp4", "draft", "sources.draft names no source"),
+                                  ("qwen3.8-27b-nvfp4", "weights", "records no published repository")):
+            with self.subTest(model=model, role=role):
                 tmp = scratch(self)
                 ssh = FakeSsh(tmp)
-                env = {**self.ENV, "MODELS_DIR": str(tmp), **self.PIN}
-                del env[missing]
-                r = run_script(self.GENERIC, ["check"], env, ssh=ssh)
+                r = run_script(self.SCRIPT, ["check", model, role, "head-box", "/store"], self.ENV, ssh=ssh)
                 self.assertNotEqual(r.returncode, 0)
-                self.assertIn(missing, r.stderr)
+                self.assertIn(said, r.stderr)
                 self.assertEqual(ssh.calls(), [])
 
-    def test_a_revision_is_a_pinned_commit_never_a_branch(self):
-        tmp = scratch(self)
-        ssh = FakeSsh(tmp)
-        r = run_script(self.GENERIC, ["check"], {**self.ENV, "MODELS_DIR": str(tmp), **self.PIN, "STAGE_REV": "main"},
-                       ssh=ssh)
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("STAGE_REV", r.stderr)
-        self.assertEqual(ssh.calls(), [])
-
-    def test_each_wrapper_is_only_its_pin(self):
-        for rel in (self.GLM, StageModelSearch.STAGE):
-            with self.subTest(script=rel):
-                code = _code_lines(rel)
-                self.assertTrue(any("stage-checkpoint.sh" in ln for ln in code), rel)
-                self.assertLessEqual(len(code), 6, f"{rel}: a wrapper is its repo, revision and folder: {code}")
+    def test_the_script_restates_no_pin_and_no_per_model_wrapper_remains(self):
+        code = "\n".join(_code_lines(self.SCRIPT))
+        self.assertIsNone(re.search(r"[0-9a-f]{40}", code), "a pin lives in library/models.json, not the script")
+        self.assertEqual(sorted(p.name for p in (REPO / "deploy").glob("stage-*.sh")), ["stage-checkpoint.sh"])
 
 
 #: SHA-256 of the identifiers that once sat in these files: the operator's mailbox, another person's
@@ -462,7 +445,7 @@ class DeepseekV4Image(unittest.TestCase):
                 self.assertEqual((r.returncode, r.stdout.strip()), (0, want), r.stderr)
 
     def test_a_cell_the_matrix_lacks_is_refused_naming_it(self):
-        r = subprocess.run(["bash", "deploy/image-tag.sh", "vllm", "glm53", "nvidia-sm120", "linux/amd64"],
+        r = subprocess.run(["bash", "deploy/images/image-tag.sh", "vllm", "glm53", "nvidia-sm120", "linux/amd64"],
                            cwd=REPO, capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("nvidia-sm120", r.stderr)
@@ -556,6 +539,49 @@ def _present(rel: str) -> bool:
 
 def _dropped(rel: Path) -> bool:
     return any(re.fullmatch(_glob_re(d), str(q)) for d in RELEASE_DROPS for q in (rel, *rel.parents))
+
+
+def _git_ignores(rel: str) -> bool:
+    """Does git IGNORE the path `rel` (repository-relative), by the `.gitignore` files from the root down to its
+    directory — read as git reads them: the last matching line wins, `!` un-ignores, a line with no `/` (a trailing
+    one aside) matches a name at any depth, one with a `/` is anchored to its `.gitignore`'s directory, a trailing `/`
+    matches a directory only, and what a directory ignores, everything under it is. No git needed (the CI gate runs
+    from a tar); where there is one, the test holds this to `git check-ignore`."""
+    parts = rel.split("/")
+
+    def pattern(p: str) -> str:
+        out, i = "", 0
+        while i < len(p):
+            if p.startswith("**/", i):
+                out, i = out + "(?:.*/)?", i + 3
+            elif p[i] == "*":
+                out, i = out + "[^/]*", i + 1
+            elif p[i] == "?":
+                out, i = out + "[^/]", i + 1
+            else:
+                out, i = out + re.escape(p[i]), i + 1
+        return out
+
+    def ignored(path: list, is_dir: bool) -> bool:
+        verdict = False
+        for depth in range(len(path)):
+            ignore = REPO.joinpath(*path[:depth], ".gitignore")
+            if not ignore.is_file():
+                continue
+            under = "/".join(path[depth:])
+            for line in ignore.read_text(encoding="utf-8").splitlines():
+                line = line.rstrip()
+                if not line or line.startswith("#"):
+                    continue
+                negated, line = line.startswith("!"), line.lstrip("!")
+                dir_only, line = line.endswith("/"), line.rstrip("/")
+                if dir_only and not is_dir:
+                    continue
+                anchored = "/" in line
+                if re.fullmatch(pattern(line.lstrip("/")), under if anchored else path[-1]):
+                    verdict = not negated
+        return verdict
+    return any(ignored(parts[:n], n < len(parts)) for n in range(1, len(parts) + 1))
 
 
 def _published_files():
@@ -738,28 +764,88 @@ class PublishedTreeNamesNoDeployment(unittest.TestCase):
         self.assertFalse(PRIVATE_LINK.search("ssh user@192.0.2.2 or 10.0.0.1 or 110.10." + "10.2"))
         self.assertTrue(all(len(d) == 64 for d in DEPLOYMENT_WORDS))
 
-    def _examples(self):
-        for p in _published_files():
-            if ".example." in p.name:
-                yield p, p.with_name(p.name.replace(".example", "", 1))
+    def _tracked(self) -> set:
+        """WHAT GIT TRACKS, asked of git — or, where the suite runs from a tar with no git and no .git (the CI gate),
+        read from the list the gate made with `git ls-files` and names in CI_TRACKED_FILES. The gate always hands it
+        in, so there these tests RUN, and a list that is named and missing is an error, never a skip."""
+        import os
+        import shutil
+        listed = os.environ.get("CI_TRACKED_FILES")
+        if listed:
+            tracked = set(Path(listed).read_text().split("\n"))
+            self.assertIn("deploy/ci/gates.sh", tracked, f"{listed} is not this checkout's `git ls-files`")
+            return tracked
+        if shutil.which("git") is not None and (REPO / ".git").exists():
+            return set(subprocess.run(["git", "ls-files"], cwd=REPO, capture_output=True, text=True,
+                                      check=True).stdout.split("\n"))
+        self.skipTest("no git here and no CI_TRACKED_FILES: run `deploy/ci/gates.sh deploy`, which hands the "
+                      "list in (CI does), or this suite on a host with git")
 
-    def test_every_example_file_has_its_real_name_gitignored_in_its_directory(self):
-        missing = []
-        for example, real in self._examples():
-            ignore = example.parent / ".gitignore"
-            lines = ignore.read_text().splitlines() if ignore.is_file() else []
-            if real.name not in [ln.strip() for ln in lines]:
-                missing.append(f"{real.relative_to(REPO)} (expected in {ignore.relative_to(REPO)})")
-        self.assertFalse(missing, f"a real deployment file is not gitignored next to its example: {missing}")
+    def _real_names(self, tracked) -> list:
+        """The file each tracked example is the example OF, in every directory (lb/, the edge and the chat
+        included) and both name shapes: `x.example.yml` → `x.yml`, `.env.example` → `.env`."""
+        examples = [Path(p) for p in tracked if ".example" in Path(p).name]
+        self.assertTrue(any(p.name == ".env.example" for p in examples) and any(
+            p.name == "fleet.example.yml" for p in examples), "both name shapes are among the tracked examples")
+        return sorted(str(p.with_name(p.name.replace(".example", "", 1))) for p in examples)
+
+    def test_every_example_file_has_its_real_name_gitignored(self):
+        """Every real deployment file is IGNORED, as git decides it — by any `.gitignore` from the root down to its
+        directory (lb/fleet/fleet.yml by the root's `lb/fleet/fleet.yml` line counts), never only one beside it."""
+        import shutil
+        reals = self._real_names(self._tracked())
+        loose = [rel for rel in reals if not _git_ignores(rel)]
+        self.assertFalse(loose, f"a real deployment file is not gitignored (no .gitignore from the root to its "
+                                f"directory names it): {loose}")
+        self.assertTrue(_git_ignores("lb/fleet.yml") and _git_ignores("power/.env") and _git_ignores("x/y/key.pem"))
+        # The fleet file's own directory (since 2026-12-03: mounted into the gateway, which writes the file and keeps its
+        # dated backups beside it) — the file and every backup.
+        self.assertTrue(_git_ignores("lb/fleet/fleet.yml") and _git_ignores("lb/fleet/backups/fleet.20261203T120000.000000Z.yml"))
+        self.assertFalse(_git_ignores("lb/fleet.example.yml") or _git_ignores("deploy/ci/gates.sh"))
+        if shutil.which("git") is not None and (REPO / ".git").exists():
+            # THE SAME ANSWER AS GIT'S, where there is a git to ask: this reader is no second definition of ignored
+            probes = reals + ["lb/fleet.example.yml", "deploy/ci/gates.sh", "hosts/a.yml", "lb/hosts/a.yml"]
+            said = subprocess.run(["git", "check-ignore", "--no-index", "--stdin"], cwd=REPO, input="\n".join(probes),
+                                  capture_output=True, text=True).stdout.split("\n")
+            self.assertEqual([p for p in probes if _git_ignores(p)], [p for p in probes if p in said])
 
     def test_no_real_deployment_file_is_tracked(self):
-        import shutil
-        if shutil.which("git") is None:
-            self.skipTest("git is not in this image: `git ls-files` cannot be asked (run on a host with git)")
-        tracked = set(subprocess.run(["git", "ls-files"], cwd=REPO, capture_output=True, text=True).stdout.split("\n"))
-        tracked_real = [str(real.relative_to(REPO)) for _, real in self._examples()
-                        if str(real.relative_to(REPO)) in tracked]
+        """No real deployment file — the file a tracked `*.example*` stands for, in ANY directory — and nothing of
+        the gateway's runtime state is tracked."""
+        tracked = self._tracked()
+        tracked_real = [real for real in self._real_names(tracked) if real in tracked]
         self.assertFalse(tracked_real, f"a real deployment file is tracked: {tracked_real}")
+        # THE GATEWAY'S RUNTIME STATE (lb/state/: cluster intent, snapshots) is a deployment's, never the repository's.
+        state = sorted(p for p in tracked if p.startswith("lb/state/"))
+        self.assertFalse(state, f"the gateway's runtime state is tracked: {state}")
+
+
+class RenamedServerKnobs(unittest.TestCase):
+    """THE GATEWAY'S `LB_CLUSTER_<X>` KNOBS ARE `LB_SERVER_<X>` (docs/design/load-balancers.md, slice 7): the old names
+    are refused at boot (lb/vllm_lb/config.py `RETIRED_KEYS`) and written nowhere else in the repository — no
+    compose file, env example, setup question, script, doc or test still offers one."""
+
+    def test_no_tracked_file_names_a_renamed_knob(self):
+        import ast
+        import re
+        config = REPO / "lb" / "vllm_lb" / "config.py"
+        knobs = next(ast.literal_eval(node.value) for node in ast.parse(config.read_text()).body
+                     if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "RENAMED_SERVER_KNOBS")
+        self.assertGreaterEqual(len(knobs), 18)
+        old = re.compile(r"\bLB_CLUSTER_(" + "|".join(sorted(knobs, key=len, reverse=True)) + r")\b")
+        found = []
+        for rel in sorted(PublishedTreeNamesNoDeployment._tracked(self)):
+            path = REPO / rel
+            # Not offered to anyone: where the old names are refused, and worklog/ — the dated record of past runs
+            # (bench corpora quote the environment as it was), which is history, not configuration.
+            if not rel or rel == "lb/vllm_lb/config.py" or rel.startswith("worklog/") or not path.is_file():
+                continue
+            try:
+                text = path.read_text()
+            except UnicodeDecodeError:
+                continue
+            found += [f"{rel}: LB_CLUSTER_{m}" for m in sorted(set(old.findall(text)))]
+        self.assertEqual(found, [])
 
 
 class CiPipeline(unittest.TestCase):
@@ -777,6 +863,48 @@ class CiPipeline(unittest.TestCase):
         known = re.search(r"for g in ([a-z -]+); do", script).group(1).split()
         listed = re.search(r"def GATES = \[([^\]]*)\]", _text("Jenkinsfile")).group(1)
         self.assertEqual(re.findall(r"'([a-z-]+)'", listed), known)
+
+    def test_the_deploy_gate_hands_in_what_git_tracks_in_both_images(self):
+        """`test_no_real_deployment_file_is_tracked` needs git's word, and neither image of the deploy gate has git:
+        the gate lists the tracked files itself and names the list to the suite — in BOTH of its runs — so that
+        check is never skipped in CI."""
+        script = _text("deploy/ci/gates.sh")
+        gate = script[script.index("deploy_gate() {"):script.index("\ngate() {")]
+        self.assertEqual(gate.count('deploy_run '), 2, "both images run the suite through the one runner")
+        runner = script[script.index("deploy_run() {"):script.index("deploy_gate() {")]
+        self.assertIn("ls-files", runner)
+        self.assertIn("-e CI_TRACKED_FILES=", runner)
+
+    def test_the_broker_tests_have_their_own_gate_and_status(self):
+        """The lb suite's LB_BROKER_ENABLED=1 tests skip without broker_parrot mounted, and the plain lb gate never
+        mounts it — so a gate of their own runs them, posting `ci/lb-broker`, or a broken broker test stays green."""
+        script = _text("deploy/ci/gates.sh")
+        self.assertRegex(script, r"(?m)^\s+lb-broker\) broker_gate ;;$")
+        listed = re.search(r"def GATES = \[([^\]]*)\]", _text("Jenkinsfile")).group(1)
+        self.assertIn("'lb-broker'", listed)
+
+    def test_the_broker_gate_runs_the_checked_in_engine_copy_read_only(self):
+        """The engine is a checked-in copy at one pinned commit, never fetched (operator 2026-12-05): no remote is named,
+        the pin lives in VENDOR.md alone, and the copy is mounted where conftest imports it from, read-only."""
+        script = _text("deploy/ci/gates.sh")
+        self.assertEqual(re.findall(r'(?m)^BROKER_ENGINE="([^"]+)"$', script), ["lb/tests/vendor/broker_parrot"])
+        self.assertNotRegex(script, r"https?://|git -C .* fetch", "the gate fetches nothing")
+        self.assertEqual(re.findall(r"[0-9a-f]{40}", script), [], "the pin lives in VENDOR.md alone")
+        pins = re.findall(r"(?m)^\| `queue_workflows` \|.*\| `([0-9a-f]{40})` \|$", _text("lb/tests/vendor/VENDOR.md"))
+        self.assertEqual(len(pins), 1, pins)
+        self.assertTrue((REPO / "lb/tests/vendor/broker_parrot/queue_workflows/__init__.py").is_file())
+        gate = script[script.index("broker_run() {"):script.index("\n# <image> <command>")]
+        self.assertIn(':/opt/broker_parrot:ro"', gate)
+        self.assertIn("import queue_workflows", gate, "the engine must import before the suite runs")
+
+    def test_the_broker_gate_refuses_conftests_no_engine_skip(self):
+        """The gate greps the run for conftest's NO_ENGINE skip reason and fails on it. Pinned to conftest's own text,
+        so rewording NO_ENGINE cannot quietly turn the guard off."""
+        script = _text("deploy/ci/gates.sh")
+        probe = re.search(r'grep -q "([^"]+)" "\$\{out\}"', script).group(1)
+        conftest = _text("lb/tests/conftest.py")
+        no_engine = re.search(r"NO_ENGINE = \((.*?)\)\n", conftest, re.S).group(1)
+        self.assertIn(probe, "".join(re.findall(r'"([^"]*)"', no_engine)))
 
     def test_the_gate_script_is_executable(self):
         self.assertTrue((REPO / "deploy/ci/gates.sh").stat().st_mode & stat.S_IXUSR)

@@ -17,6 +17,7 @@ import pytest
 from tests.conftest import NO_ENGINE
 from vllm_lb.config import Config
 from vllm_lb.leases import BrokerLeases
+from tests.wiring import WIRING
 
 # Every mark below asks the engine which migrations it has: without it there is nothing to ask.
 pytest.importorskip("queue_workflows", reason=NO_ENGINE)
@@ -32,7 +33,7 @@ needs_no_ctx = pytest.mark.skipif("_engine_has_context()", reason="engine has mi
 
 #: The window a lease declares is the LEASE MODEL's catalog context (`Config.lease_context_length`): the classic
 #: default row's `limits.max_model_len` — never an LB-wide number (LB_CONTEXT_LENGTH is retired, 2026-10-29).
-CFG = Config()
+CFG = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="")
 WINDOW = 262144
 
 
@@ -53,23 +54,23 @@ def test_the_window_is_the_lease_models_catalog_context():
     served name the lease names), so the broker's 0028 gate and the LB's own routing read one figure."""
     from vllm_lb.catalog import CLASSIC, ModelCatalog
     row = ModelCatalog.load().default(CLASSIC)
-    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback"}).lease_context_length == row.limits.max_model_len == WINDOW
-    assert Config(lease_model=row.served_name).lease_context_length == WINDOW
+    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_HW_SECRET": "s" * 40, **WIRING}).lease_context_length == row.limits.max_model_len == WINDOW
+    assert Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", lease_model=row.served_name).lease_context_length == WINDOW
 
 
 def test_a_lease_model_no_catalog_row_serves_has_no_window_and_says_so():
     """No row, no window — never an unsized lease by default (which the 0028 gate would admit anywhere)."""
     with pytest.raises(ValueError, match=r"no-such:latest.*catalog"):
-        Config(lease_model="no-such:latest").lease_context_length
+        Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", lease_model="no-such:latest").lease_context_length
 
 
 def test_LB_CONTEXT_LENGTH_is_retired_naming_the_catalog():
     """Setting it — to anything, blank too — refuses the boot and names where the window lives now."""
     for value in ("131072", "0", ""):
         with pytest.raises(ValueError, match=r"LB_CONTEXT_LENGTH.*catalog") as e:
-            Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_CONTEXT_LENGTH": value})
+            Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_CONTEXT_LENGTH": value})
         assert "limits.max_model_len" in str(e.value)
-    assert not hasattr(Config(), "context_length"), "the LB-wide window is gone, not merely unread"
+    assert not hasattr(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind=""), "context_length"), "the LB-wide window is gone, not merely unread"
 
 
 @needs_no_ctx
@@ -100,7 +101,7 @@ def test_the_0028_gate_admits_the_lease_only_where_the_window_fits(broker_db):
 @needs_ctx
 def test_a_lease_model_without_a_catalog_row_is_refused_not_leased_unsized(broker_db):
     """`create` never raises (its verbs fence the DB): no lease, and `last_error` names the model and the field."""
-    leases = BrokerLeases(Config(lease_model="no-such:latest"))
+    leases = BrokerLeases(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", lease_model="no-such:latest"))
     assert leases.create(avoid_boxes=()) is None
     assert "no-such:latest" in leases.last_error and "limits.max_model_len" in leases.last_error
 

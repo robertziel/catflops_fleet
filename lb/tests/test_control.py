@@ -22,7 +22,7 @@ def vllm_leases(hub):
 
 
 A, B = "http://10.0.0.1:8000", "http://10.0.0.2:8000"
-CFG = Config(broker_enabled=True,
+CFG = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", broker_enabled=True,
              vllm_boxes=(VllmBox("box-a-gpu", "box-a", A), VllmBox("box-b-gpu", "box-b", B)),
              idle_release_s=600, max_leases=2, scale_up_waiting=2,
              scale_up_sustain_s=30, probe_interval_s=0, lease_backoff_max_s=60)

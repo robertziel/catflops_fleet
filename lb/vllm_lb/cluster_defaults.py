@@ -581,7 +581,7 @@ def restart_basis(cfg, catalog, view, box: str, role: str) -> tuple[float | None
 def kv_auto_resolver(cfg, catalog, view_of):
     """`DesiredStore.set`'s `resolve_kv_auto` over the view the loop last published (`view_of()`): the selection a
     Start is about to store → the pin `auto` resolves to, or ValueError carrying the refusal — which POST
-    /lb/cluster answers as the switch's 409, in the gate's words."""
+    /lb/servers/<name> answers as the switch's 409, in the gate's words."""
     def resolve(selection: Desired) -> int:
         spec = catalog.get(selection.model_choice)
         if spec is None:

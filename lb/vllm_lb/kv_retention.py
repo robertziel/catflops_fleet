@@ -5,7 +5,7 @@ recently used first and only when the pool needs the room — the ENGINE's own e
 second evictor would delete what the engine's index still names). Its size bounds are the launch's: the KV pool, and
 `kv_offload_gib` for a disk tier. What this module adds is dropping some of it on purpose, in a SCOPE (kv_scope.py):
 
-  all             the engine's flush (and its disk tier's clear) — POST /lb/clusters/<name>/kv/clear {"scope": "all"}
+  all             the engine's flush (and its disk tier's clear) — POST /lb/servers/<name>/kv/clear {"scope": "all"}
   {"share": f}    the least recently used share of the cached tokens        } by LAST USE, never by age of creation:
   {"idle_min": m} everything no request used for m minutes                  } the engine's own LRU walk, told where
                                                                               to stop (SGLang's /cache/evict)
@@ -103,7 +103,7 @@ class KvRetention:
     # ── what is there ──────────────────────────────────────────────────────
 
     def _declared(self, name: str):
-        return self.cfg.fleet.clusters.get(name) if self.cfg.fleet is not None else None
+        return self.cfg.fleet.servers.get(name) if self.cfg.fleet is not None else None
 
     def _profile(self, view: Mapping[str, Any]):
         spec = self.catalog.get((view.get("effective") or {}).get("model_choice"))
@@ -133,7 +133,7 @@ class KvRetention:
             return UnknownEngine(str(exc))
 
     def view(self, name: str, view: Mapping[str, Any]) -> dict:
-        """/lb/status `clusters.<name>.kv_retention`: why it cannot be cleared ("" = it can), each scope of the panel's
+        """/lb/status `servers.<name>.kv_retention`: why it cannot be cleared ("" = it can), each scope of the panel's
         menu with why it cannot be dropped ("" = it can), its idle rule and its last clear."""
         cluster = self._declared(name)
         cache, build = self._cache(name, view), self.build(name, view)
@@ -152,16 +152,16 @@ class KvRetention:
         view = snap.cluster_views().get(name) or {}
         cache = self._cache(name, view)
         if cache.refused:
-            raise KvRefused(409, "kv_not_clearable", f"cluster {name}: {cache.refused}")
+            raise KvRefused(409, "kv_not_clearable", f"server {name}: {cache.refused}")
         refused = cache.scope_refused(scope, self.build(name, view))
         if refused:
-            raise KvRefused(409, "kv_scope_refused", f"cluster {name}: {scope.label}: {refused}")
+            raise KvRefused(409, "kv_scope_refused", f"server {name}: {scope.label}: {refused}")
         head = next((b for b in snap.backends if b.kind == CLUSTER and b.cluster == name and b.live), None)
         if head is None:
-            raise KvRefused(409, "kv_not_serving", f"cluster {name} is not serving: there is no cache to drop")
+            raise KvRefused(409, "kv_not_serving", f"server {name} is not serving: there is no cache to drop")
         with self._lock:
             if name in self._running:
-                raise KvRefused(409, "kv_clearing", f"cluster {name} is being cleared already")
+                raise KvRefused(409, "kv_clearing", f"server {name} is being cleared already")
             self._running.add(name)
         try:
             if not scope.whole:
@@ -181,7 +181,7 @@ class KvRetention:
             # its clear empties the metadata cache with the files (:723-731): it costs a prefill, never an answer.
             if step.gateway_looks and self._busy(head):
                 self._note(name, by, dropped, cached)
-                raise KvRefused(409, kind, f"cluster {name}: {words}: requests arrived meanwhile")
+                raise KvRefused(409, kind, f"server {name}: {words}: requests arrived meanwhile")
             try:
                 code, text = self._call(head.url + step.path, step.timeout_s)
             except OSError as exc:
@@ -191,7 +191,7 @@ class KvRetention:
                 if dropped:
                     self._note(name, by, dropped, cached)
                 said = " ".join(text.split())[:WORDS]
-                raise KvRefused(status, kind, f"cluster {name}: {words}" + (f" ({said})" if said else ""))
+                raise KvRefused(status, kind, f"server {name}: {words}" + (f" ({said})" if said else ""))
             dropped.append(step.drops)
         return self._note(name, by, dropped, cached)
 
@@ -202,17 +202,17 @@ class KvRetention:
         try:
             code, text = self._call(head.url + step.path, step.timeout_s, step.body)
         except OSError as exc:
-            raise KvRefused(502, "kv_no_answer", f"cluster {name}: {scope.label}: no answer from the server ({exc})")
+            raise KvRefused(502, "kv_no_answer", f"server {name}: {scope.label}: no answer from the server ({exc})")
         said = " ".join(text.split())[:WORDS]
         try:
             answer = json.loads(text)
         except ValueError:
             answer = None
         if code == 400 and isinstance(answer, dict) and isinstance(answer.get("error"), str):
-            raise KvRefused(409, "kv_scope_refused", f"cluster {name}: {scope.label}: {answer['error'][:WORDS]}")
+            raise KvRefused(409, "kv_scope_refused", f"server {name}: {scope.label}: {answer['error'][:WORDS]}")
         evicted = answer.get("evicted") if code == 200 and isinstance(answer, dict) else None
         if not isinstance(evicted, dict) or not all(isinstance(v, int) for v in evicted.values()):
-            raise KvRefused(status, kind, f"cluster {name}: {words}: HTTP {code}" + (f" ({said})" if said else ""))
+            raise KvRefused(status, kind, f"server {name}: {words}: HTTP {code}" + (f" ({said})" if said else ""))
         done = {"at": self._clock(), "by": by, "scope": scope.label, "evicted": dict(evicted)}
         self._last[name] = done
         what = ", ".join(f"{k} {v:,}" for k, v in evicted.items())
@@ -278,7 +278,7 @@ class KvRetention:
 
     def watch(self, stop: threading.Event) -> threading.Thread | None:
         """The idle clock's thread; none where no cluster of the fleet states `kv_idle_clear_hours`."""
-        if self.cfg.fleet is None or all(c.kv_idle_clear_hours is None for c in self.cfg.fleet.clusters.values()):
+        if self.cfg.fleet is None or all(c.kv_idle_clear_hours is None for c in self.cfg.fleet.servers.values()):
             return None
 
         def run() -> None:

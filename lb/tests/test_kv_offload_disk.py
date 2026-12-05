@@ -2,7 +2,7 @@
 when the disk a rank writes to cannot hold it, naming the box, the GiB asked and the GiB free. Never clamped.
 
 Until 2026-11-30 nothing looked: a 512 GiB tier was accepted on a box with 74 GiB free, and each rank wrote to a folder
-the script chose. WHERE a rank writes is the fleet's now (`ranks[].kv_offload`: dir, mount, disk). Two ranks on one
+the script chose. WHERE a rank writes is the fleet's now (`servers.<n>.kv_offload.<box>`: dir, mount, disk). Two ranks on one
 disk need both tiers' GiB of it, and a dir whose mount is not mounted is refused: `df` and `mkdir -p` on it would
 answer from — and fill — the box's own root.
 """
@@ -19,12 +19,12 @@ from vllm_lb.config import ClusterConfig, Config
 
 GIB = 2**30
 YAML = "local_cpu: false\n"
-A = "{box: node-1, interconnect: 198.51.100.1"
-B = "{box: node-2, interconnect: 198.51.100.2"
+SERVER_BOXES = "    max_num_batched_tokens: 8192\n    boxes: [node-1, node-2]\n"
 
 
 def fleet_with(a: str, b: str) -> str:
-    return PAIR.replace(A + "}", f"{A}, kv_offload: {a}}}").replace(B + "}", f"{B}, kv_offload: {b}}}")
+    """PAIR with each rank's disk tier named — `kv_offload: {<box>: …}` on the server, one entry per box."""
+    return PAIR.replace(SERVER_BOXES, f"{SERVER_BOXES}    kv_offload:\n      node-1: {a}\n      node-2: {b}\n")
 
 
 LOCAL = "{dir: /home/op/kv, mount: /, disk: node-1}"
@@ -34,29 +34,29 @@ SHARED = "{dir: /mnt/node-1/kv, mount: /mnt/node-1, disk: node-1}"
 # ── the fleet says where ────────────────────────────────────────────────────────────────────────────────
 
 def test_the_fleet_names_each_ranks_disk_and_two_ranks_may_share_one():
-    ranks = parse(fleet_with(LOCAL, SHARED)).clusters["pair"].ranks
+    ranks = parse(fleet_with(LOCAL, SHARED)).servers["pair"].ranks
     assert [r.kv_offload for r in ranks] == [KvOffload("/home/op/kv", "/", "node-1", 2),
                                              KvOffload("/mnt/node-1/kv", "/mnt/node-1", "node-1", 2)]
 
 
 def test_a_rank_that_names_no_disk_has_none_and_one_alone_on_its_disk_counts_one():
-    assert [r.kv_offload for r in parse(PAIR).clusters["pair"].ranks] == [None, None]
+    assert [r.kv_offload for r in parse(PAIR).servers["pair"].ranks] == [None, None]
     own = "{dir: /home/op/kv, mount: /, disk: node-2}"
-    assert [r.kv_offload.disk_ranks for r in parse(fleet_with(LOCAL, own)).clusters["pair"].ranks] == [1, 1]
+    assert [r.kv_offload.disk_ranks for r in parse(fleet_with(LOCAL, own)).servers["pair"].ranks] == [1, 1]
 
 
 @pytest.mark.parametrize("bad, says", [
     ("{dir: /home/op/kv, mount: /}", "disk"),
-    ("{dir: '~/kv', mount: /, disk: node-1}", "kv_offload.dir"),
-    ("{dir: '/a:b', mount: /, disk: node-1}", "kv_offload.dir"),
-    ("{dir: /a/../b, mount: /, disk: node-1}", "kv_offload.dir"),
+    ("{dir: '~/kv', mount: /, disk: node-1}", r"kv_offload\.node-1\.dir"),
+    ("{dir: '/a:b', mount: /, disk: node-1}", r"kv_offload\.node-1\.dir"),
+    ("{dir: /a/../b, mount: /, disk: node-1}", r"kv_offload\.node-1\.dir"),
     ("{dir: /other/kv, mount: /mnt/node-1, disk: node-1}", "under"),
     ("{dir: /mnt/node-10/kv, mount: /mnt/node-1, disk: node-1}", "under"),
     ("{dir: /home/op/kv, mount: /, disk: nowhere}", "no box"),
     ("{dir: /home/op/kv, mount: /, disk: node-1, size: 3}", "size"),
     ("{dir: /home/op/kv, mount: /, disk: node-1, ram_gb: 0}", "ram_gb"),
     ("{dir: /home/op/kv, mount: /, disk: node-1, ram_gb: true}", "ram_gb"),
-    ("{dir: /home/op/kv, mount: '/a b', disk: node-1}", "kv_offload.mount"),
+    ("{dir: /home/op/kv, mount: '/a b', disk: node-1}", r"kv_offload\.node-1\.mount"),
 ])
 def test_a_bad_disk_is_refused_naming_it(bad, says):
     with pytest.raises(ValueError, match=says):
@@ -75,7 +75,7 @@ def hosts(a=KvOffload("/home/op/kv", "/", "box-a", 2), b=KvOffload("/mnt/a/kv", 
 
 def admit(gib, readings, where=None, model=FLASH):
     from vllm_lb.catalog import ModelCatalog
-    cfg = Config(clusters=(ClusterConfig(name="pair", hosts=where or hosts(), url="http://192.0.2.10:8100",
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", clusters=(ClusterConfig(name="pair", hosts=where or hosts(), url="http://192.0.2.10:8100",
                                          control="ssh", max_num_batched_tokens=8192),))
     view = {"boxes": {box: {"kv_offload": r} for box, r in readings.items()}}
     disk_admission(cfg, ModelCatalog.load(), lambda: view)(Desired(model_choice=model, kv_offload_gib=gib))
@@ -103,7 +103,7 @@ def test_a_rank_on_its_own_disk_is_judged_by_its_own_free_space():
 
 def standing(gib, tier):
     from vllm_lb.catalog import ModelCatalog
-    cfg = Config(clusters=(ClusterConfig(name="pair", hosts=hosts(), url="http://192.0.2.10:8100", control="ssh",
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", clusters=(ClusterConfig(name="pair", hosts=hosts(), url="http://192.0.2.10:8100", control="ssh",
                                          max_num_batched_tokens=8192),))
     view = {"effective": {"kv_offload_gib": tier},
             "boxes": {b: {"kv_offload": free(10), "rank": {"present": True}} for b in ("box-a", "box-b")}}
@@ -142,7 +142,7 @@ def test_the_switch_refuses_the_start_and_stores_nothing(tmp_path):
     from vllm_lb.catalog import ModelCatalog
     from vllm_lb.cluster import CLASSIC
     from tests.test_cluster_defaults import desired_store
-    cfg = Config(clusters=(ClusterConfig(name="pair", hosts=hosts(), url="http://192.0.2.10:8100", control="ssh",
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", clusters=(ClusterConfig(name="pair", hosts=hosts(), url="http://192.0.2.10:8100", control="ssh",
                                          max_num_batched_tokens=8192),),
                  cluster_state_path=str(tmp_path / "state" / "cluster.json"))
     from vllm_lb.cluster_defaults import start_admission

@@ -1,0 +1,48 @@
+# THE RECIPE for qwen3.8-flash-next-tensorfold-nvfp4 (vllm_lb/recipes.py; docs/design/recipes.md). How it is launched, independent of the hardware
+# (`launch`: engine, build, parsers, flags — library/recipes.json's row until 2026-12-03, minus the knobs that moved
+# into its targets), and per hardware shape it runs on (`targets.<boxes>x-<type>`) the stated settings for every knob a
+# Start takes, each with its source. A null knob is one the engine refuses: it is not sent. Every key is required.
+model: qwen3.8-flash-next-tensorfold-nvfp4
+name: flash-next
+node_engine: null
+node_draft_checkpoint: false
+launch:
+  cluster:
+    engine: tensorfold
+    build: native
+    tool_call_parser: ''
+    reasoning_parser: ''
+    mtp_prefix: ''
+    engine_args:
+      cli: tensorfold-native
+      drafts: true
+      thinking: true
+      vision: true
+      max_tokens: 32768
+      l2pf: 1
+      yarn: 0
+      memory_reserve_gib: 10
+      nccl_channels: 4
+overrides: {}
+targets:
+  2x-gb10:
+    type: gb10
+    boxes: 2
+    cards_per_box: 1
+    link:
+    - roce
+    variant: null
+    settings:
+      max_num_seqs: 6
+      max_model_len: 262144
+      max_num_batched_tokens: null
+      num_speculative_tokens: null
+      kv_cache_dtype: fp8_e4m3
+      kv_cache_memory: null
+      ple_replicate: null
+      kv_offload_gib: null
+      long_prefill_token_threshold: null
+    source:
+      "max_num_seqs, max_model_len": "NOT A BENCH: the figures the LB's former compose defaults gave this row until 2026-10-29 - 6 seats = the default row's (qwen3.8-flash-next-hibrid48) 28 GB pool rule at 262,144 (the LB-wide seat setting of that time left unset), 262,144 = the LB-wide context setting's compose default of that time; both settings are retired and this row's own max_num_seqs / max_model_len state the figures now - written into the row when those settings were retired so the row states what it is offered (a Start of it launched at exactly these before). Replace with a measured sweep."
+      kv_cache_dtype: "the recipe row's own (library/recipes.json launch.cluster until 2026-12-03, moved here unchanged)"
+    estimated: false

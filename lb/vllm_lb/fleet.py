@@ -1,29 +1,63 @@
 """THE FLEET — what one deployment IS, read from its fleet file and validated before anything uses it.
 
 AGENTS.md, operator rule 2026-10-11: a deployment is configuration, never code. Which boxes exist, every card in
-each, which cards serve, which clusters run across them and which plain servers the LB dials are a FLEET FILE
-(lb/fleet.yml, gitignored like lb/.env; lb/fleet.example.yml and lb/fleet.one-host.example.yml document every key),
-mounted read-only into the LB at LB_FLEET. One loader reads it and the hardware types it names, and REFUSES the
+each, which cards serve, which servers run across them and which load balancers route to those are a FLEET FILE
+(lb/fleet/fleet.yml, gitignored like lb/.env; lb/fleet.example.yml and lb/fleet.one-host.example.yml document every key),
+its directory mounted into the LB, which names the file LB_FLEET and WRITES it (vllm_lb/fleet_store.py: a board change
+is saved through this same loader, the old file kept as a dated backup). One loader reads it and the hardware types it names, and REFUSES the
 start — naming the file and the value — on anything missing, unknown or inconsistent. No defaults, no
 auto-detection: a value the file does not state is never filled in.
 
   boxes:     name → hostname (as the hardware sender reports it), platform (linux/amd64 | linux/arm64: the CPU its
              images are built for), label (its GPU lane: what its servers are called, what a broker claim stamps),
-             ssh (how the LB reaches it — for a cluster it drives), and EVERY card: nvidia-smi index, hardware type
-             (vllm_lb/hardware/types/<type>.yml), serves true/false.
-             A box with two different cards lists both; a card someone else uses is listed with serves: false.
+             ssh (how the LB reaches it — for a server it drives), and EVERY card: nvidia-smi index, hardware type
+             (vllm_lb/hardware/types/<type>.yml), serves true/false — `cards: []` for a box with no GPU (the gateway's
+             host, say). A box with two different cards lists both; a card someone else uses is listed with serves: false.
              kv_offload_ram_max_gib (optional): the most GiB of the box's RAM a KV tier of a node on it may take
              (`_ram_tier`) — a SHARED box's bound, stated; absent = no tier there, never a size assumed.
-  clusters:  name → control (`CONTROLS`: `ssh` — the tp-rank pair the LB drives; `local` — a one-host node the LB
-             requests and its own host applies; `none` — a node it only observes), url (the head rank's API), ranks
-             HEAD FIRST (box, and for ssh its interconnect address and, optionally, `kv_offload`: where its disk
-             tier is written — `_kv_offload`), run_at_boot (true/false; required when several
-             are declared). The clusters are a CATALOG of what the fleet can run: two may share a box — as
-             alternatives, or at once where their memory needs fit its pool (`share_problem`) — and the run
-             (cluster_run.py) is which of them this LB runs now.
-             Its tensor-parallel size is DERIVED — the serving cards under its ranks — never typed beside them.
-  backends:  box → url: a plain classic server, on that box's serving cards. One per box: a server is named by its
-             box's label.
+             interconnect: its address on its group's link (required in a group of two or more boxes, refused in a
+             one-box group); api_address: the address the gateway dials a server headed on it at (required on the head
+             box of an ssh server); storage (optional): {models, images}, the dirs as THAT box sees them where recipe
+             models (the Hugging Face cache layout under `models`) and engine images live (docs/design/box-groups.md) — two
+             boxes naming one shared drive see one store.
+  box_groups: name → boxes (HEAD FIRST), link, iface, roce, ram_usable_fraction, api_port (`_box_groups`, `BoxGroup`):
+             THE BOXES CONNECTED TOGETHER — the operator's "cluster", a word the gateway keeps for the board only (the
+             top-level `clusters:` is the pre-2026-12-02 servers block, refused). Every box is in exactly one group; a
+             server's boxes lie in one. The group is the ONE home of its interconnect: `link` (roce | ethernet, one its
+             cards' hardware types have run over), `iface` (the NIC its ranks bind) and `roce` ({hcas, gid_index}:
+             NCCL_IB_HCA / NCCL_IB_GID_INDEX, exactly when the link is roce) — required in a group of two or more boxes,
+             refused in a one-box group — and of what an ssh server across it launches with: ram_usable_fraction (the
+             share of each box's MemTotal a start may take) and api_port (the head rank's API port: one rank container
+             per box, so one port per group). Written by hand following docs/design/box-groups.md; nothing detects it.
+  gateway:   {box: <name>} — the box the load balancers run on; its group is the ROOT group (`Fleet.root_group`).
+  servers:   name → load_balancer (the load balancer it is attached to — or `none`: started, never routed),
+             control (`CONTROLS`: `ssh` — the tp-rank pair the LB drives; `local` — a one-host node the LB
+             requests and its own host applies; `none` — a node it only observes), boxes HEAD FIRST (its group is
+             derived: the one holding them), url (the server's API — DERIVED for ssh: the head box's api_address on its
+             group's api_port), kv_offload (ssh, optional: box → where that rank's disk tier is written — `_kv_offload`).
+             An engine is a `Server` here. They are a CATALOG of what the fleet can run: two may share a box — as
+             alternatives, or at once where their memory needs fit its pool (`share_problem`). EVERY LAUNCHABLE ONE IS
+             IN THE RUN (cluster_run.py, 2026-12-03): its loop observes it from boot, and only its stored wish (its
+             switch) starts it — `run_at_boot` is retired, refused naming `migrate`, which drops it.
+             Its tensor-parallel size is DERIVED — the serving cards of its boxes — never typed beside them.
+             A RECIPE SERVER (2026-12-03, `_recipe`) is an ssh server dropped from the recipe library: `recipe` (a
+             library/recipes/<model-id>/recipe.yml) and `target` (one of its `<boxes>x-<type>` targets, which must be the
+             shape of its boxes and their link). It offers exactly that recipe's model and target variant, and its
+             prefill budget is the target's — so `choices`, `kv_cache_dtypes` and `max_num_batched_tokens` are refused
+             beside them (one home). `label` is display only — the board's name for it; clients call what it serves.
+             A stopped server stays in the file as it is (its switch says off); only the board's Remove takes an
+             entry out (servers_api.py) — there is no "parked" state.
+             A CLASSIC server is `control: broker` (`_classic`, a `Backend`): the broker starts it on demand and the
+             gateway leases it — load_balancer, url and its ONE box, nothing else; one per box (the broker
+             names it by its box's label). Until 2026-12-03 a server stated `ranks` (and an ssh one iface, link,
+             ram_usable_fraction, url): refused naming `python -m vllm_lb.fleet migrate`, which moves them.
+  load_balancers:
+             name → task, default, names, loose, port (`_load_balancers`; vllm_lb/load_balancers.py): THE GATEWAY'S
+             ROUTES — behind its main port, and each on its own `port` when it states one. A request goes to the server serving the model it names; a load balancer settles
+             the rest — the names it claims and the order a request naming no model walks its servers in.
+             Until 2026-12-02 a fleet stated `clusters:` (one of a task's saying `default: true`) and `backends:`;
+             both are refused naming their replacement (`RETIRED_FLEET_KEYS`), and
+             `python -m vllm_lb.fleet migrate <file>` prints such a file rewritten (fleet_migrate.py).
   panel:     style — the style the gateway panel opens in for a browser that chose none (operator, 2026-10-31), a key
              of static/styles/index.json (`panel_styles`); a browser's own choice still wins. Required: a fleet that
              names none is refused with the line to add.
@@ -32,6 +66,13 @@ A one-host node (control local or none) is started by its own host's deployment,
 read its launch off a launch record of its own — the fleet names it, once:
   model:     `<catalog id>[@<variant>]`, validated against the model catalog (vllm_lb/library, assembled by catalog.document). Required for
              control local and none; refused for control ssh, whose model is the operator's Start on the panel.
+  protocols: the API families its server answers (vllm_lb/protocols.py: anthropic_messages, openai_chat,
+             openai_transcriptions) — a list, or a mapping of catalog row id to one where its models run different
+             images. Required for control local and none (their image is the deployment's own); refused for control
+             ssh, whose build of the image matrix states them.
+  translate: OPTIONAL, any server whose protocols are known at load (stated here, or its recipe's build's):
+             `[anthropic_messages]` — the gateway gives it /v1/messages turns translated to the openai_chat it answers
+             (messages_via_chat.py). Refused unless it answers openai_chat, and where it answers anthropic_messages.
   launch:    image (pinned by digest: one; one per engine its choices run; or, an engine with a build per model, one
              per catalog row on it — `_images`), served_name, max_model_len, max_num_seqs, gpu_memory_utilization,
              reasoning_parser, tool_call_parser — every key when the block is present, no other but the OPTIONAL
@@ -45,12 +86,13 @@ read its launch off a launch record of its own — the fleet names it, once:
              block and every intent, which the host's applier runs too. `python -m vllm_lb.fleet node-env <file> <cluster> [<intent.json>]` renders it,
              with the GPU from the cluster's serving card, as the KEY=VALUE lines a standalone node's compose reads.
 
-Every PEAK, CORE COUNT and MEMORY MODEL the gateway shows comes from the cards that SERVE — `Cluster.serving_cards`,
+Every PEAK, CORE COUNT and MEMORY MODEL the gateway shows comes from the cards that SERVE — `Server.serving_cards`,
 `Box.serving_cards` — never from "the busiest card" and never from one LB-wide setting (operator, 2026-10-11).
 """
 from __future__ import annotations
 
 import json
+import math
 import posixpath
 import re
 from dataclasses import dataclass, field, replace
@@ -60,10 +102,12 @@ from typing import Any, Mapping
 
 import sys
 
-from vllm_lb import kv_dtype, panel_styles, yamlfile
+from vllm_lb import kv_dtype, panel_styles, protocols, recipes, yamlfile
 from vllm_lb.cluster import KvOffload
 from vllm_lb.kv_engines import kv_cache
 from vllm_lb.kv_scope import IDLE_MIN_MAX
+# Routing's view of a server is a separate, smaller record (load_balancers.Server); here `Server` is the declared one.
+from vllm_lb.load_balancers import CLASSIC_REF, LoadBalancer, Server as RoutedServer, Table, check as check_table
 from vllm_lb.hardware import PLATFORMS, HardwareProfile, compatibility, profile, types
 from vllm_lb.health import HealthPolicy, parse_policy
 
@@ -73,7 +117,7 @@ class Control:
     """A way a cluster is run, and what it therefore needs from the fleet — DATA, so each rule below reads a field of
     the cluster's control and no rule asks which control it is. `ranks`/`cards_per_rank`: what its executor runs,
     None = whatever is named. `ssh`: whether each rank's box names `ssh` (how the LB reaches it): "required",
-    "optional" or "forbidden". `interconnect`: each rank names the address its ranks talk over. `model`/`launch`: the
+    "optional" or "forbidden". `interconnect`: each of its boxes names the address its ranks talk over (`boxes.<b>.interconnect`). `model`/`launch`: the
     same three words for the cluster's keys — forbidden where the LB's own Start names them. `drives`: the LB asks for
     its starts and stops (each driven cluster under its own name: worklog/parallel-clusters.md). `selects`: the panel selects its model among the launch block's
     `choices` — each choice's served name and checkpoint folder then its catalog row's, never typed; without it the
@@ -82,7 +126,7 @@ class Control:
     — a one-host node on a box the broker's own lane serves too), so neither side loads onto the other's card. `frees`:
     its start first frees the boxes' RAM of the classic servers (the pair's `freeing`). `contained`: its executor runs
     the engine as a container on a box others share (deploy/standalone's node), so that box states the container's
-    limits (`node_limits`) — never defaulted. `ram_usable`: the cluster states `ram_usable_fraction`, the share of each
+    limits (`node_limits`) — never defaulted. `ram_usable`: its GROUP states `ram_usable_fraction`, the share of each
 rank box's MemTotal a start may take (tp-rank's start gate and memory guard) — "required" or "forbidden". A card whose type does not
     list the control among its `controls` is not one it runs — `none` runs nothing, so any card."""
 
@@ -100,17 +144,30 @@ rank box's MemTotal a start may take (tp-rank's start gate and memory guard) —
     frees: bool
     contained: bool
     ram_usable: str = "forbidden"
-    #: The cluster names `iface`, the NIC its ranks bind NCCL/Gloo on (tp-rank's CLUSTER_IFACE): "required" or "forbidden".
+    #: Its GROUP names `iface`, the NIC its ranks bind NCCL/Gloo on (tp-rank's CLUSTER_IFACE), and the link and RoCE
+    #: ports beside it: "required" (the server reads them from its group) or "forbidden" (it binds no NIC).
     iface: str = "forbidden"
-    #: The cluster may list `choices`, the catalog rows its panel offers (`Cluster.offers`): "optional" or "forbidden".
+    #: The cluster may list `choices`, the catalog rows its panel offers (`Server.offers`): "optional" or "forbidden".
     #: A local node's live under its `launch` block instead (`selects`).
     offers: str = "forbidden"
+    #: May a server of it be a RECIPE SERVER (`recipe` + `target`, the board's drop: `_recipe`) — ssh for a two-box
+    #: target, local for a one-box one. Such a server states no model, launch, protocols or url: its recipe, target and
+    #: boxes do (`_cluster`), and every box it lands on names ssh (provisioning reaches it there).
+    recipes: bool = False
     #: The cluster states `max_num_batched_tokens`, the prefill budget its ranks launch with when neither the operator's
     #: knob nor the model's own says (vLLM --max-num-batched-tokens; tp-rank's CLUSTER_MAX_NUM_BATCHED_TOKENS):
     #: "required" or "forbidden". A node's chunk is its launch block's own (`CHUNK`, optional there).
     prefill_budget: str = "forbidden"
     #: A rank may name `kv_offload`, where its disk tier is written (`kv_offload_gib`): "optional" or "forbidden".
     kv_offload: str = "forbidden"
+    #: The cluster states `protocols`, the API families its server answers (protocols.py): "required" where its image
+    #: is the FLEET's own (or unknown to the gateway: it only observes the server), "forbidden" where the LB launches
+    #: it from the image matrix, whose build states them (images.py) — one place per image.
+    protocols: str = "forbidden"
+    #: Where its API URL comes from: "required" — the server states `url` (its port is its own deployment's); "derived" —
+    #: the head box's `api_address` on its group's `api_port`, so an ssh rank's address and port each have ONE home
+    #: (one rank container per box: one port per group), and a `url` beside them is refused as a second one.
+    url: str = "required"
 
     def runs(self, card_type) -> bool:
         return not self.drives or self.name in card_type.controls
@@ -128,14 +185,14 @@ CONTROLS: Mapping[str, Control] = MappingProxyType({
     "ssh": Control("ssh", ranks=2, cards_per_rank=1, executor="lb/cluster/tp-rank, over SSH", ssh="required",
                    interconnect=True, model="forbidden", launch="forbidden", drives=True, selects=False,
                    reserves=True, frees=True, contained=False, ram_usable="required", iface="required",
-                   offers="optional", prefill_budget="required", kv_offload="optional"),
+                   offers="optional", prefill_budget="required", kv_offload="optional", url="derived", recipes=True),
     "local": Control("local", ranks=1, cards_per_rank=1,
                      executor="its host's applier (an intent in the LB's state dir; deploy/standalone/up.sh node)",
                      ssh="forbidden", interconnect=False, model="required", launch="required", drives=True,
-                     selects=True, reserves=True, frees=False, contained=True),
+                     selects=True, reserves=True, frees=False, contained=True, protocols="required", recipes=True),
     "none": Control("none", ranks=None, cards_per_rank=None, executor="nothing: its own deployment starts it",
                     ssh="optional", interconnect=False, model="required", launch="optional", drives=False,
-                    selects=False, reserves=False, frees=False, contained=False),
+                    selects=False, reserves=False, frees=False, contained=False, protocols="required"),
 })
 
 
@@ -167,17 +224,85 @@ class Box:
     #: The most GiB of its RAM a KV tier of a node on it may take (`_ram_tier`); None = the fleet states none, so no
     #: tier runs there. A shared box's bound — and at most the host's /dev/shm, where vLLM maps the tier.
     kv_offload_ram_max_gib: int | None = None
-    #: The most GiB of its RAM a node's GPU POOL on it may take, where the pool IS the box's RAM (a unified-memory card:
-    #: `MemoryModel.pool_problem`) — the operator's bound for a box whose RAM the LB, the chat and the broker share.
-    #: None = the fleet states none: a unified box then runs no node launch (refused naming it); a discrete one ignores it.
-    gpu_ram_max_gib: int | None = None
+    #: Its RAM in GiB as the fleet states it (`boxes.<b>.ram_gib`) — only where its card type states no memory of its own
+    #: (a unified APU sized by the box); None where the type states it (a GB10's 128 GB) or the cards have VRAM.
+    ram_gib: float | None = None
+    #: THE ONE POOL ITS SERVERS SHARE, GiB (`MemoryModel.shared_pool`, `pool_problem`): its memory less what the fleet keeps
+    #: free (`memory_free`, the group's where it states one) — RAM on a unified box, the serving card's VRAM on a discrete
+    #: one. Derived at load (`_pools`); None with `pool_said` saying why (e.g. a box parsed without its groups).
+    pool_gib: float | None = None
+    #: How `pool_gib` was had, in words, said beside it in every refusal ("128 GB of RAM less 5 GiB kept free").
+    pool_said: str = "the fleet's memory_free was not applied to it"
     #: The limits of a node container on it (`NODE_LIMITS`: memory_gib, cpus, pids, nice) — required where a contained
     #: node runs (Control.contained), None elsewhere. The measured gui run's guards on a box the LB, chat and broker share.
     node_limits: "NodeLimits | None" = None
+    #: Its address on its group's link (`box_groups.<g>.link`): NCCL's master address and each rank's CLUSTER_HOST_IP.
+    #: Required in a group of two or more boxes, refused in a one-box group (nothing to talk to). None there.
+    interconnect: str | None = None
+    #: The address the gateway dials a server HEADED on this box at (with its group's api_port). Required on the head
+    #: box of an ssh server; None = the fleet states none.
+    api_address: str | None = None
+    #: Where recipe models and engine images live AS THIS BOX SEES THEM (docs/design/box-groups.md); None = the fleet names no
+    #: store on it, so nothing is provisioned onto it.
+    storage: "Storage | None" = None
+    #: THE PORTS ITS ONE-BOX RECIPE SERVERS ARE PUBLISHED ON (`node_ports: {first, last}`, inclusive) — the operator's
+    #: range, free on this box's api_address: each such server states its own `port` inside it (the board's drop writes
+    #: the lowest one no server of the box holds), so two never collide and a removed one moves nobody else's address.
+    #: None = the fleet states none, so no one-box recipe server runs here (refused naming the key).
+    node_ports: tuple[int, int] | None = None
 
     @property
     def serving_cards(self) -> tuple[Card, ...]:
         return tuple(c for c in self.cards if c.serves)
+
+
+@dataclass(frozen=True)
+class Storage:
+    """A box's STORE (docs/design/box-groups.md): `models` — the dir recipe models sit in, in the Hugging Face cache layout under
+    it (`<models>/hub/models--<org>--<repo>/snapshots/<rev>/`); `images` — the dir engine images are kept in. Each as
+    that box sees it: two boxes naming one shared drive (one box reading another's disk over NFS) see the same items, so
+    an item present at its standard path there is present for both — never fetched or copied twice. Detection is by
+    the standard path, not declared here."""
+
+    models: str
+    images: str
+
+
+@dataclass(frozen=True)
+class Roce:
+    """A group's RoCE ports: NCCL_IB_HCA's device list (`hcas`) and the GID index of their RoCE v2 IPv4 GID
+    (`gid_index`) — the same on every box of the group. Until 2026-12-03 the LB's env (CLUSTER_IB_HCA /
+    CLUSTER_IB_GID_INDEX, config.RETIRED_KEYS); a fact of the boxes joined, so the group's."""
+
+    hcas: tuple[str, ...]
+    gid_index: int
+
+    def env(self) -> dict[str, str]:
+        """What tp-rank reads (its `CLUSTER_IB_HCA` / `CLUSTER_IB_GID_INDEX`, validated there too)."""
+        return {"CLUSTER_IB_HCA": ",".join(self.hcas), "CLUSTER_IB_GID_INDEX": str(self.gid_index)}
+
+
+@dataclass(frozen=True)
+class BoxGroup:
+    """BOXES CONNECTED TOGETHER (`box_groups.<name>`; the operator's "cluster"): its boxes HEAD FIRST, and the one home
+    of how they are joined and of what an ssh server across them launches with. A one-box group joins nothing: link,
+    iface and roce are None there."""
+
+    name: str
+    boxes: tuple[str, ...]
+    #: roce | ethernet (executors.LINKS_ACROSS_HOSTS), one every serving card type of the group has run over.
+    link: str | None
+    #: The NIC the ranks bind (NCCL_SOCKET_IFNAME / GLOO_SOCKET_IFNAME), the same name on every box.
+    iface: str | None
+    #: Its RoCE ports, exactly when `link` is roce.
+    roce: Roce | None
+    #: The share of each box's MemTotal a start may take — required on a group an ssh server runs across.
+    ram_usable_fraction: float | None
+    #: The head rank's API port — required on a group an ssh server runs across.
+    api_port: int | None
+    #: The memory its boxes keep free (`memory_free: {ram_gib, vram_gib}`), where the group states its own; None = the
+    #: fleet's top-level one.
+    memory_free: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -216,7 +341,8 @@ class NodeLaunch:
     served_name: str
     max_model_len: int
     max_num_seqs: int
-    gpu_memory_utilization: float
+    #: vLLM's memory fraction; None only on a recipe server whose node engine reads none (its target states none).
+    gpu_memory_utilization: float | None
     #: vLLM's prefill chunk (--max-num-batched-tokens); None = not set, vLLM's own default for the card.
     max_num_batched_tokens: int | None
     #: The KV pool PINNED, in bytes (--kv-cache-memory-bytes); None = vLLM sizes it from gpu_memory_utilization.
@@ -261,7 +387,7 @@ class SelectedLaunch(NodeLaunch):
 
 
 @dataclass(frozen=True)
-class Cluster:
+class Server:
     name: str
     control: str
     url: str
@@ -276,12 +402,8 @@ class Cluster:
     choices: tuple[ClusterModel, ...] = ()
     #: The boxes of its ranks, head first — what bounds a KV tier in their RAM (`ram_tier_bound`).
     boxes: tuple[Box, ...] = ()
-    #: Does this LB run it when it starts? The file's word (`run_at_boot`) where several clusters are declared; the one
-    #: cluster of a fleet runs at boot. None only while parsing.
-    run_at_boot: bool | None = None
-    #: THE DEFAULT CLUSTER (operator, 2026-10-17): the one a request naming no model, or a loose name no cluster serves,
-    #: is routed to — never moved to another (router.serving). `default: true` on exactly one when several are
-    #: declared; the one cluster of a fleet is it. None only while parsing.
+    #: DOES A REQUEST NAMING NO MODEL REACH IT — is it listed in the `loose` order of its task's default load
+    #: balancer (`load_balancers`)? Derived from the file's load balancers, never typed. None only while parsing.
     default: bool | None = None
     #: The OpenAI API family its models answer (catalog `TASKS`) — the router's key: its declared model's and every
     #: choice's, one task (`_task`); a cluster whose Start names its model (the pair) runs the LB's own cluster
@@ -294,20 +416,20 @@ class Cluster:
     #: engine_memory); a choice absent here fits. Its Start is refused naming this (`validate_launch` runs the same
     #: fit), the node's other choices still launch — only the boot default's refusal makes the cluster `unlaunchable`.
     refused: Mapping[str, str] = MappingProxyType({})
-    #: Why this cluster cannot launch ("" = it can): the fleet's fit refused its launch (e.g. a card type stating no
-    #: measured start memory). Kept, not raised, for a cluster NOT in the boot set — it blocks only itself: Activate
-    #: refuses it naming this (cluster_run.py) and the + tab shows it; a boot cluster with one refuses the file.
+    #: Why this server cannot launch ("" = it can): the fleet's fit refused its launch (e.g. a card type stating no
+    #: measured start memory). Kept, never raised: such a server is DECLARED, NOT RUN — it blocks only itself (no
+    #: loop, no backend; cluster_run.py says this reason in `/lb/status.declared`), the fleet's others run.
     unlaunchable: str = ""
     #: Are its boxes HELD through broker_parrot (the broker on)? Its control's `reserves`, unless the fleet says
     #: `reserve: false` (a node sharing its box with the broker's lane there).
     reserves: bool = False
-    #: The share of each rank box's MemTotal a start may take (fleet `ram_usable_fraction`, ssh control); the rest is
+    #: The share of each rank box's MemTotal a start may take (its group's `ram_usable_fraction`, ssh); the rest is
     #: the one reserve the start gate, the KV auto pool and tp-rank's guard keep. None where the control takes none.
     ram_usable_fraction: float | None = None
-    #: The NIC its ranks talk over (fleet `iface`, ssh control): NCCL_SOCKET_IFNAME / GLOO_SOCKET_IFNAME on each rank;
-    #: its address on each box is that rank's `interconnect`. None where the control binds none.
+    #: The NIC its ranks talk over (its group's `iface`, ssh control): NCCL_SOCKET_IFNAME / GLOO_SOCKET_IFNAME on each
+    #: rank; its address on each box is that box's `interconnect`. None where the control binds none.
     iface: str | None = None
-    #: How its ranks' GPUs are joined (fleet `link`: roce | ethernet across hosts — executors.py); None where the
+    #: How its ranks' GPUs are joined (its group's `link`: roce | ethernet across hosts — executors.py); None where the
     #: control binds no NIC. tp-rank's CLUSTER_LINK.
     link: str | None = None
     #: The catalog rows its panel offers (fleet `choices`, ssh control), as row keys; None = every row.
@@ -318,8 +440,31 @@ class Cluster:
     #: the operator's knob, then the model's tuned budget or its engine's own, then THIS). None where the control
     #: takes none (a node's is its launch block's).
     max_num_batched_tokens: int | None = None
+    #: Whether its ranks launch an engine that TAKES that budget (2026-12-03): True for an ssh server that may run
+    #: vLLM or SGLang (then `max_num_batched_tokens` is set: the loader requires it); False for one whose every offered
+    #: row runs an engine choosing its own chunk (`catalog.ENGINE_REFUSES`: TensorFold — tp_rank_env sends none) and for
+    #: every control that takes no budget at all.
+    takes_prefill_budget: bool = False
     #: Its server's cached KV is dropped after this many idle hours (kv_retention.py); None = never by the clock.
     kv_idle_clear_hours: float | None = None
+    #: catalog row id → the API families its server answers running that row (fleet `protocols`, protocols.py), for
+    #: every model it serves; None where the LB launches it from the image matrix (the build states them).
+    protocols: Mapping[str, tuple[str, ...]] | None = None
+    #: The families the gateway translates for it (fleet `translate`, protocols.read_translate): () = none — a request
+    #: of a family its server does not answer is refused. A deployment's choice, so here, never in a build's facts.
+    translate: tuple[str, ...] = ()
+    #: The load balancer it is attached to (fleet `load_balancer`); None = `none`: started, never routed.
+    load_balancer: str | None = None
+    #: The box group its boxes lie in (`box_groups`), derived — never typed on the server.
+    group: str = ""
+    #: Its group's RoCE ports where it binds a NIC over a roce link (tp-rank's CLUSTER_IB_*); None elsewhere.
+    roce: Roce | None = None
+    #: THE RECIPE it was dropped from (`recipe`: a library/recipes/<model-id>/recipe.yml) and the target of it that fits its
+    #: boxes (`target`: `<boxes>x-<type>`) — `_recipe`; None for a declared server (written by hand).
+    recipe: str | None = None
+    target: str | None = None
+    #: The board's name for it (`label`), display only; None = its fleet name.
+    label: str | None = None
 
     @property
     def tp(self) -> int:
@@ -335,23 +480,42 @@ class Cluster:
 
 @dataclass(frozen=True)
 class Backend:
-    """A plain classic server: on `box`'s serving cards, named by that box's label, dialled at `url`."""
+    """A classic server — a server the BROKER starts on demand and the gateway leases (`control: broker`): on `box`'s
+    serving cards, dialled at `url`, called `name` (its key in `servers:`), attached to `load_balancer` (None = none).
+    It has no loop, no switch and no Start of the gateway's, so it is no `Server`."""
 
     box: str
     url: str
+    name: str = ""
+    load_balancer: str | None = None
 
 
 @dataclass(frozen=True)
 class Fleet:
     source: str
     boxes: Mapping[str, Box]
-    clusters: Mapping[str, Cluster]
+    servers: Mapping[str, Server]
     backends: Mapping[str, Backend]
     #: The style the gateway panel opens in for a browser that chose none (`panel.style`; panel_styles.py).
     panel_style: str
+    #: THE GATEWAY'S ROUTES (`load_balancers:`, vllm_lb/load_balancers.py), by name, in the file's order.
+    load_balancers: Mapping[str, LoadBalancer] = MappingProxyType({})
     #: THE HEALTH POLICY (`health:`, vllm_lb/health.py): opt-in — None when the file has no block, and the
     #: findings then say they are off; a block states every key (`health.parse_policy`).
     health: HealthPolicy | None = None
+    #: THE BOX GROUPS (`box_groups:`), by name, in the file's order: every box in exactly one.
+    box_groups: Mapping[str, BoxGroup] = MappingProxyType({})
+    #: The box the load balancers run on (`gateway.box`).
+    gateway: str = ""
+
+    @property
+    def root_group(self) -> str:
+        """The group holding the gateway's box — the ROOT cluster on the board."""
+        return next(g.name for g in self.box_groups.values() if self.gateway in g.boxes)
+
+    def group_of(self, box: str) -> BoxGroup:
+        """The one group `box` is in."""
+        return next(g for g in self.box_groups.values() if box in g.boxes)
 
     @property
     def hw_hosts(self) -> dict[str, str]:
@@ -360,18 +524,33 @@ class Fleet:
 
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-_SSH = re.compile(r"[^@\s]+@[^@\s]+")
+#: `user@address`, the word ssh dials. Its FIRST character is a user name's ([A-Za-z0-9_]): a word starting with `-`
+#: (`-oProxyCommand=…@x`) would be read by ssh as an option and run a command on the gateway (security review,
+#: 2026-12-03). cluster_exec.ssh_argv and build.sh also put `--` before it — the second guard.
+_SSH = re.compile(r"[A-Za-z0-9_][^@\s]*@[^@\s]+")
 _IFACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@-]{0,14}")     # a Linux interface name (IFNAMSIZ 16)
+_HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.:_-]*")              # an IPv4/IPv6 address or a DNS name
 _ABS_PATH = re.compile(r"/[A-Za-z0-9._/-]*")
 _URL = re.compile(r"https?://[^\s/]+(?:/\S*)?")
 _MODEL = re.compile(r"(?P<id>[A-Za-z0-9][A-Za-z0-9._-]*)(?:@(?P<variant>[a-z][a-z0-9_-]*))?")
 #: An image PINNED: a registry image by its digest, or a local build by its image id (`docker image inspect -f
 #: '{{.Id}}'`: content-addressed too) — never a tag, which moves.
 _DIGEST = re.compile(r"(?:[a-z0-9][a-z0-9._/:-]*@)?sha256:[0-9a-f]{64}")
+#: A docker image id, bare — what a recipe server's intent carries (`validate_launch`). BARE, because of a docker fact
+#: (tested 2026-12-03): an image LOADED from an archive (`docker load`) has no repo digest, and `<tag>@<image id>`
+#: (`tensorfold-mia27b:…@sha256:<id>`) does not resolve for it — docker reads the part after `@` as a registry digest
+#: and finds none — while `docker run sha256:<id>` runs it. So the id stands alone, never behind a tag.
+_IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 _PINNED = "an image pinned by digest (repo@sha256:<64 hex>) or a local build by its image id (sha256:<64 hex>)"
 _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]*")
 #: The checkpoint variants a catalog row may have, and whether a row has each.
 _VARIANTS = {"uncensored": lambda spec: spec.uncensored is not None}
+
+
+def variant_refs(spec) -> tuple[str, ...]:
+    """Every `<id>@<variant>` catalog row `spec` has a checkpoint for — the refs a fleet file, a switch or a request
+    may name beside its bare id (the original)."""
+    return tuple(f"{spec.id}@{v}" for v, has in _VARIANTS.items() if has(spec))
 
 
 def _keys(where: str, d: Any, required, optional=()) -> dict:
@@ -395,8 +574,54 @@ BLUEPRINTS_MOVED = ("blueprints are the setup wizard's reference setups (lb/vllm
                     "deployment's own answers, and the fleet carries those settings themselves")
 #: Fleet keys an LB no longer reads, each with what replaced it (config.RETIRED_KEYS' rule, for the fleet file): present
 #: at all, the file is refused at boot naming the key — never read with it ignored.
-RETIRED_FLEET_KEYS = {"blueprints": BLUEPRINTS_MOVED}
-RETIRED_CLUSTER_KEYS = {"blueprint": BLUEPRINTS_MOVED}
+#: HOW A FLEET FILE WRITTEN BEFORE LOAD BALANCERS IS REWRITTEN (docs/design/load-balancers.md): the operator runs it
+#: once and replaces the file; the gateway never reads the old shape.
+MIGRATE = "python -m vllm_lb.fleet migrate <this file> prints it rewritten"
+#: A load balancer with no endpoint of its own says so (`load_balancers.<name>.port: none`).
+NO_PORT = "none"
+SERVERS_MOVED = (f"a fleet states `servers:` — every engine, each attached to a load balancer (`load_balancer: <name>` "
+                 f"or `none`) — and `load_balancers:`, its routes; {MIGRATE}")
+#: What replaced `servers.<name>.run_at_boot` (2026-12-03), said by the loader's refusal and by `migrate`, which drops it.
+RUN_AT_BOOT_RETIRED = ("every launchable server is in the run from boot — its loop observes it, and only its stored "
+                       "wish starts it (its switch: POST /lb/servers/<name> with {\"enabled\": true}); a server that "
+                       "never ran starts nothing by itself; " + MIGRATE)
+RETIRED_FLEET_KEYS = {"blueprints": (BLUEPRINTS_MOVED, "2026-10-30"),
+                      "clusters": (SERVERS_MOVED, "2026-12-02"),
+                      "backends": (f"a classic server is a server the broker starts: `servers.<name>: {{load_balancer: "
+                                   f"<name>, control: broker, url: <url>, ranks: [{{box: <box>}}]}}`; {MIGRATE}",
+                                   "2026-12-02"),
+                      # THE LAUNCHER WINDOW IS RETIRED (2026-12-03): the Fleet board starts a server from a recipe, and
+                      # a recipe holds the model's tested settings — a one-click selection kept in the fleet is gone.
+                      "presets": ("there are no launcher presets any more: a server is started from a recipe on the "
+                                  "Fleet board (\"+ Add recipe\" → its boxes → Start, POST /lb/servers {recipe, "
+                                  "placements}); each model's tested settings are its recipe's "
+                                  "(lb/vllm_lb/library/recipes/<model-id>/recipe.yml) — delete the `presets:` block",
+                                  "2026-12-03")}
+RETIRED_CLUSTER_KEYS = {"blueprint": (BLUEPRINTS_MOVED, "2026-10-30"),
+                        # STOP AND REMOVE ARE TWO ACTIONS (operator, 2026-12-03, the accepted board): no third state,
+                        # on any server — said here, before a server's kind is read, so every kind says it alike.
+                        "parked": ("there is no parked state any more — a stopped server stays in the fleet file as "
+                                   "written (its switch says off), and the board's Remove (DELETE "
+                                   "/lb/servers/<name>) takes it out", "2026-12-03"),
+                        "default": (f"which server takes a request naming no model is its load balancer's word: "
+                                    f"`load_balancers.<name>.default` and its `loose` order; {MIGRATE}", "2026-12-02"),
+                        # BOX GROUPS (2026-12-03): a server names its boxes; how they are joined is their group's.
+                        "ranks": (f"a server names `boxes: [<head>, …]`, and each box's address on its group's link is "
+                                  f"`boxes.<box>.interconnect` (a rank's kv_offload: `servers.<name>.kv_offload.<box>`); "
+                                  f"{MIGRATE}", "2026-12-03"),
+                        "iface": (f"the NIC a group's ranks bind is the group's: `box_groups.<group>.iface`; {MIGRATE}",
+                                  "2026-12-03"),
+                        "link": (f"how a group's boxes are joined is the group's: `box_groups.<group>.link`; {MIGRATE}",
+                                 "2026-12-03"),
+                        "ram_usable_fraction": (f"the share of each box's MemTotal a start may take is the group's: "
+                                                f"`box_groups.<group>.ram_usable_fraction`; {MIGRATE}", "2026-12-03"),
+                        # THE RUN IS EVERY LAUNCHABLE SERVER (2026-12-03, cluster_run.py): none is chosen to boot.
+                        "run_at_boot": (RUN_AT_BOOT_RETIRED, "2026-12-03")}
+#: A fleet with servers and no `box_groups:` is the 2026-12-02 shape: refused naming the command that adds them.
+GROUPS_MISSING = (f"names no box_groups — the boxes connected together, each box in exactly one, the one home of "
+                  f"their link, iface and roce (docs/design/box-groups.md); {MIGRATE}")
+#: The control of a CLASSIC server (`Backend`): the broker starts it; the gateway leases it.
+BROKER = "broker"
 
 
 def _unretired(source: str, raw: Any) -> Any:
@@ -405,19 +630,23 @@ def _unretired(source: str, raw: Any) -> Any:
     catalog's targets) refuses it in the same words."""
     if not isinstance(raw, dict):
         return raw
-    for k, moved in RETIRED_FLEET_KEYS.items():
+    for k, (moved, since) in RETIRED_FLEET_KEYS.items():
         if k in raw:
-            raise ValueError(f"{source}: {k} is retired (2026-10-30): {moved} — remove this key")
-    clusters = raw.get("clusters")
-    for name, c in (clusters.items() if isinstance(clusters, dict) else ()):
-        for k, moved in RETIRED_CLUSTER_KEYS.items():
+            raise ValueError(f"{source}: {k} is retired ({since}): {moved} — remove this key")
+    servers = raw.get("servers")
+    for name, c in (servers.items() if isinstance(servers, dict) else ()):
+        for k, (moved, since) in RETIRED_CLUSTER_KEYS.items():
             if isinstance(c, dict) and k in c:
-                raise ValueError(f"{source}: clusters.{name}.{k} is retired (2026-10-30): {moved} — remove this key")
+                raise ValueError(f"{source}: servers.{name}.{k} is retired ({since}): {moved} — remove this key")
+        # A model's launch is its recipe's: named where it moved, in the recipe loader's words (vllm_lb/recipes.py).
+        moved = recipes.moved_off_a_server(f"servers.{name}", c) if isinstance(c, dict) else ""
+        if moved:
+            raise ValueError(f"{source}: {moved} — remove it from the server")
     return raw
 
 
 #: The fleet file's top-level keys: what every fleet states, and what it may.
-FLEET_KEYS = ("boxes", "clusters", "backends", "panel")
+FLEET_KEYS = ("boxes", "box_groups", "gateway", "servers", "load_balancers", "panel", "memory_free")
 FLEET_OPTIONAL = ("checkpoints", "health")
 
 
@@ -430,6 +659,15 @@ def _top(source: str, raw: Any) -> str:
         raise ValueError(f"{source} names no panel.style — one of {panel_styles.known()}: the style the gateway panel "
                          f"opens in for a browser that chose none (each browser may still pick its own; vibe keeps the original look). "
                          f"Add:\npanel:\n  style: glass")
+    if isinstance(raw, dict) and "box_groups" not in raw:
+        raise ValueError(f"{source} {GROUPS_MISSING}")
+    if isinstance(raw, dict) and "memory_free" not in raw:
+        raise ValueError(f"{source} names no memory_free: the GiB every box keeps free, never given to a server's pool "
+                         f"— RAM on a unified box, VRAM on each card of a discrete one. Add:\n"
+                         f"memory_free: {{ram_gib: 5, vram_gib: 0.5}}")
+    if isinstance(raw, dict) and "gateway" not in raw:
+        raise ValueError(f"{source} names no gateway: the box the load balancers run on, one of its boxes — add "
+                         f"`gateway: {{box: <name>}}` (its group is the root cluster on the board)")
     _keys(f"{source}: the fleet", raw, FLEET_KEYS, FLEET_OPTIONAL)
     return _panel(source, raw["panel"])
 
@@ -470,16 +708,56 @@ def _card(where: str, box: str, raw: Any, library) -> Card:
     return Card(box, index, kind, serves)
 
 
+def _memory_free(where: str, raw: Any) -> tuple[float, float]:
+    """`memory_free: {ram_gib, vram_gib}` — GiB kept free of RAM (unified) and of each card's VRAM (discrete), both
+    stated, each a number from 0."""
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where} must be a mapping {{ram_gib: <GiB>, vram_gib: <GiB>}}, got {raw!r}")
+    _keys(where, raw, MEMORY_FREE_KEYS)
+    for k in MEMORY_FREE_KEYS:
+        v = raw[k]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+            raise ValueError(f"{where}.{k} must be a number of GiB from 0, got {v!r}")
+    return float(raw["ram_gib"]), float(raw["vram_gib"])
+
+
+def _pools(source: str, boxes: Mapping[str, Box], groups: Mapping[str, "BoxGroup"],
+           free: tuple[float, float]) -> dict[str, Box]:
+    """EVERY BOX'S SHARED POOL (`Box.pool_gib`): its memory less what is kept free — its group's `memory_free`, else the
+    fleet's. A unified box's memory is its RAM: its card type's stated memory_gb, else the box's own `ram_gib` (refused
+    naming the key where neither states it, for a box with a serving card). A discrete box's is its ONE serving card's
+    VRAM (memory_gb). A box with no serving card has no pool."""
+    out = {}
+    for name, b in boxes.items():
+        group = next((g for g in groups.values() if name in g.boxes), None)
+        ram_free, vram_free = group.memory_free if group is not None and group.memory_free is not None else free
+        whose = f"box_groups.{group.name}.{MEMORY_FREE}" if group is not None and group.memory_free else MEMORY_FREE
+        serving = b.serving_cards
+        if not serving:
+            out[name] = b
+            continue
+        try:
+            gib, said = serving[0].type.memory.pool_of(name, serving, b.ram_gib, ram_free, vram_free, whose)
+        except ValueError as exc:
+            raise ValueError(f"{source}: {exc}") from None
+        out[name] = replace(b, pool_gib=gib, pool_said=said)
+    return out
+
+
 def _box(src: str, name: str, raw: Any, library) -> Box:
     where = f"{src}: boxes.{name}"
-    _keys(where, raw, ("hostname", "platform", "cards"), ("label", "ssh", RAM_BOUND, POOL_BOUND, NODE_LIMITS))
+    if isinstance(raw, dict) and POOL_BOUND in raw:
+        raise ValueError(f"{where}.{POOL_BOUND} is retired (2026-12-05): {POOL_BOUND_RETIRED}")
+    _keys(where, raw, ("hostname", "platform", "cards"),
+          ("label", "ssh", RAM_BOUND, BOX_RAM, NODE_LIMITS, "interconnect", "api_address", "storage",
+           NODE_PORTS))
     platform = raw["platform"]
     if platform not in PLATFORMS:
         raise ValueError(f"{where}.platform must be one of {', '.join(PLATFORMS)} (the CPU its images are built for), "
                          f"got {platform!r}")
     cards_raw = raw["cards"]
-    if not isinstance(cards_raw, list) or not cards_raw:
-        raise ValueError(f"{where}.cards must list every card of the box")
+    if not isinstance(cards_raw, list):
+        raise ValueError(f"{where}.cards must list every card of the box ([] for a box with no GPU)")
     cards = tuple(sorted((_card(f"{where}.cards[{i}]", name, c, library) for i, c in enumerate(cards_raw)),
                          key=lambda c: c.index))
     indices = [c.index for c in cards]
@@ -502,15 +780,204 @@ def _box(src: str, name: str, raw: Any, library) -> Box:
     if RAM_BOUND in raw and (not isinstance(bound, int) or isinstance(bound, bool) or bound < 1):
         raise ValueError(f"{where}.{RAM_BOUND} must be a whole number of GiB from 1 — the most of the box's RAM a KV "
                          f"tier may take — or left out for none, got {bound!r}")
-    pool = raw.get(POOL_BOUND)
-    if POOL_BOUND in raw and (not isinstance(pool, int) or isinstance(pool, bool) or pool < 1):
-        raise ValueError(f"{where}.{POOL_BOUND} must be a whole number of GiB, the most of this box's RAM a node's GPU "
-                         f"pool may take — or left out for none, got {pool!r}")
+    ram = raw.get(BOX_RAM)
+    if BOX_RAM in raw and (isinstance(ram, bool) or not isinstance(ram, (int, float)) or ram <= 0):
+        raise ValueError(f"{where}.{BOX_RAM} must be a number of GiB above 0, the box's RAM, got {ram!r}")
+    refused = next((c.type.memory.box_ram_refused(c.type) for c in cards if c.serves), "")
+    if BOX_RAM in raw and refused:
+        raise ValueError(f"{where}.{BOX_RAM}: {refused} — remove {BOX_RAM}")
     return Box(name=name, hostname=_text(f"{where}.hostname", raw["hostname"]),
                label=_text(f"{where}.label", raw["label"], _NAME, "a lane name") if "label" in raw else None,
                ssh=_text(f"{where}.ssh", raw["ssh"], _SSH, "user@address") if "ssh" in raw else None,
-               cards=cards, platform=platform, kv_offload_ram_max_gib=bound, gpu_ram_max_gib=pool,
-               node_limits=_node_limits(f"{where}.{NODE_LIMITS}", raw[NODE_LIMITS]) if NODE_LIMITS in raw else None)
+               cards=cards, platform=platform, kv_offload_ram_max_gib=bound, ram_gib=float(ram) if ram is not None else None,
+               node_limits=_node_limits(f"{where}.{NODE_LIMITS}", raw[NODE_LIMITS]) if NODE_LIMITS in raw else None,
+               interconnect=_text(f"{where}.interconnect", raw["interconnect"], _HOST, "an address (IP or name)")
+               if "interconnect" in raw else None,
+               api_address=_text(f"{where}.api_address", raw["api_address"], _HOST, "an address (IP or name)")
+               if "api_address" in raw else None,
+               storage=_storage(f"{where}.storage", raw["storage"]) if "storage" in raw else None,
+               node_ports=_node_ports(f"{where}.{NODE_PORTS}", raw[NODE_PORTS]) if NODE_PORTS in raw else None)
+
+
+def _port(where: str, v: Any) -> int:
+    if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 65535:
+        raise ValueError(f"{where} must be a TCP port (1-65535), got {v!r}")
+    return v
+
+
+def _node_port(where: str, v: Any, box: Box) -> int:
+    """A one-box recipe server's `port`: a TCP port inside its box's `node_ports` — or ValueError naming the key."""
+    port = _port(f"{where}.{PORT}", v)
+    if box.node_ports is None:
+        raise ValueError(f"{where}: a one-box recipe server is published on a port of its box's range, and box "
+                         f"{box.name!r} states none (boxes.{box.name}.{NODE_PORTS}: {{first, last}}, ports free on its "
+                         f"api_address)")
+    first, last = box.node_ports
+    if not first <= port <= last:
+        raise ValueError(f"{where}.{PORT} {port} is outside box {box.name!r}'s {NODE_PORTS} ({first}-{last})")
+    return port
+
+
+def _address(url: str) -> tuple[str, int | None]:
+    """(host, port) of an http(s) URL — the port its scheme implies when it names none."""
+    from urllib.parse import urlsplit
+    u = urlsplit(url)
+    return (u.hostname or ""), (u.port or {"http": 80, "https": 443}.get(u.scheme))
+
+
+def _published_once(source: str, clusters: Mapping[str, "Server"], backends: Mapping[str, "Backend"],
+                    boxes: Mapping[str, Box], groups: Mapping[str, "BoxGroup"]) -> None:
+    """EVERY ONE-BOX RECIPE SERVER HAS AN ADDRESS OF ITS OWN: no other server — another recipe server's port, a hand-
+    written url, a classic server's — is published at its box's api_address on its port, and no group's api_port
+    (a pair's head rank) lies inside a box's node_ports. Two ssh servers of one group share their group's address by
+    design (alternatives on the same boxes); a one-box recipe server never shares one."""
+    for g in groups.values():
+        for b in g.boxes:
+            ports = boxes[b].node_ports
+            if g.api_port is not None and ports is not None and ports[0] <= g.api_port <= ports[1]:
+                raise ValueError(f"{source}: boxes.{b}.{NODE_PORTS} ({ports[0]}-{ports[1]}) holds "
+                                 f"box_groups.{g.name}.api_port {g.api_port}, its pair's head rank's port")
+    held: dict[tuple[str, int | None], str] = {}
+    for c in clusters.values():
+        if c.recipe is not None and c.control == "local":
+            at = _address(c.url)
+            if at in held:
+                raise ValueError(f"{source}: servers.{c.name} and servers.{held[at]} are both published at "
+                                 f"{at[0]}:{at[1]}: give each its own port of boxes.{c.boxes[0].name}.{NODE_PORTS}")
+            held[at] = c.name
+    for c in clusters.values():
+        if not (c.recipe is not None and c.control == "local") and _address(c.url) in held:
+            raise ValueError(f"{source}: servers.{c.name}'s url {c.url} is servers.{held[_address(c.url)]}'s address "
+                             f"(a one-box recipe server's port): keep boxes.<box>.{NODE_PORTS} off ports other servers "
+                             f"use")
+    for b in backends.values():
+        if _address(b.url) in held:
+            raise ValueError(f"{source}: classic server {b.name}'s url {b.url} is servers.{held[_address(b.url)]}'s "
+                             f"address (a one-box recipe server's port): keep boxes.<box>.{NODE_PORTS} off ports other "
+                             f"servers use")
+
+
+def _node_ports(where: str, raw: Any) -> tuple[int, int]:
+    """`node_ports: {first, last}` — an inclusive range of TCP ports, first ≤ last, or ValueError naming it."""
+    _keys(where, raw, ("first", "last"))
+    first, last = _port(f"{where}.first", raw["first"]), _port(f"{where}.last", raw["last"])
+    if first > last:
+        raise ValueError(f"{where}: first ({first}) is above last ({last})")
+    return first, last
+
+
+#: A dir as a box sees it: absolute, or under that box's own home (`~/…`, the ssh user's).
+_BOX_DIR = re.compile(r"(?:/|~/)[A-Za-z0-9._/-]*")
+
+
+def _storage(where: str, raw: Any) -> Storage:
+    """`storage: {models, images}` — each a plain dir as THAT box sees it (absolute, or `~/…`), or ValueError."""
+    _keys(where, raw, ("models", "images"))
+    out = {}
+    for key in ("models", "images"):
+        v = _text(f"{where}.{key}", raw[key], _BOX_DIR, "a dir as this box sees it: absolute, or ~/… under its home")
+        if posixpath.normpath(v) != v.rstrip("/") or v in ("/", "~/"):
+            raise ValueError(f"{where}.{key} must be a plain dir ({posixpath.normpath(v)!r}), got {v!r}")
+        out[key] = v.rstrip("/")
+    return Storage(**out)
+
+
+#: The HCA names tp-rank takes (its CLUSTER_IB_HCA check: `[A-Za-z0-9_]+(:1)?`, at most four).
+_HCA = re.compile(r"[A-Za-z0-9_]+(?::1)?")
+
+
+def _roce(where: str, raw: Any) -> Roce:
+    """`roce: {hcas, gid_index}` — NCCL_IB_HCA's devices (1-4, tp-rank's own bound) and their RoCE v2 GID index."""
+    _keys(where, raw, ("hcas", "gid_index"))
+    hcas, gid = raw["hcas"], raw["gid_index"]
+    if not isinstance(hcas, list) or not 1 <= len(hcas) <= 4 or not all(
+            isinstance(h, str) and _HCA.fullmatch(h) for h in hcas) or len(set(hcas)) != len(hcas):
+        raise ValueError(f"{where}.hcas must list the RDMA devices NCCL uses (1 to 4 names of [A-Za-z0-9_], each "
+                         f"once, as /sys/class/infiniband lists them), got {hcas!r}")
+    if isinstance(gid, bool) or not isinstance(gid, int) or not 0 <= gid <= 255:
+        raise ValueError(f"{where}.gid_index must be the index of their RoCE v2 IPv4 GID (0-255), got {gid!r}")
+    return Roce(tuple(hcas), gid)
+
+
+def _box_groups(src: str, raw: Any, boxes: Mapping[str, Box]) -> dict[str, BoxGroup]:
+    """THE BOX GROUPS (`box_groups:`): every box in exactly one; a group of two or more states its link (one its
+    serving cards' types have run over), iface, roce exactly when the link is roce, and each box's interconnect; a
+    one-box group none of those. ram_usable_fraction and api_port may be stated on any group (an ssh server across
+    it requires them: `_cluster`). Hand-written (docs/design/box-groups.md): nothing here probes or fills one."""
+    from vllm_lb.executors import LINKS_ACROSS_HOSTS
+    where = f"{src}: box_groups"
+    out: dict[str, BoxGroup] = {}
+    held: dict[str, str] = {}
+    for name, g in _named(where, raw).items():
+        w = f"{where}.{name}"
+        _keys(w, g, ("boxes",), ("link", "iface", "roce", "ram_usable_fraction", "api_port", MEMORY_FREE))
+        listed = g["boxes"]
+        if not isinstance(listed, list) or not listed or not all(isinstance(b, str) for b in listed):
+            raise ValueError(f"{w}.boxes must list its boxes, head first, got {listed!r}")
+        for b in listed:
+            if b not in boxes:
+                raise ValueError(f"{w}.boxes: {b!r} is no box of this fleet")
+            if b in held:
+                raise ValueError(f"{src}: box {b!r} is in two groups, box_groups.{held[b]} and box_groups.{name}: a box "
+                                 f"is in exactly one")
+            held[b] = name
+        joined = len(listed) > 1
+        for key in ("link", "iface", "roce"):
+            if not joined and key in g:
+                raise ValueError(f"{w}.{key}: a one-box group joins nothing — it states no link, iface or roce")
+            if joined and key in ("link", "iface") and key not in g:
+                raise ValueError(f"{w} joins {len(listed)} boxes, so it states its {key} "
+                                 f"({'roce | ethernet: how they are joined' if key == 'link' else 'the NIC its ranks bind, e.g. bond0'})")
+        link = g.get("link")
+        if joined and link not in LINKS_ACROSS_HOSTS:
+            raise ValueError(f"{w}.link must be one of {', '.join(LINKS_ACROSS_HOSTS)} (how boxes are joined), "
+                             f"got {link!r}")
+        for b in listed:
+            box = boxes[b]
+            if joined and box.interconnect is None:
+                raise ValueError(f"{src}: boxes.{b} is in box_groups.{name}, which joins {len(listed)} boxes: it "
+                                 f"states its interconnect (its address on the group's {link} link)")
+            if not joined and box.interconnect is not None:
+                raise ValueError(f"{src}: boxes.{b}.interconnect: its group box_groups.{name} is that box alone — no "
+                                 f"link to have an address on")
+            for card in (box.serving_cards if joined else ()):
+                links = card.type.links
+                if not links.known or link not in links.value:
+                    raise ValueError(f"{w}.link {link}: box {b}'s {card.type.key} has run over "
+                                     f"{', '.join(links.value) if links.known else 'no recorded link'} "
+                                     f"({links.source})")
+        if (link == "roce") != ("roce" in g):
+            raise ValueError(f"{w}: " + ("a roce link states its RoCE ports: roce: {hcas: [<NCCL_IB_HCA devices>], "
+                                         "gid_index: <their RoCE v2 GID index>}" if link == "roce"
+                                         else f"roce is said only on a roce link, not {link}"))
+        fraction = g.get("ram_usable_fraction")
+        if "ram_usable_fraction" in g and (isinstance(fraction, bool) or not isinstance(fraction, (int, float))
+                                           or not 0 < fraction < 1):
+            raise ValueError(f"{w}.ram_usable_fraction must be a number between 0 and 1 (the share of each box's "
+                             f"MemTotal a start may take, e.g. 0.98), got {fraction!r}")
+        port = g.get("api_port")
+        if "api_port" in g and (isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535):
+            raise ValueError(f"{w}.api_port must be a TCP port (1-65535), got {port!r}")
+        out[name] = BoxGroup(name=name, boxes=tuple(listed), link=link,
+                             iface=_text(f"{w}.iface", g["iface"], _IFACE, "an interface name, e.g. bond0")
+                             if "iface" in g else None,
+                             roce=_roce(f"{w}.roce", g["roce"]) if "roce" in g else None,
+                             ram_usable_fraction=float(fraction) if fraction is not None else None, api_port=port,
+                             memory_free=_memory_free(f"{w}.{MEMORY_FREE}", g[MEMORY_FREE]) if MEMORY_FREE in g else None)
+    alone = [b for b in boxes if b not in held]
+    if alone:
+        raise ValueError(f"{src}: boxes.{alone[0]} is in no group: every box is in exactly one box_groups entry "
+                         f"(a box connected to nothing is a group of its own: `{alone[0]}: {{boxes: [{alone[0]}]}}`)")
+    return out
+
+
+def _gateway(src: str, raw: Any, boxes: Mapping[str, Box]) -> str:
+    """`gateway: {box}` — the box the load balancers run on, one of the fleet's."""
+    _keys(f"{src}: gateway", raw, ("box",))
+    box = raw["box"]
+    if not isinstance(box, str) or box not in boxes:
+        raise ValueError(f"{src}: gateway.box {box!r} is no box of this fleet; it has {', '.join(boxes)}")
+    return box
 
 
 @dataclass(frozen=True)
@@ -522,15 +989,20 @@ class NodeLimits:
     cpus: float
     pids: int
     nice: int
+    #: THE CRASH GUARD (2026-12-04): how many restarts of the node container on ONE identical engine refusal its applier
+    #: lets docker make before it stops the container and reports the refusal (node_applier.crash_guard) — two
+    #: TensorFold nodes refused their start 56 and 53 times under `restart: unless-stopped`, retried every minute.
+    crash_restarts: int
 
     def lines(self) -> list[str]:
         return [f"EDGE_NODE_MEMORY={self.memory_gib}g", f"EDGE_NODE_CPUS={self.cpus:g}",
-                f"EDGE_NODE_PIDS_LIMIT={self.pids}", f"EDGE_NODE_NICE={self.nice}"]
+                f"EDGE_NODE_PIDS_LIMIT={self.pids}", f"EDGE_NODE_NICE={self.nice}",
+                f"EDGE_NODE_CRASH_RESTARTS={self.crash_restarts}"]
 
 
 def _node_limits(where: str, raw: Any) -> NodeLimits:
     """`node_limits` — every key stated, each in range, or ValueError naming it; nothing defaulted."""
-    _keys(where, raw, ("memory_gib", "cpus", "pids", "nice"))
+    _keys(where, raw, ("memory_gib", "cpus", "pids", "nice", "crash_restarts"))
     whole = lambda v: isinstance(v, int) and not isinstance(v, bool)     # noqa: E731
     if not whole(raw["memory_gib"]) or raw["memory_gib"] < 1:
         raise ValueError(f"{where}.memory_gib must be a whole number of GiB from 1, got {raw['memory_gib']!r}")
@@ -541,18 +1013,25 @@ def _node_limits(where: str, raw: Any) -> NodeLimits:
         raise ValueError(f"{where}.pids must be a whole number of processes from 1, got {raw['pids']!r}")
     if not whole(raw["nice"]) or not -20 <= raw["nice"] <= 19:
         raise ValueError(f"{where}.nice must be a niceness from -20 to 19, got {raw['nice']!r}")
-    return NodeLimits(raw["memory_gib"], cpus, raw["pids"], raw["nice"])
+    if not whole(raw["crash_restarts"]) or raw["crash_restarts"] < 1:
+        raise ValueError(f"{where}.crash_restarts must be a whole number of restarts from 1 (how many times the node may "
+                         f"restart on one identical engine refusal before its applier stops it), got "
+                         f"{raw['crash_restarts']!r}")
+    return NodeLimits(raw["memory_gib"], cpus, raw["pids"], raw["nice"], raw["crash_restarts"])
 
 
-def _model(where: str, raw: Any, catalog) -> ClusterModel:
+def _model(where: str, raw: Any, catalog, *, store: bool = False) -> ClusterModel:
+    """A server's model reference, resolved. A STORE MODEL (`ModelSpec.in_store`: nobody staged it by hand; its folder
+    is the standard layout in each box's store, put there by provisioning) only on a recipe server (`store`): a server
+    written by hand launches from the checkpoints the fleet file names, so it is refused naming that key."""
     m = _MODEL.fullmatch(raw) if isinstance(raw, str) else None
     if m is None:
         raise ValueError(f"{where}.model must be <catalog id>[@<variant>], got {raw!r}")
     if catalog.error:
         raise ValueError(f"{where}.model {raw!r}: the model catalog could not be loaded: {catalog.error}")
     spec = catalog.get(m["id"])
-    if spec is None and m["id"] in getattr(catalog, "absent", {}):
-        raise ValueError(f"{where}.model: {m['id']} is not staged in this deployment: {catalog.absent[m['id']]}")
+    if (spec is None or (spec.in_store and not store)) and catalog.unstaged(m["id"]) is not None:
+        raise ValueError(f"{where}.model: {m['id']} is not staged in this deployment: {catalog.unstaged(m['id'])}")
     if spec is None:
         raise ValueError(f"{where}.model: no model {m['id']!r} in the catalog; it has "
                          f"{', '.join(s.id for s in catalog.specs)}")
@@ -598,10 +1077,20 @@ PIN = "kv_cache_memory"
 RAM_TIER = "kv_offload_ram_gib"
 #: The box key bounding RAM_TIER on it.
 RAM_BOUND = "kv_offload_ram_max_gib"
-#: The box key bounding a node's GPU pool where the pool is the box's own RAM (unified memory: `Box.gpu_ram_max_gib`).
+#: RETIRED (2026-12-05): a box's hand-set pool bound. Its pool is derived: its memory less `memory_free` (`_pools`).
 POOL_BOUND = "gpu_ram_max_gib"
+POOL_BOUND_RETIRED = ("a box's shared pool is its memory less what the fleet keeps free: the top-level `memory_free: "
+                      "{ram_gib, vram_gib}` (a group may state its own), and `boxes.<box>.ram_gib` where its card type "
+                      "states no memory — remove this key")
+#: THE MEMORY KEPT FREE on every box (`memory_free: {ram_gib, vram_gib}`, top level; a box group may state its own):
+#: GiB of RAM on a unified box, of VRAM on each serving card of a discrete one, never given to a server's pool.
+MEMORY_FREE, MEMORY_FREE_KEYS = "memory_free", ("ram_gib", "vram_gib")
+#: A box's RAM where its card type states none (a unified APU: the box's own RAM).
+BOX_RAM = "ram_gib"
 #: A box's node-container limits (`NodeLimits`), required on a box a contained node runs on (Control.contained).
 NODE_LIMITS = "node_limits"
+#: The box key of its one-box recipe servers' ports (`Box.node_ports`), and the server key naming one of them.
+NODE_PORTS, PORT = "node_ports", "port"
 #: THE KV CACHE'S ELEMENT TYPE — vLLM's --kv-cache-dtype (nvfp4, fp8_e4m3, … operator 2026-10-22: "implement KV nvfp4
 #: to our models"). Which values a node may take is its IMAGE's own CacheDType (vllm/config/cache.py), read out of each
 #: image into the ONE KV dtype library (vllm_lb/kv_dtype.py, kv_cache_dtypes.json) keyed by the pinned ref, with the
@@ -642,9 +1131,10 @@ def _launch_keys(control: Control) -> tuple[str, ...]:
             *(("choices",) if control.selects else ()))
 
 
-def _figures(w: str, raw: Mapping, model: ClusterModel) -> tuple[int, int, float]:
+def _figures(w: str, raw: Mapping, model: ClusterModel, *, fraction: bool = True) -> tuple[int, int, float | None]:
     """(max_model_len, max_num_seqs, gpu_memory_utilization) within `model`'s catalog limits — or ValueError in the
-    words a launch block and an intent share."""
+    words a launch block and an intent share. `fraction` False: a recipe server's node engine reads no memory fraction
+    (fleet.NodeEngine.reads), so its target states none and a value is refused — None is returned."""
     limits = model.spec.limits
     length, seqs, util = raw["max_model_len"], raw["max_num_seqs"], raw["gpu_memory_utilization"]
     if not isinstance(length, int) or isinstance(length, bool) or not 0 < length <= limits.max_model_len:
@@ -653,6 +1143,10 @@ def _figures(w: str, raw: Mapping, model: ClusterModel) -> tuple[int, int, float
     lo, hi = limits.max_num_seqs
     if not isinstance(seqs, int) or isinstance(seqs, bool) or not lo <= seqs <= hi:
         raise ValueError(f"{w}.max_num_seqs must be a whole number in {model.spec.id}'s {lo}..{hi}, got {seqs!r}")
+    if not fraction:
+        if util is not None:
+            raise ValueError(f"{w}.gpu_memory_utilization: {model.spec.id}'s engine reads no memory fraction")
+        return length, seqs, None
     if not isinstance(util, (int, float)) or isinstance(util, bool) or not 0 < util <= 1:
         raise ValueError(f"{w}.gpu_memory_utilization must be a fraction in (0, 1], got {util!r}")
     return length, seqs, float(util)
@@ -755,7 +1249,7 @@ def _tier_bound(cards, boxes: Mapping[str, Box]) -> tuple[int | None, str, str]:
     return bound, name, ""
 
 
-def ram_tier_bound(cluster: "Cluster") -> tuple[int | None, str]:
+def ram_tier_bound(cluster: "Server") -> tuple[int | None, str]:
     """(the most GiB of host RAM a KV tier of `cluster`'s node may take, "") — or (None, why it may take none) — as the
     validator judges it (`_ram_tier`), for the panel to offer and say."""
     bound, _, why = _tier_bound(cluster.serving_cards, {b.name: b for b in cluster.boxes})
@@ -910,7 +1404,7 @@ def _fit(w: str, model: ClusterModel, card: HardwareProfile, util: float, max_mo
     number is not stated (no size, no card memory, no single-card block rule or overhead, no overhead at the chunk
     asked, no measured start memory), refused, never guessed. Last, THE BOX: where the card's pool is the box's own
     RAM (its family's `pool_problem`), the pool the launch takes — `util` of the card's memory, or a pin's weights +
-    overhead + pool — within the box's own bound (`gpu_ram_max_gib`); vLLM's start check does not guard that there.
+    overhead + pool — within the box's own pool (`Box.pool_gib`); vLLM's start check does not guard that there.
     Before all of it, the MFU byte-size patch the checkpoint needs, where the card's type says it loads (`_mfu_patch`)."""
     _mfu_patch(w, model, card)
     _start_check(w, card, util)
@@ -1003,9 +1497,27 @@ class NodeEngine:
     #: Does its server load the MFU byte-size patch (deploy/standalone/vllm-mfu: a vLLM sitecustomize) — node-env turns
     #: it on only for an engine that does, and only for a checkpoint whose quant method needs it.
     mfu_patch: bool = False
+    #: Does its server take a reasoning and a tool-call parser (vLLM's and SGLang's flags) — False where the server
+    #: parses its own (TensorFold) or serves no turns (a transcription server).
+    parsers: bool = False
+    #: The launch keys it cannot start without beyond seats and context (`requires`): vLLM's memory fraction, TensorFold's
+    #: pinned pool.
+    _requires: tuple[str, ...] = ()
 
     def settings(self, task: str) -> tuple[Setting, ...]:
         raise NotImplementedError
+
+    def reads(self, task: str) -> frozenset[str]:
+        """EVERY LAUNCH KEY ITS SERVER READS for `task` — its settings but the model, and the parsers where it takes
+        them: what a one-box recipe target states (recipes.NODE_KNOBS), null for every other key."""
+        return frozenset({s.key for s in self.settings(task)} - {"model"}
+                         | (set(OPTIONAL_FIXED) if self.parsers and task == "chat" else set()))
+
+    def requires(self, task: str) -> frozenset[str]:
+        """The keys it reads and cannot start without: seats, context, its own (`_requires`) and, for a chat server
+        that takes parsers, the tool-call parser (`TASK_KEYS`: tools with tool_choice auto are refused without it)."""
+        return frozenset(("max_model_len", "max_num_seqs", *self._requires,
+                          *(TASK_KEYS[task] if self.parsers else ()))) & self.reads(task)
 
     def tiles(self, task: str) -> tuple[str, ...]:
         return TASK_TILES[task]
@@ -1034,10 +1546,21 @@ class NodeEngine:
         box sum (`pool_need`). ValueError where it is not stated."""
         raise NotImplementedError
 
-    def fit_view(self, model: ClusterModel, cluster: "Cluster", overrides: Mapping[str, Any]) -> dict | None:
+    def fit_view(self, model: ClusterModel, cluster: "Server", overrides: Mapping[str, Any]) -> dict | None:
         """The panel's fit line for `model` launched by `cluster`'s boot launch moved by `overrides`, in this engine's
         memory model (topology.local_fit) — None where a figure it needs is not a number."""
         raise NotImplementedError
+
+    #: ITS REFUSAL CLASS (node_applier.crash_guard): a pattern a line its engine prints when it gives up matches — an
+    #: exception line (`…Error: …` / `…Exception: …`, under its module: torch.OutOfMemoryError) for every engine; a
+    #: family whose fatal lines say otherwise extends it. A repeated line outside it never stops a node.
+    refusal = r"\b(?:[a-z_]\w*\.)*[A-Z]\w*(?:Error|Exception): "
+
+    def start_need_gib(self, model, card, launch):
+        """What its START needs available on the box beyond what the fleet's bound holds — `(GiB, said)` for an engine
+        whose start keeps memory free beside what it loads (TensorFold's startup reserve), None for one that keeps
+        none: its start is not gated on the box's live memory (`start_memory_problem`)."""
+        return None
 
 
 class VllmEngine(NodeEngine):
@@ -1052,6 +1575,8 @@ class VllmEngine(NodeEngine):
     memory = "gpu_memory_utilization × the card (or a pinned KV pool)"
     whole_file = "engine"
     mfu_patch = True
+    parsers = True
+    _requires = ("gpu_memory_utilization",)
     _CHAT = ("model", "max_num_seqs", "max_model_len", "gpu_memory_utilization", CHUNK, PIN, RAM_TIER, KV_DTYPE)
     _SPEECH = ("model", "max_num_seqs", "max_model_len", "gpu_memory_utilization", CHUNK, PIN)
 
@@ -1201,6 +1726,7 @@ class SglangEngine(MeasuredEngine):
     label = "SGLang"
     vocabulary = "sglang"
     whole_file = "engine"
+    parsers = True
 
     def settings(self, task):
         return tuple(SETTINGS[k] for k in ("model", "max_num_seqs", "max_model_len", KV_DTYPE))
@@ -1223,8 +1749,12 @@ class TensorfoldEngine(MeasuredEngine):
     name = "tensorfold"
     label = "TensorFold"
     vocabulary = "tensorfold"
+    #: TensorFold prints a fatal refusal as `tensorfold: <why>` and exits 1 ("tensorfold: CUDA startup memory budget
+    #: cannot fit …", "tensorfold: /models/x is neither a directory …"; both CLIs) — plus the exception lines.
+    refusal = r"^tensorfold: |" + NodeEngine.refusal
     memory = "the pinned KV pool + the catalog's engine_memory"
     whole_file = "engine"
+    _requires = (PIN,)
 
     def settings(self, task):
         return tuple(SETTINGS[k] for k in ("model", "max_num_seqs", "max_model_len", PIN))
@@ -1249,18 +1779,47 @@ class TensorfoldEngine(MeasuredEngine):
         problem = card.memory.pool_problem(box, need)
         if problem:
             raise ValueError(f"{w}: {model.ref}: {problem}")
+        # THE STARTUP RESERVE (2026-12-04): TensorFold's start keeps it FREE beside the pool and the engine,
+        # and refuses itself ("CUDA startup memory budget cannot fit … 0 tokens") when it is not — under docker's
+        # restart policy, a crash loop. So all three are held against the box's bound, and a refusal says each.
+        from vllm_lb.images import startup_reserve_gib
+        reserve, why = startup_reserve_gib(self.name, model.spec.architectures, card)
+        bound = getattr(box, "pool_gib", None)
+        total = need + reserve
+        if bound is not None and total > bound + 1e-9:
+            pool, engine = launch.kv_cache_memory / GIB, need - launch.kv_cache_memory / GIB
+            raise ValueError(f"{w}: {model.ref}: {pool:g} GiB pool + {engine:g} GiB engine + {reserve:g} GiB startup "
+                             f"reserve = {total:g} GiB > box {box.name}'s {bound:g} GiB ({box.pool_said}) — TensorFold's "
+                             f"start keeps the reserve free beside what it loads ({why}; images/tensorfold.yml "
+                             f"startup_reserve) and refuses itself without it: lower kv_cache_memory to at most "
+                             f"{max(0.0, bound - engine - reserve):g} GiB")
 
     def pool_gib(self, model, card, launch):
         return super().pool_gib(model, card, launch) + launch.kv_cache_memory / GIB
+
+    def start_need_gib(self, model, card, launch):
+        """What its start needs AVAILABLE on the box: the pool, what the engine holds beside it, and the startup reserve
+        it keeps free (`start_memory_problem`) — `(GiB, "<p> GiB pool + <e> GiB engine + <r> GiB startup reserve")`."""
+        from vllm_lb.images import startup_reserve_gib
+        pool = launch.kv_cache_memory / GIB
+        engine = self.pool_gib(model, card, launch) - pool
+        reserve, _ = startup_reserve_gib(self.name, model.spec.architectures, card)
+        total = round(pool + engine + reserve, 2)
+        return total, f"{pool:g} GiB pool + {engine:g} GiB engine + {reserve:g} GiB startup reserve"
 
     def fit_view(self, model, cluster, overrides):
         view, pin = super().fit_view(model, cluster, overrides), overrides.get(PIN, cluster.launch.kv_cache_memory)
         if view is None or not isinstance(pin, int) or isinstance(pin, bool) or pin <= 0:
             return None
-        need, budget = view["engine_gib"] + pin / GIB, view["budget_gib"]
+        from vllm_lb.images import startup_reserve_gib
+        try:
+            reserve, _ = startup_reserve_gib(self.name, model.spec.architectures, cluster.serving_cards[0].type)
+        except ValueError:
+            return None                     # no fit line where the reserve is unknown: the fit itself refuses, saying why
+        need, budget = view["engine_gib"] + pin / GIB + reserve, view["budget_gib"]
         return {**view, "engine_gib": need,
-                "text": f"{need:.1f} GiB = {pin / GIB:g} pool + {view['engine_gib']:g} engine"
-                        + (f" {'≤' if need <= budget else '>'} {budget:g} GiB" if budget is not None else "")}
+                "text": f"{need:.1f} GiB = {pin / GIB:g} pool + {view['engine_gib']:g} engine + {reserve:g} startup "
+                        f"reserve" + (f" {'≤' if need <= budget else '>'} {budget:g} GiB" if budget is not None else "")}
 
 
 #: engine name (catalog.NODE_ENGINES) → its class.
@@ -1296,7 +1855,7 @@ def _task(where: str, models) -> str:
     if len(tasks) != 1:
         raise ValueError(f"{where}: its models answer {' and '.join(tasks)} — "
                          + "; ".join(f"{m.ref} is {m.spec.task}" for m in models)
-                         + ": one cluster serves one task (the router sends it that task's requests alone)")
+                         + ": one server serves one task (the router sends it that task's requests alone)")
     return tasks[0]
 
 
@@ -1399,7 +1958,7 @@ def _choices(where: str, raw: Any, boot: ClusterModel, catalog) -> tuple[Cluster
     if twice:
         raise ValueError(f"{w} names {', '.join(twice)} twice")
     if boot.ref not in refs:
-        raise ValueError(f"{w}: the boot default {boot.ref} (the cluster's `model`) is not among them: "
+        raise ValueError(f"{w}: the boot default {boot.ref} (the server's `model`) is not among them: "
                          f"{', '.join(refs)}")
     return models
 
@@ -1419,31 +1978,73 @@ def _idle_clear(where: str, raw: Mapping, engines) -> float | None:
     return float(hours)
 
 
-def _cluster(src: str, name: str, raw: Any, boxes: Mapping[str, Box], catalog) -> Cluster:
-    where = f"{src}: clusters.{name}"
+def _server_boxes(where: str, raw: Mapping, boxes: Mapping[str, Box], groups: Mapping[str, BoxGroup]
+                  ) -> tuple[list[Box], BoxGroup]:
+    """A server's `boxes` (head first, each a box of the fleet, once) and the ONE group they lie in."""
+    listed = raw["boxes"]
+    if not isinstance(listed, list) or not listed or not all(isinstance(b, str) for b in listed):
+        raise ValueError(f"{where}.boxes must list its boxes, head first, got {listed!r}")
+    for b in listed:
+        if b not in boxes:
+            raise ValueError(f"{where}.boxes: {b!r} is no box of this fleet")
+    twice = sorted({b for b in listed if listed.count(b) > 1})
+    if twice:
+        raise ValueError(f"{where}.boxes names {', '.join(twice)} twice: one rank a box")
+    of = {b: next(g for g in groups.values() if b in g.boxes) for b in listed}
+    if len({g.name for g in of.values()}) > 1:
+        raise ValueError(f"{where}.boxes span " + ", ".join(f"{b} (box_groups.{g.name})" for b, g in of.items())
+                         + ": a server's boxes lie in one group — the boxes connected together")
+    return [boxes[b] for b in listed], of[listed[0]]
+
+
+def _cluster(src: str, name: str, raw: Any, boxes: Mapping[str, Box], catalog,
+             groups: Mapping[str, BoxGroup]) -> Server:
+    where = f"{src}: servers.{name}"
     control = CONTROLS.get(raw.get("control")) if isinstance(raw, dict) and isinstance(raw.get("control"), str) else None
     if isinstance(raw, dict) and "control" in raw and control is None:
         raise ValueError(f"{where}.control {raw['control']!r} is no control method: {', '.join(CONTROLS)}")
-    usable = ("ram_usable_fraction",) if control is not None and control.ram_usable == "required" else ()
-    iface_key = ("iface",) if control is not None and control.iface == "required" else ()
-    offers_key = ("choices", "kv_cache_dtypes") if control is not None and control.offers == "optional" else ()
-    budget_key = ("max_num_batched_tokens",) if control is not None and control.prefill_budget == "required" else ()
-    # THE LINK the ranks are joined by (executors.py: roce or ethernet across hosts) — what tp-rank opens for NCCL, a
-    # fact of the deployment (CLUSTER_LINK), never the DGX Spark pair's RoCE assumed. Required wherever a NIC is bound.
-    link_key = ("link",) if iface_key else ()
-    _keys(where, raw, ("control", "url", "ranks", *usable, *iface_key, *link_key, *budget_key),
-          ("model", "launch", "run_at_boot", "default", "reserve", "kv_idle_clear_hours", *offers_key))
-    budget = None
-    if budget_key:
-        # THE PREFILL BUDGET (operator, 2026-10-29): the compose default CLUSTER_MAX_NUM_BATCHED_TOKENS=8192 was an env
-        # number standing in for the deployment's own. It is the cluster's, in tp-rank's own range; nothing defaults it.
-        from vllm_lb.catalog import MAX_NUM_BATCHED_TOKENS_CAP            # the catalog's cap; imported where used
-        lo, hi = MAX_NUM_BATCHED_TOKENS_CAP
-        budget = raw["max_num_batched_tokens"]
-        if isinstance(budget, bool) or not isinstance(budget, int) or not lo <= budget <= hi:
-            raise ValueError(f"{where}.max_num_batched_tokens must be a whole number of prompt tokens in {lo}..{hi} "
-                             f"(the prefill budget its ranks launch with: vLLM --max-num-batched-tokens, SGLang's "
-                             f"chunk), got {budget!r}")
+    # A RECIPE SERVER (`_recipe`): its offers and its prefill budget are its recipe target's — one home, so the keys
+    # that would state them again are refused beside `recipe`, never read.
+    from_recipe = isinstance(raw, dict) and ("recipe" in raw or "target" in raw)
+    if from_recipe:
+        again = [k for k in (*RECIPE_OWNS, *RECIPE_DERIVES) if k in raw]
+        if again:
+            raise ValueError(f"{where}: a recipe server offers its recipe's model and runs its target's settings "
+                             f"(library/recipes/<model-id>/recipe.yml targets.<target>.settings) from its node build's image "
+                             f"on its boxes' address — {', '.join(again)} would say it a second time; remove "
+                             f"{'them' if len(again) > 1 else 'it'}")
+    offers_key = (("choices", "kv_cache_dtypes") if control is not None and control.offers == "optional"
+                  and not from_recipe else ())
+    budget_key = (("max_num_batched_tokens",) if control is not None and control.prefill_budget == "required"
+                  and not from_recipe else ())
+    board_keys = ("label",) + (("recipe", "target") if control is not None and control.recipes else ())
+    # A ONE-BOX RECIPE SERVER'S PORT (`port`, inside its box's node_ports) — required of it, of nobody else.
+    port_key = (PORT,) if from_recipe and control is not None and control.selects else ()
+    # A RECIPE SERVER'S ADDRESS is derived like an ssh server's (its head box's api_address on its group's api_port).
+    url_rule = "derived" if from_recipe else control.url if control is not None else "required"
+    url_key = ("url",) if url_rule == "required" else ()
+    if control is not None and control.url == "derived" and isinstance(raw, dict) and "url" in raw:
+        raise ValueError(f"{where}.url: an {control.name} server's API is its head box's api_address "
+                         f"(boxes.<head>.api_address) on its group's api_port (box_groups.<group>.api_port) — one "
+                         f"home each, so no url here; {MIGRATE}")
+    kv_key = ("kv_offload",) if control is not None and control.kv_offload == "optional" else ()
+    spoken_key = ("protocols",) if control is not None and control.protocols == "required" and not from_recipe else ()
+    if control is not None and control.protocols == "forbidden" and isinstance(raw, dict) and "protocols" in raw:
+        raise ValueError(f"{where}: control {control.name} takes no protocols — {control.executor} launches it from "
+                         f"the image matrix, whose build states them (vllm_lb/library/images/<engine>.yml); naming "
+                         f"them here would be a second definition")
+    if spoken_key and isinstance(raw, dict) and "protocols" not in raw:
+        raise ValueError(f"{where}: control {control.name} needs protocols: the API families its server answers — "
+                         f"its image is this deployment's own, so the fleet is the one place that says it. Add e.g. "
+                         f"`protocols: [{', '.join(protocols.OF_TASK['chat'])}]` (of {', '.join(protocols.PROTOCOLS)}), "
+                         f"or a mapping of catalog row id to such a list where its models run different images")
+    if isinstance(raw, dict):
+        _attached(where, raw)        # asked first: a file written before load balancers lacks it on every server
+    # The prefill budget is listed OPTIONAL here and judged once the rows it offers are known (`_prefill_budget`): it is
+    # required of a server that may run an engine taking one, refused for one whose every row chooses its own.
+    _keys(where, raw, (ATTACH, "control", *url_key, "boxes", *spoken_key, *port_key),
+          ("model", "launch", "reserve", "kv_idle_clear_hours", "translate", *offers_key, *kv_key, *budget_key,
+           *board_keys))
     offers = None
     if "choices" in raw and offers_key:
         # WHAT THIS DEPLOYMENT OFFERS of the shared catalog (operator, 2026-10-26: "remove original censored from our
@@ -1455,6 +2056,7 @@ def _cluster(src: str, name: str, raw: Any, boxes: Mapping[str, Box], catalog) -
         twice = sorted({r for r in offers if offers.count(r) > 1})
         if twice:
             raise ValueError(f"{where}.choices names {', '.join(twice)} twice")
+    budget = _prefill_budget(where, raw, offers, catalog) if budget_key else None
     kv_dtypes = None
     if "kv_cache_dtypes" in raw and offers_key:
         # THE KV ELEMENT TYPES THIS DEPLOYMENT RUNS (operator, 2026-10-26: "skip FP16 everywhere, FP8 is default unless
@@ -1462,7 +2064,7 @@ def _cluster(src: str, name: str, raw: Any, boxes: Mapping[str, Box], catalog) -
         # every Start of that row would be refused.
         listed, known = raw["kv_cache_dtypes"], kv_dtype.library().layouts
         if not isinstance(listed, list) or not listed:
-            raise ValueError(f"{where}.kv_cache_dtypes must list the KV dtypes this cluster runs; leave the key out "
+            raise ValueError(f"{where}.kv_cache_dtypes must list the KV dtypes this server runs; leave the key out "
                              f"to run every one its images take")
         for d in listed:
             if d not in known:
@@ -1479,30 +2081,18 @@ def _cluster(src: str, name: str, raw: Any, boxes: Mapping[str, Box], catalog) -
             if own not in kv_dtypes:
                 raise ValueError(f"{where}: {spec_id} runs KV {own}, not one of kv_cache_dtypes "
                                  f"({', '.join(kv_dtypes)}): leave it out of `choices`, or list its dtype")
-    fraction = raw.get("ram_usable_fraction")
-    if usable and (isinstance(fraction, bool) or not isinstance(fraction, (int, float)) or not 0 < fraction < 1):
-        raise ValueError(f"{where}.ram_usable_fraction must be a number between 0 and 1 (the share of each box's "
-                         f"MemTotal a start may take, e.g. 0.98), got {fraction!r}")
-    iface = _text(f"{where}.iface", raw["iface"], _IFACE,
-                  "the interface name NCCL binds on each rank box (NCCL_SOCKET_IFNAME), e.g. bond0") if iface_key else None
-    boot = raw.get("run_at_boot")
-    if "run_at_boot" in raw and not isinstance(boot, bool):
-        raise ValueError(f"{where}.run_at_boot must be true or false, got {boot!r}")
-    default = raw.get("default")
-    if "default" in raw and not isinstance(default, bool):
-        raise ValueError(f"{where}.default must be true or false, got {default!r}")
     control = CONTROLS.get(raw["control"]) if isinstance(raw["control"], str) else None
     if control is None:
         raise ValueError(f"{where}.control {raw['control']!r} is no control method: {', '.join(CONTROLS)}")
     # `reserve: false` — a node that shares its box with the broker's own lane there (allowed by broker_parrot's GPU
     # guard) instead of holding the box: the one word against its control's rule, so only `false`, only where it reserves.
     if "reserve" in raw and (raw["reserve"] is not False or not control.reserves):
-        raise ValueError(f"{where}.reserve: only `reserve: false` is said, on a cluster whose control reserves its "
+        raise ValueError(f"{where}.reserve: only `reserve: false` is said, on a server whose control reserves its "
                          f"boxes (control {control.name} {'does' if control.reserves else 'reserves nothing'}); "
                          f"got {raw['reserve']!r}")
     for key, why in (("model", "what the node serves (<catalog id>[@<variant>])"),
                      ("launch", "how the node is launched (its boot default)")):
-        rule = getattr(control, key)
+        rule = "forbidden" if from_recipe else getattr(control, key)
         if rule == "forbidden" and key in raw:
             raise ValueError(f"{where}: control {control.name} takes no {key} — the operator's Start on the panel "
                              f"names it and {control.executor} launches it; naming it here would be a second "
@@ -1510,29 +2100,73 @@ def _cluster(src: str, name: str, raw: Any, boxes: Mapping[str, Box], catalog) -
         if rule == "required" and key not in raw:
             raise ValueError(f"{where}: control {control.name} needs a {key}: {why} — the fleet is the one place "
                              f"that says it")
+    if from_recipe and not control.recipes:
+        raise ValueError(f"{where}: control {control.name} runs no recipe server — "
+                         f"{', '.join(n for n, c in CONTROLS.items() if c.recipes)} do")
     model = _model(where, raw["model"], catalog()) if "model" in raw else None
     if "launch" in raw:
         _keys(f"{where}.launch", raw["launch"], _launch_keys(control), OPTIONAL + OPTIONAL_FIXED)
-    choices = _choices(where, raw["launch"]["choices"], model, catalog()) if control.selects else ()
+    choices = _choices(where, raw["launch"]["choices"], model, catalog()) if "launch" in raw and control.selects else ()
     launch, images, task = (_launch(where, raw["launch"], model, control, choices) if "launch" in raw
                             else (None, {}, _task(where, (model,)) if model is not None else "chat"))
-    url = _text(f"{where}.url", raw["url"], _URL, "an http(s) URL")
-    ranks_raw = raw["ranks"]
-    if not isinstance(ranks_raw, list) or not ranks_raw:
-        raise ValueError(f"{where}.ranks must list its ranks, head first")
-    if control.ranks is not None and len(ranks_raw) != control.ranks:
+    server_boxes, group = _server_boxes(where, raw, boxes, groups)
+    if control.ranks is not None and len(server_boxes) != control.ranks:
         raise ValueError(f"{where}: control {control.name} ({control.executor}) runs {control.ranks} ranks, "
-                         f"not {len(ranks_raw)}")
+                         f"not {len(server_boxes)}")
+    recipe_id = target_key = None
+    spoken = None
+    if from_recipe:
+        recipe_id, target_key, offers, budget = _recipe(where, raw, server_boxes, group, catalog)
+        if control.selects:
+            # A ONE-BOX RECIPE SERVER (a local node): its model, its one choice, its boot launch and its protocols are
+            # its recipe's and its target's (`recipe_launch`) — what a declared node writes by hand.
+            model = _model(f"{where}.recipe", offers[0], catalog(), store=True)
+            choices = (model,)
+            from vllm_lb import recipes
+            launch, images, task, spoken = recipe_launch(where, recipes.library()[recipe_id], target_key, model)
+            offers, budget = None, None
+    label = _text(f"{where}.label", raw["label"], _LABEL, "a short display name (up to 64 characters)") \
+        if "label" in raw else None
+    # WHAT ITS GROUP STATES FOR IT: the NIC, link and RoCE ports (where it binds a NIC), the RAM share and the API port
+    # (where it says so) — read from the group, the one home, never restated on the server.
+    gw = f"{src}: box_groups.{group.name}"
+    binds = control.iface == "required"
+    if binds and len(group.boxes) < 2:
+        raise ValueError(f"{where}: control {control.name} binds a NIC across boxes, but box_groups.{group.name} is "
+                         f"one box")
+    if control.ram_usable == "required" and group.ram_usable_fraction is None:
+        raise ValueError(f"{gw} runs {control.name} server {name!r}, so it states ram_usable_fraction (the share of "
+                         f"each box's MemTotal a start may take, e.g. 0.98)")
+    if url_rule == "derived" and port_key:
+        # A ONE-BOX RECIPE SERVER is published on its own port of its box's range (`_node_port`), at the box's
+        # api_address — never its group's api_port, which a pair's head rank holds.
+        head = server_boxes[0]
+        port = _node_port(where, raw[PORT], head)
+        if head.api_address is None:
+            raise ValueError(f"{src}: boxes.{head.name} runs one-box recipe server {name!r}, so it states api_address "
+                             f"(the address the gateway dials its API at)")
+        if head.storage is None:      # a stated storage block always names models (fleet.Storage takes both)
+            # its node mounts the checkpoints from here (recipe_node_wiring EDGE_MODELS_DIR): said at load, never found
+            # by the node loop on every cycle
+            raise ValueError(f"{src}: boxes.{head.name} runs one-box recipe server {name!r}, so it states "
+                             f"storage.models (boxes.{head.name}.storage.models: the folder its node mounts the "
+                             f"checkpoints from, as {head.name} sees it)")
+        url = f"http://{head.api_address}:{port}"
+    elif url_rule == "derived":
+        head = server_boxes[0]
+        if group.api_port is None:
+            raise ValueError(f"{gw} runs {control.name} server {name!r}, so it states api_port (the port its head "
+                             f"rank's API listens on, e.g. 8100)")
+        if head.api_address is None:
+            raise ValueError(f"{src}: boxes.{head.name} heads {control.name} server {name!r}, so it states api_address "
+                             f"(the address the gateway dials its API at)")
+        url = f"http://{head.api_address}:{group.api_port}"
+    else:
+        url = _text(f"{where}.url", raw["url"], _URL, "an http(s) URL")
+    offload = _kv_offloads(where, raw, server_boxes, boxes)
     ranks, cards = [], []
-    for i, r in enumerate(ranks_raw):
-        rw = f"{where}.ranks[{i}]"
-        _keys(rw, r, ("box", "interconnect") if control.interconnect else ("box",),
-              ("kv_offload",) if control.kv_offload == "optional" else ())
-        box = boxes.get(r["box"]) if isinstance(r["box"], str) else None
-        if box is None:
-            raise ValueError(f"{rw}.box {r['box']!r} is no box of this fleet")
-        if any(rank.box == box.name for rank in ranks):
-            raise ValueError(f"{rw}.box {box.name!r} holds two ranks of one cluster")
+    for box in server_boxes:
+        rw = f"{where}.boxes {box.name}"
         serving = box.serving_cards
         if not serving:
             raise ValueError(f"{rw}: box {box.name!r} has no card with serves: true for the rank to run on")
@@ -1546,9 +2180,12 @@ def _cluster(src: str, name: str, raw: Any, boxes: Mapping[str, Box], catalog) -
         if control.ssh == "required" and box.ssh is None:
             raise ValueError(f"{rw}: control {control.name} reaches box {box.name!r} over SSH, but the box names no "
                              f"ssh")
-        ranks.append(Rank(box=box.name, interconnect=(_text(f"{rw}.interconnect", r["interconnect"])
-                                                      if control.interconnect else None),
-                          kv_offload=_kv_offload(rw, r, boxes)))
+        if from_recipe and box.ssh is None:
+            raise ValueError(f"{rw}: a recipe server is provisioned over its boxes' ssh (its checkpoints fetched "
+                             f"into box {box.name!r}'s store, its image put in its docker), and the box names no ssh "
+                             f"(boxes.{box.name}.ssh)")
+        ranks.append(Rank(box=box.name, interconnect=box.interconnect if control.interconnect else None,
+                          kv_offload=offload.get(box.name)))
         cards.extend(serving)
     disks = [r.kv_offload.disk for r in ranks if r.kv_offload]
     ranks = [replace(r, kv_offload=r.kv_offload and replace(r.kv_offload, disk_ranks=disks.count(r.kv_offload.disk)))
@@ -1567,8 +2204,8 @@ def _cluster(src: str, name: str, raw: Any, boxes: Mapping[str, Box], catalog) -
     if control.selects:
         # Every model the panel may select is fit to the card it serves on at the boot launch's memory fraction (or
         # pin). A refusal is KEPT PER CHOICE (`refused`: a row with no measured engine_memory is refused for
-        # itself, never for the node's other choices); the boot default's makes the cluster `unlaunchable` —
-        # `parse_fleet` raises it for a boot cluster, the run refuses the rest.
+        # itself, never for the node's other choices); the boot default's makes the server `unlaunchable` —
+        # declared, not run (cluster_run.py): it blocks only itself.
         for choice in choices:
             engine = _engine(where, choice)
             try:
@@ -1577,28 +2214,221 @@ def _cluster(src: str, name: str, raw: Any, boxes: Mapping[str, Box], catalog) -
             except ValueError as exc:
                 refused[choice.ref] = str(exc)
         unlaunchable = refused.get(model.ref, "")
-    return Cluster(name=name, control=control.name, url=url, ranks=tuple(ranks), serving_cards=tuple(cards),
-                   model=model, launch=launch, choices=choices, boxes=tuple(boxes[r.box] for r in ranks),
-                   run_at_boot=boot, default=default, unlaunchable=unlaunchable, task=task,
-                   reserves=control.reserves and raw.get("reserve") is not False,
-                   images=MappingProxyType(images), refused=MappingProxyType(refused),
-                   ram_usable_fraction=float(fraction) if usable else None, iface=iface, offers=offers,
-                   kv_dtypes=kv_dtypes, max_num_batched_tokens=budget,
-                   # the ENGINES its models run, not the image map's keys: those are catalog rows since an engine may
-                   # run a different image per model (`Cluster.engines` reads them the same way).
-                   kv_idle_clear_hours=_idle_clear(where, raw, tuple(dict.fromkeys(
-                       m.spec.node_engine for m in (model, *choices) if m is not None and m.spec.id in images))),
-                   link=_link(where, raw, link_key, ranks, cards, boxes))
+    stated = (_protocols(where, raw["protocols"], (model, *choices), task) if spoken_key
+              else MappingProxyType(spoken) if spoken is not None else None)
+    return Server(name=name, control=control.name, url=url, ranks=tuple(ranks), serving_cards=tuple(cards),
+                  protocols=stated,
+                  translate=(protocols.read_translate(f"{where}.translate", raw["translate"], stated)
+                             if "translate" in raw else ()),
+                  model=model, launch=launch, choices=choices, boxes=tuple(boxes[r.box] for r in ranks),
+                  unlaunchable=unlaunchable, task=task,
+                  load_balancer=_attached(where, raw),
+                  reserves=control.reserves and raw.get("reserve") is not False,
+                  images=MappingProxyType(images), refused=MappingProxyType(refused),
+                  ram_usable_fraction=group.ram_usable_fraction if control.ram_usable == "required" else None,
+                  iface=group.iface if binds else None, offers=offers, group=group.name,
+                  roce=group.roce if binds else None,
+                  kv_dtypes=kv_dtypes, max_num_batched_tokens=budget, takes_prefill_budget=budget is not None,
+                  # the ENGINES its models run, not the image map's keys: those are catalog rows since an engine may
+                  # run a different image per model (`Server.engines` reads them the same way).
+                  kv_idle_clear_hours=_idle_clear(where, raw, tuple(dict.fromkeys(
+                      m.spec.node_engine for m in (model, *choices) if m is not None and m.spec.id in images))),
+                  link=_link(gw, group.link if binds else None, binds, ranks, cards, boxes),
+                  recipe=recipe_id, target=target_key, label=label)
 
 
-def _kv_offload(where: str, raw: Mapping, boxes: Mapping[str, Box]) -> KvOffload | None:
-    """Where a rank's disk tier is written — or None where it names none. `mount` is what must be MOUNTED under `dir`
-    (`/` for the box's own root): an NFS mount that dropped leaves an empty folder on the root disk, and a tier written
-    there would fill it. `disk` is the box whose disk it is, so ranks sharing one are judged by the sum."""
-    if "kv_offload" not in raw:
+#: What a recipe server's recipe target states, and so a key beside `recipe` may not (`_cluster`).
+RECIPE_OWNS = ("choices", "kv_cache_dtypes", "max_num_batched_tokens")
+#: What a recipe server's recipe, target and boxes derive — the model (and variant), the launch, the API families its
+#: build answers and its address — so a key beside `recipe` may not state them either.
+RECIPE_DERIVES = ("model", "launch", "protocols", "url")
+#: A server's display name: printable, short.
+_LABEL = re.compile(r"[^\x00-\x1f\x7f]{1,64}")
+
+
+def target_fits(target, server_boxes, group: BoxGroup) -> str:
+    """WHY recipe target `target` (recipes.Target) is NOT the shape of these boxes ("" when it is): its box count,
+    each box's serving cards (how many, which hardware type) and, across boxes, the group's link among the links the
+    target runs over. The one shape rule — the loader's (`_recipe`) and placement's (placement.py)."""
+    if len(server_boxes) != target.boxes:
+        return (f"target {target.key} runs on {target.boxes} box{'es' if target.boxes > 1 else ''}, not "
+                f"{len(server_boxes)}")
+    for b in server_boxes:
+        serving = b.serving_cards
+        if len(serving) != target.cards_per_box or any(c.type.key != target.type for c in serving):
+            have = ", ".join(c.type.key for c in serving) or "no card"
+            return (f"target {target.key} runs on {target.cards_per_box} {target.type} card a box; box {b.name} "
+                    f"serves on {have}")
+    if target.boxes > 1 and group.link not in (target.link or ()):
+        return (f"target {target.key} runs over {', '.join(target.link or ()) or 'no link'}; box_groups."
+                f"{group.name} is joined over {group.link or 'nothing'}")
+    return ""
+
+
+def _recipe(where: str, raw: Mapping, server_boxes, group: BoxGroup, catalog
+            ) -> tuple[str, str, tuple[str, ...], int | None]:
+    """A RECIPE SERVER's `recipe` and `target` (see the module): the recipe in the checked library, the target one of
+    its targets that fits these boxes (`target_fits`) and states settings, its model (and variant) one the catalog
+    launches here — staged, else refused in the catalog's words — and what follows from them: the offers (that one
+    model) and the prefill budget (the target's, where its engine takes one; None where it chooses its own)."""
+    from vllm_lb import recipes
+    from vllm_lb.catalog import ENGINE_REFUSES
+    for k in ("recipe", "target"):
+        if k not in raw:
+            raise ValueError(f"{where}: a recipe server states both `recipe` (a library/recipes/<model-id>/recipe.yml) and "
+                             f"`target` (one of its <boxes>x-<type> targets) — {k} is missing")
+    lib = recipes.library()
+    rid, tkey = raw["recipe"], raw["target"]
+    recipe = lib.get(rid) if isinstance(rid, str) else None
+    if recipe is None or not recipe.startable:
+        raise ValueError(f"{where}.recipe: no recipe {rid!r} a server can be started from in the library "
+                         f"(vllm_lb/library/recipes): it has {', '.join(n for n, r in lib.items() if r.startable)}")
+    target = recipe.targets.get(tkey) if isinstance(tkey, str) else None
+    if target is None:
+        raise ValueError(f"{where}.target: {recipe.file} has no target {tkey!r}; its targets are "
+                         f"{', '.join(recipe.targets) or 'none'}")
+    problem = target_fits(target, server_boxes, group)
+    if problem:
+        raise ValueError(f"{where}.target: {problem}")
+    if target.settings is None:
+        raise ValueError(f"{where}.target: {recipe.file} targets.{tkey} states no settings (nothing tested on it)")
+    model = _model(f"{where}.recipe", rid + (f"@{target.variant}" if target.variant else ""), catalog(), store=True)
+    if model.spec.in_store:
+        # ITS MODEL IS PROVISIONED INTO THE BOXES' STORES (vllm_lb/provision.py) and launched from each box's own: a
+        # box naming no store has nowhere to hold it or look for it.
+        bare = [b.name for b in server_boxes if b.storage is None]
+        if bare:
+            raise ValueError(f"{where}: {rid} is not staged by hand (checkpoints.{rid}), so it is provisioned into "
+                             f"its boxes' stores — box {bare[0]} names none: set boxes.{bare[0]}.storage")
+    key = "max_num_batched_tokens"
+    if target.boxes == 1 or key in ENGINE_REFUSES.get(recipe.cluster_engine, {}):
+        # A one-box node's prompt chunk is its launch's own (the target's node knob), no server-wide budget.
+        return rid, tkey, (model.ref,), None
+    if target.settings[key] is None:
+        raise ValueError(f"{where}.target: {recipe.file} targets.{tkey}.settings.{key} is null, but "
+                         f"{recipe.cluster_engine} takes a prefill budget — state it there")
+    return rid, tkey, (model.ref,), target.settings[key]
+
+
+def recipe_launch(where: str, recipe, tkey: str, model: ClusterModel
+                  ) -> tuple[SelectedLaunch, dict[str, str], str, dict[str, tuple[str, ...]]]:
+    """A ONE-BOX RECIPE SERVER'S boot launch, its images, its task and its protocols — what a declared local node writes
+    by hand, read from the library: the figures and parsers are the target's settings (recipes.NODE_KNOBS, held to
+    the node engine's reading by the library check), the served name, checkpoint, drafter and vision the catalog row's,
+    the image the node build's tag (recipes.image_tag; a Start runs the id the box holds it under) and the
+    protocols that build's (library/images/<engine>.yml builds.<build>.protocols). Each figure passes the same
+    validators as a launch block's (`_figures`, `_chunk`, `_pin`, `_ram`); the fit is judged by the caller as for any
+    node (`refused` / `unlaunchable`). `recipe`: a checked recipes.Recipe — the gateway's from its recipes root, a
+    recipe directory's render (vllm_lb/recipe_dirs.py) from the root it renders: one assembly of a one-box launch."""
+    from vllm_lb import recipes
+    from vllm_lb.images import build_of
+    target = recipe.targets[tkey]
+    w = f"{where}.target {tkey}: {recipe.file} targets.{tkey}.settings"
+    engine = _engine(where, model)
+    if engine.name != recipe.node_engine:
+        raise ValueError(f"{w}: the catalog runs {model.ref} on {engine.name}, the recipe's node build is "
+                         f"{recipe.node_engine}'s")
+    task = model.spec.task
+    s = dict(target.settings)
+    reads = engine.reads(task)
+    asked = {k: s[k] for k in _FIGURES}
+    length, seqs, util = _figures(w, asked, model, fraction="gpu_memory_utilization" in reads)
+    tag = recipes.image_tag(recipe, target)
+    built = build_of(recipe.node_engine, recipe.node_build)
+    if not built.protocols.known or not built.protocols.value:
+        raise ValueError(f"{w}: {recipe.node_engine} build {recipe.node_build} states no protocols "
+                         f"({built.protocols.source}): which API families its server answers is unknown")
+    launch = SelectedLaunch(
+        image=tag, engine=engine.name, served_name=model.spec.served_name, max_model_len=length, max_num_seqs=seqs,
+        gpu_memory_utilization=util, max_num_batched_tokens=_chunk(w, s, seqs), kv_cache_memory=_pin(w, s),
+        kv_offload_ram_gib=_ram(w, s), kv_cache_dtype=s[KV_DTYPE], reasoning_parser=s["reasoning_parser"],
+        tool_call_parser=s["tool_call_parser"], model=model.ref, checkpoint=model.checkpoint,
+        draft=model.spec.node_draft, vision=model.spec.vision is True, max_queue=_queue(w, s),
+        compute_type=_compute(w, s))
+    return launch, {model.spec.id: tag}, task, {model.spec.id: tuple(built.protocols.value)}
+
+
+def _prefill_budget(where: str, raw: Mapping, offers: tuple[str, ...] | None, catalog) -> int | None:
+    """THE PREFILL BUDGET of a server whose control takes one (ssh: tp-rank's CLUSTER_MAX_NUM_BATCHED_TOKENS) — what its
+    ranks launch with when neither the operator's knob nor the model's own says.
+
+    The operator, 2026-10-29: the compose default CLUSTER_MAX_NUM_BATCHED_TOKENS=8192 was an env number standing in for
+    the deployment's own. It is the server's, in tp-rank's own range; nothing defaults it.
+
+    Since 2026-12-03 an engine that chooses its own prompt chunk (`catalog.ENGINE_REFUSES` naming
+    max_num_batched_tokens — TensorFold) takes no budget, so a server whose offered rows (`choices`) ALL run such an
+    engine states NONE: the key is REFUSED there with the engine's own reason — one place says it, the engine — and
+    None is returned (tp_rank_env then sends none). A server that may run vLLM or SGLang — any such row among its
+    choices, or no `choices` at all (every cluster row of the catalog) — must state it, as before."""
+    from vllm_lb.catalog import CLUSTER_MODE, ENGINE_REFUSES, MAX_NUM_BATCHED_TOKENS_CAP   # imported where used
+    key = "max_num_batched_tokens"
+    rows = [r.split("@")[0] for r in offers] if offers is not None else None
+    engines = (tuple(dict.fromkeys(catalog().get(r).profile(CLUSTER_MODE).engine for r in rows))
+               if rows is not None else ())
+    refusing = [e for e in engines if key in ENGINE_REFUSES.get(e, {})]
+    if engines and len(refusing) == len(engines):
+        if key in raw:
+            raise ValueError(f"{where}.{key}: every row this server offers runs {', '.join(engines)}, which takes no "
+                             f"prefill budget — {ENGINE_REFUSES[refusing[0]][key]}. Leave the key out")
         return None
-    where = f"{where}.kv_offload"
-    d = _keys(where, raw["kv_offload"], ("dir", "mount", "disk"), ("ram_gb",))
+    if key not in raw:
+        needs = "its choices include rows of an engine that takes one" if rows is not None else \
+            "it offers every cluster row (no `choices`), and vLLM / SGLang rows take one"
+        raise ValueError(f"{where}: missing required key {key!r} — the prefill budget its ranks launch with (vLLM "
+                         f"--max-num-batched-tokens, SGLang's chunk): {needs}")
+    lo, hi = MAX_NUM_BATCHED_TOKENS_CAP
+    budget = raw[key]
+    if isinstance(budget, bool) or not isinstance(budget, int) or not lo <= budget <= hi:
+        raise ValueError(f"{where}.{key} must be a whole number of prompt tokens in {lo}..{hi} "
+                         f"(the prefill budget its ranks launch with: vLLM --max-num-batched-tokens, SGLang's "
+                         f"chunk), got {budget!r}")
+    return budget
+
+
+def _protocols(where: str, raw: Any, models, task: str) -> Mapping[str, tuple[str, ...]]:
+    """catalog row id → the protocols the server answers running it, for every model it serves (`models`: its model
+    and choices), from the cluster's `protocols`:
+
+      protocols: [<protocol>, ...]                  whatever it runs, its server answers these
+      protocols: {<row id>: [<protocol>, ...]}      its models run DIFFERENT images (`_images`): one list per model
+
+    Each a protocol of the cluster's task (protocols.OF_TASK). Per model every row is named and no other — a row left
+    out would be routed on another row's word."""
+    w = f"{where}.protocols"
+    rows = list(dict.fromkeys(m.spec.id for m in models if m is not None))
+    if not isinstance(raw, dict):
+        spoken = protocols.read(w, raw, task)
+        return MappingProxyType({row: spoken for row in rows})
+    missing, stray = [r for r in rows if r not in raw], [str(k) for k in raw if k not in rows]
+    if missing or stray:
+        raise ValueError(f"{w} maps each model it serves ({', '.join(rows)}) to its protocols"
+                         + (f"; missing {', '.join(missing)}" if missing else "")
+                         + (f"; {', '.join(stray)} is no model of this server" if stray else ""))
+    return MappingProxyType({row: protocols.read(f"{w}.{row}", raw[row], task) for row in rows})
+
+
+def _kv_offloads(where: str, raw: Mapping, server_boxes, boxes: Mapping[str, Box]) -> dict[str, KvOffload]:
+    """`kv_offload: {<box>: {dir, mount, disk, ram_gb?}}` — where each rank's disk tier is written, keyed by one of
+    the server's own boxes (a rank is its box's: until 2026-12-03 it sat on `ranks[i]`); a box left out names none."""
+    if "kv_offload" not in raw:
+        return {}
+    w = f"{where}.kv_offload"
+    if not isinstance(raw["kv_offload"], dict) or not raw["kv_offload"]:
+        raise ValueError(f"{w} must map a box of this server to where its rank's disk tier is written")
+    own = [b.name for b in server_boxes]
+    out = {}
+    for box, d in raw["kv_offload"].items():
+        if box not in own:
+            raise ValueError(f"{w}.{box}: {box!r} is no box of this server ({', '.join(own)})")
+        out[box] = _kv_offload(f"{w}.{box}", d, boxes)
+    return out
+
+
+def _kv_offload(where: str, raw: Any, boxes: Mapping[str, Box]) -> KvOffload:
+    """Where a rank's disk tier is written. `mount` is what must be MOUNTED under `dir` (`/` for the box's own root): an
+    NFS mount that dropped leaves an empty folder on the root disk, and a tier written there would fill it. `disk` is
+    the box whose disk it is, so ranks sharing one are judged by the sum."""
+    d = _keys(where, raw, ("dir", "mount", "disk"), ("ram_gb",))
     paths = {}
     for key in ("dir", "mount"):
         v = _text(f"{where}.{key}", d[key], _ABS_PATH, "an absolute path of [A-Za-z0-9._/-] on the rank's box")
@@ -1617,18 +2447,128 @@ def _kv_offload(where: str, raw: Mapping, boxes: Mapping[str, Box]) -> KvOffload
     return KvOffload(disk=disk, disk_ranks=1, ram_gb=ram, **paths)
 
 
-def _link(where: str, raw: Mapping, link_key, ranks, cards, boxes: Mapping[str, Box]) -> str | None:
-    """The cluster's `link` — one its topology may name (executors.py) — or None where it states none."""
-    if not link_key:
+def _link(where: str, link: str | None, binds: bool, ranks, cards, boxes: Mapping[str, Box]) -> str | None:
+    """The server's link (its group's) — one its topology may name (executors.py) — or None where it binds none."""
+    if not binds:
         return None
     from vllm_lb.executors import topology_of
-    link = raw["link"]
     probe = topology_of(type("Probe", (), {"ranks": tuple(ranks), "serving_cards": tuple(cards), "link": link}),
                         boxes)
     why = probe.problem()
     if why:
         raise ValueError(f"{where}: {why}")
     return link
+
+
+#: A server's key naming the load balancer it is attached to — or `none` (`DETACHED`): started, never routed.
+ATTACH = "load_balancer"
+DETACHED = "none"
+#: `loose: refuse` — a load balancer that takes only a model one of its servers serves.
+REFUSE = "refuse"
+
+
+def _servers(source: str, raw: Any) -> tuple[dict, dict]:
+    """The file's `servers:` split by who starts them: the engines the gateway starts or observes (`control` ssh, local,
+    none — each a `Server`) and the CLASSIC servers the broker starts (`control: broker` — each a `Backend`)."""
+    servers = _named(f"{source}: servers", raw["servers"])
+    classic = {n: c for n, c in servers.items() if isinstance(c, dict) and c.get("control") == BROKER}
+    return {n: c for n, c in servers.items() if n not in classic}, classic
+
+
+def _attached(where: str, raw: Any) -> str | None:
+    """The load balancer a server names (`load_balancer`) — None for `none` — or ValueError naming the line to add.
+    Whether a load balancer of that name exists is the whole table's check (`_load_balancers`)."""
+    if not isinstance(raw, dict) or ATTACH not in raw:
+        raise ValueError(f"{where} names no {ATTACH}: the load balancer it is attached to (a key of `load_balancers:`) "
+                         f"— or `{ATTACH}: {DETACHED}` for a server that is started and never routed. Add the line.")
+    name = _text(f"{where}.{ATTACH}", raw[ATTACH], _NAME, f"a load balancer's name, or `{DETACHED}`")
+    return None if name == DETACHED else name
+
+
+def _classic(source: str, name: str, raw: Any, boxes: Mapping[str, Box]) -> Backend:
+    """A CLASSIC server (`control: broker`): the broker starts it on its box's serving cards and names it by that box's
+    label; the gateway leases it and dials `url`. It states its box (one rank) and nothing the broker decides — no
+    model, no launch, no protocols (its build of the image matrix states those)."""
+    where = f"{source}: servers.{name}"
+    _keys(where, raw, (ATTACH, "control", "url", "boxes"))
+    listed = raw["boxes"]
+    if not isinstance(listed, list) or len(listed) != 1:
+        raise ValueError(f"{where}.boxes must name its one box ([<box>]): a classic server runs on one box")
+    box = boxes.get(listed[0]) if isinstance(listed[0], str) else None
+    if box is None:
+        raise ValueError(f"{where}.boxes: {listed[0]!r} is no box of this fleet")
+    if not box.serving_cards:
+        raise ValueError(f"{where}: box {box.name!r} has no card with serves: true for the server to run on")
+    return Backend(box=box.name, url=_text(f"{where}.url", raw["url"], _URL, "an http(s) URL"), name=name,
+                   load_balancer=_attached(where, raw))
+
+
+def _load_balancers(source: str, raw: Any, clusters: Mapping[str, Server], backends: Mapping[str, Backend]
+                    ) -> dict[str, LoadBalancer]:
+    """THE GATEWAY'S ROUTES (`load_balancers:`, vllm_lb/load_balancers.py), every key said:
+
+      task     chat | transcription — the one task it routes; its servers serve it
+      default  true | false — does it take a request of its task naming no model, or a name nothing claims? At most
+               one per task; none = such a request is refused 400 naming the live models
+      names    extra names it claims, beyond what its servers serve: exact, or `prefix*`; [] = none
+      loose    the ORDER a request with no served name walks its servers in — the first that is ready takes it. An
+               entry is a server, or a list of servers walked as one. `refuse` = it takes served names only.
+      port     its OWN ENDPOINT: the TCP port the gateway listens on for it alone — a request there is
+               routed through it and nothing else; `none` = no endpoint of its own. Required, so "no endpoint" is
+               a choice, never an omission. Inside LB_ENDPOINT_PORTS, not the main port, not LB_HW_PORT: env, checked
+               where both are known (config.endpoint_refusal); two load balancers on one port: `load_balancers.check`.
+
+    Held to the table's invariants with every server's attachment (`load_balancers.check`)."""
+    where = f"{source}: load_balancers"
+    out: dict[str, LoadBalancer] = {}
+    for name, lb in _named(where, raw).items():
+        w = f"{where}.{name}"
+        if isinstance(lb, dict) and "port" not in lb:
+            raise ValueError(f"{w} takes task, default, names, loose, port; missing port — the port it answers on "
+                             f"alone (inside lb/.env LB_ENDPOINT_PORTS), or `port: {NO_PORT}` for no endpoint of its "
+                             f"own (since 2026-12-04; {MIGRATE} with `port: {NO_PORT}` on each)")
+        _keys(w, lb, ("task", "default", "names", "loose", "port"))
+        if not isinstance(lb["default"], bool):
+            raise ValueError(f"{w}.default must be true or false, got {lb['default']!r}")
+        names, loose = lb["names"], lb["loose"]
+        if not isinstance(names, list) or any(not isinstance(n, str) for n in names):
+            raise ValueError(f"{w}.names must list the names it claims (exact, or prefix*; [] for none), got {names!r}")
+        entries = None
+        if loose != REFUSE:
+            if not isinstance(loose, list) or any(
+                    not (isinstance(e, str) or (isinstance(e, list) and e and all(isinstance(n, str) for n in e)))
+                    for e in loose):
+                raise ValueError(f"{w}.loose must be `{REFUSE}`, or the order a request with no served name walks its "
+                                 f"servers in — each entry a server, or a list of servers walked as one — got {loose!r}")
+            entries = tuple((e,) if isinstance(e, str) else tuple(e) for e in loose)
+        port = lb["port"]
+        if port != NO_PORT and (isinstance(port, bool) or not isinstance(port, int) or not 0 < port < 65536):
+            raise ValueError(f"{w}.port must be the TCP port this load balancer answers on alone (inside lb/.env "
+                             f"LB_ENDPOINT_PORTS), or `{NO_PORT}` for no endpoint of its own; got {port!r}")
+        out[name] = LoadBalancer(name, lb["task"] if isinstance(lb["task"], str) else repr(lb["task"]),
+                                 lb["default"], tuple(names), entries, port=None if port == NO_PORT else port)
+    check_table(routing_servers(out, clusters, backends), source)
+    return out
+
+
+def routing_servers(load_balancers: Mapping[str, LoadBalancer], clusters: Mapping[str, "Server"],
+                    backends: Mapping[str, Backend], can_run=lambda name: frozenset(),
+                    models=frozenset(), attachments: Mapping[str, str | None] | None = None,
+                    classic_models=frozenset()) -> Table:
+    """THE ROUTING TABLE of a fleet (load_balancers.Table): its load balancers, and every server as routing knows it —
+    an engine by its task, attachment and declared model, a classic server as a chat server declaring the one classic
+    model (`CLASSIC_REF`: classic servers answer as one). `can_run(name)`: the names that server can run, and
+    `models`: every name the deployment declares, and `classic_models`: the names a classic server can run — the
+    caller's, who holds the catalog (router.table_of).
+    `attachments`: each server's load balancer AS IT STANDS IN THIS RUN (routes.py) — None = the file's own."""
+    at = (lambda name, file: file) if attachments is None else (lambda name, file: attachments.get(name))
+    servers = {c.name: RoutedServer(c.name, c.task, at(c.name, c.load_balancer),
+                                    c.model.ref if c.model is not None else None, frozenset(can_run(c.name)))
+               for c in clusters.values()}
+    servers.update({b.name: RoutedServer(b.name, "chat", at(b.name, b.load_balancer), CLASSIC_REF,
+                                         frozenset(classic_models)) for b in backends.values()})
+    return Table(dict(load_balancers), servers,
+                 frozenset(models) | frozenset(m for s in servers.values() for m in s.can_run))
 
 
 def parse_fleet(text: str, source: str, library: Mapping[str, HardwareProfile] | None = None,
@@ -1662,101 +2602,61 @@ def parse_fleet(text: str, source: str, library: Mapping[str, HardwareProfile] |
                 raise ValueError(f"{source}: boxes {seen[v]!r} and {b.name!r} share the {attr} {v!r}")
             if v is not None:
                 seen[v] = b.name
-    clusters = {name: _cluster(source, name, c, boxes, models)
-                for name, c in _named(f"{source}: clusters", raw["clusters"]).items()}
+    groups = _box_groups(source, raw["box_groups"], boxes)
+    boxes = _pools(source, boxes, groups, _memory_free(f"{source}: {MEMORY_FREE}", raw[MEMORY_FREE]))
+    gateway = _gateway(source, raw["gateway"], boxes)
+    engines, classic = _servers(source, raw)
+    clusters = {name: _cluster(source, name, c, boxes, models, groups) for name, c in engines.items()}
     # A box's ssh is for a cluster that reaches it over SSH: on a box a node without SSH runs on, an ssh no such
-    # cluster uses is refused — a box that also carries a pair's rank (its ssh) may host a local node beside it.
+    # cluster uses is refused — a box that also carries a pair's rank (its ssh) may host a local node beside it. A
+    # RECIPE server is itself reached over its box's ssh (node_remote.py; `_recipe` refuses one without it), so its
+    # box's ssh is used whatever else runs there.
     for c in clusters.values():
         control = CONTROLS[c.control]
+        if c.recipe is not None:
+            continue
         for r in c.ranks:
             box = boxes[r.box]
             if control.ssh == "forbidden" and box.ssh is not None and not any(
                     CONTROLS[o.control].ssh == "required" and any(q.box == box.name for q in o.ranks)
                     for o in clusters.values()):
-                raise ValueError(f"{source}: clusters.{c.name}: control {c.control} reaches nothing over SSH — "
-                                 f"{control.executor} — but box {box.name!r} names ssh {box.ssh}; no cluster that "
+                raise ValueError(f"{source}: servers.{c.name}: control {c.control} reaches nothing over SSH — "
+                                 f"{control.executor} — but box {box.name!r} names ssh {box.ssh}; no server that "
                                  f"reaches it over SSH runs there, so nothing would use it")
-    # THE CLUSTERS ARE A CATALOG (operator, 2026-10-17; worklog/parallel-clusters.md): what this fleet CAN run. Two
-    # declared clusters may share a box, and which run is the RUN's (cluster_run.py: a box held by a running or starting
-    # cluster blocks another unless their memory needs fit its pool, `share_problem`). Which run AT BOOT is the file's
-    # (`run_at_boot`), named for every cluster when it names several; the one cluster of a fleet runs at boot.
-    if len(clusters) > 1:
-        unsaid = [c.name for c in clusters.values() if c.run_at_boot is None]
-        if unsaid:
-            raise ValueError(f"{source}: clusters {', '.join(unsaid)}: with {len(clusters)} clusters declared, each "
-                             f"says run_at_boot: true or false — which of the alternatives this LB runs when it starts "
-                             f"(the panel's + tab activates another for one run)")
-        # ONE DEFAULT PER TASK: the cluster a request of that task naming no model (or a loose name) goes to — exactly
-        # one of the task's clusters says so; a task's one cluster is its default.
-        lone = set()
-        for task in dict.fromkeys(c.task for c in clusters.values()):
-            group = [c for c in clusters.values() if c.task == task]
-            defaults = [c.name for c in group if c.default]
-            if len(group) == 1:
-                if group[0].default is False:
-                    raise ValueError(f"{source}: clusters.{group[0].name}.default: false — the one {task} cluster of "
-                                     f"a fleet is its default; leave the key out")
-                lone.add(group[0].name)
-            elif len(defaults) != 1:
-                raise ValueError(f"{source}: with {len(group)} {task} clusters declared "
-                                 f"({', '.join(c.name for c in group)}), exactly one says default: true — the cluster "
-                                 f"a {task} request naming no model, or a name no cluster serves, is sent to; found "
-                                 f"{', '.join(defaults) if defaults else 'none'}")
-        clusters = {n: replace(c, default=bool(c.default) or n in lone) for n, c in clusters.items()}
-        # THE BOOT SET shares a box only as the run does (`share_problem`): their memory needs within its pool.
-        on: dict[str, list] = {}
-        for c in clusters.values():
-            for r in (c.ranks if c.run_at_boot else ()):
-                on.setdefault(r.box, []).append(c)
-        for box, boot in on.items():
-            boot = [c for c in boot if not all(measured_beside(o.control, c.control) for o in boot if o is not c)]
-            if len(boot) < 2:
-                continue
-            needs: dict[str, float | str] = {}
-            for c in boot:
-                try:
-                    needs[c.name] = pool_need(c)
-                except ValueError as exc:
-                    needs[c.name] = str(exc)
-            problem = share_problem(boxes[box], needs)
-            if problem:
-                raise ValueError(f"{source}: clusters {' and '.join(c.name for c in boot)} all say run_at_boot: true "
-                                 f"on box {box}, which they cannot share: {problem} — boot one, activate the other "
-                                 f"from the + tab")
-    else:
-        for only in clusters.values():
-            if only.default is False:
-                raise ValueError(f"{source}: clusters.{only.name}.default: false — the one cluster of a fleet is its "
-                                 f"default; leave the key out")
-        clusters = {n: replace(c, run_at_boot=True if c.run_at_boot is None else c.run_at_boot, default=True)
-                    for n, c in clusters.items()}
-    for c in clusters.values():
-        if c.run_at_boot and c.unlaunchable:
-            raise ValueError(c.unlaunchable)
+    # THE SERVERS ARE A CATALOG (operator, 2026-10-17; worklog/parallel-clusters.md): what this fleet CAN run. Two
+    # declared servers may share a box, and which of them RUN is their stored wishes' (cluster_run.py: a box held by a
+    # server wanted up, or not off, blocks another's Start unless their memory needs fit its pool, `share_problem`).
+    # Nothing is chosen here to start at boot (`run_at_boot`, retired 2026-12-03): every launchable server is in the
+    # run, and one whose launch the fit refused (`unlaunchable`) is declared, not run — kept, never raised, so it
+    # blocks only itself.
     backends: dict[str, Backend] = {}
-    for name, b in _named(f"{source}: backends", raw["backends"]).items():
-        where = f"{source}: backends.{name}"
-        _keys(where, b, ("url",))
-        box = boxes.get(name)
-        if box is None:
-            raise ValueError(f"{where}: {name!r} is no box of this fleet (a backend is keyed by its box)")
-        if not box.serving_cards:
-            raise ValueError(f"{where}: box {name!r} has no card with serves: true for the server to run on")
-        backends[name] = Backend(box=name, url=_text(f"{where}.url", b["url"], _URL, "an http(s) URL"))
+    for name, b in classic.items():
+        server = _classic(source, name, b, boxes)
+        if server.box in backends:
+            raise ValueError(f"{source}: servers.{name} and servers.{backends[server.box].name} are both classic "
+                             f"servers on box {server.box!r}: one classic server a box (it is named by its box's "
+                             f"label to the broker)")
+        backends[server.box] = server
+    _published_once(source, clusters, backends, boxes, groups)
+    load_balancers = _load_balancers(source, raw["load_balancers"], clusters, backends)
+    takes_loose = {n for lb in load_balancers.values() if lb.default for n in lb.listed}
+    clusters = {n: replace(c, default=n in takes_loose) for n, c in clusters.items()}
+    # A box whose card serves and that no server runs on yet is a FREE BOX — a drop target for recipes (Phase A F1,
+    # 2026-12-04: a fleet of only its boxes, R10, must load). It still needs its label: the server a drop writes on it
+    # is named by it.
     used = {r.box for c in clusters.values() for r in c.ranks} | set(backends)
     for b in boxes.values():
-        if b.serving_cards and b.name not in used:
-            raise ValueError(f"{source}: boxes.{b.name} has a card with serves: true, but no cluster rank or backend "
-                             f"of this fleet runs on it")
-        if b.name in used and b.label is None:
+        if (b.serving_cards or b.name in used) and b.label is None:
             raise ValueError(f"{source}: boxes.{b.name} serves, so it needs a label (its GPU lane: what its servers "
                              f"are called)")
-    return Fleet(source=source, boxes=MappingProxyType(boxes), clusters=MappingProxyType(clusters),
+    return Fleet(source=source, boxes=MappingProxyType(boxes), servers=MappingProxyType(clusters),
                  backends=MappingProxyType(backends), panel_style=panel_style,
-                 health=parse_policy(f"{source}: health", raw["health"]) if "health" in raw else None)
+                 load_balancers=MappingProxyType(load_balancers),
+                 health=parse_policy(f"{source}: health", raw["health"]) if "health" in raw else None,
+                 box_groups=MappingProxyType(groups), gateway=gateway)
 
 
-def start_checker(cluster: Cluster, catalog):
+def start_checker(cluster: Server, catalog):
     """A cluster Start's own validator for `cluster` (`cluster.DesiredStore.check`), with the fleet's offers, KV dtypes
     and serving cards' arch — what the setup wizard (deploy/setup/render.py) holds a pair's first Start to before the
     gateway ever boots, so a prefilled or typed first Start is refused in the switch's own words at --check, not at
@@ -1772,7 +2672,7 @@ def catalog_targets(raw: Any, source: str, library: Mapping[str, HardwareProfile
 
       cluster  the cards of every cluster whose Start names its model from the catalog's cluster profiles — a control
                whose `model` is "forbidden" (the ssh pair, lb/cluster/tp-rank): its ranks' serving cards
-      classic  the serving cards of each box a classic server runs on (`backends`), one server a box
+      classic  the serving cards of each box a classic server runs on (`control: broker`), one server a box
 
     Several such clusters (or servers) must make the SAME target — one catalog resolves one image a profile; a fleet
     whose two pairs differ is refused naming both (docs/design/engines.md, Open items). Read from the raw document so
@@ -1791,19 +2691,18 @@ def catalog_targets(raw: Any, source: str, library: Mapping[str, HardwareProfile
                          where=where)
 
     found: dict[str, list] = {CLUSTER_MODE: [], CLASSIC: []}
-    for name, c in _named(f"{source}: clusters", raw["clusters"]).items():
+    engines, classic = _servers(source, raw)
+    for name, c in engines.items():
         control = CONTROLS.get(c.get("control")) if isinstance(c, dict) else None
         if control is not None and control.model == "forbidden":
-            ranks = c.get("ranks") if isinstance(c.get("ranks"), list) else []
-            found[CLUSTER_MODE].append(ranked(f"{source}: clusters.{name}",
-                                              [r.get("box") for r in ranks if isinstance(r, dict)]))
-    for box in _named(f"{source}: backends", raw["backends"]):
-        found[CLASSIC].append(ranked(f"{source}: backends.{box}", [box]))
+            found[CLUSTER_MODE].append(ranked(f"{source}: servers.{name}", _listed_boxes(c)))
+    for name, b in classic.items():
+        found[CLASSIC].append(ranked(f"{source}: servers.{name}", _listed_boxes(b)))
     out: dict = {}
     for mode, targets in found.items():
         keys_ = sorted({t.key for t in targets})
         if not targets:
-            out[mode] = (f"{source} names no {'cluster the catalog' if mode == CLUSTER_MODE else 'classic server its'} "
+            out[mode] = (f"{source} names no {'server the catalog' if mode == CLUSTER_MODE else 'classic server its'} "
                          f"{mode} profiles launch onto")
         elif len(keys_) > 1:
             raise ValueError(f"{source}: the catalog's {mode} profiles would launch onto {len(keys_)} different "
@@ -1811,6 +2710,12 @@ def catalog_targets(raw: Any, source: str, library: Mapping[str, HardwareProfile
         else:
             out[mode] = targets[0]
     return out
+
+
+def _listed_boxes(raw: Any) -> list:
+    """A raw server's `boxes` as far as they are names — the loader proper (`_server_boxes`) refuses the rest."""
+    listed = raw.get("boxes") if isinstance(raw, dict) else None
+    return [b for b in listed if isinstance(b, str)] if isinstance(listed, list) else []
 
 
 def catalog_targets_of(path: str | Path, library: Mapping[str, HardwareProfile] | None = None) -> dict:
@@ -1857,28 +2762,33 @@ def load_fleet(path: str | Path, library: Mapping[str, HardwareProfile] | None =
     return parse_fleet(yamlfile.read_text(p), p.name, library, catalog)
 
 
-def validate_launch(cluster: Cluster, overrides: Mapping[str, Any]) -> NodeLaunch:
+def validate_launch(cluster: Server, overrides: Mapping[str, Any], *, image_required: bool = True) -> NodeLaunch:
     """The launch an INTENT asks for: `cluster`'s launch block (its boot default) with `overrides` applied, validated
     by the SAME code as the block itself — the model one of its `choices`, the figures within that model's catalog
     limits (`_figures`), the prefill chunk within vLLM's own rules (`_chunk`; null gives it back to vLLM's default),
     its weights within the serving card's share (`_fit`; a pinned pool, `_pin`, within the whole card), a RAM tier
     within its family and its box's bound (`_ram_tier`) — what the LB's panel may request and what the host's
     applier checks before it runs anything. Only `MOVABLE` keys move; `{}` is the boot default; null gives an optional
-    key back to vLLM.
+    key back to vLLM. A RECIPE SERVER's intent carries its image (the box's docker id of its build's tag, resolved at
+    its Start); `image_required` False only where no image is run — the memory a launch takes (`pool_need`), which no
+    image changes — and then the launch names the build's tag.
     ValueError naming the key for a cluster this LB does not drive or that names no launch, an unknown, fixed or
     derived key, a model the fleet does not offer, a value out of bounds, or a launch that does not fit."""
-    where = f"the intent for clusters.{cluster.name}"
+    where = f"the intent for servers.{cluster.name}"
     control = CONTROLS[cluster.control]
     if not control.drives:
         raise ValueError(f"{where}: control {control.name} — this LB only observes it ({control.executor}), so no "
                          f"intent of the LB's moves it")
     launch = cluster.launch
     if not isinstance(launch, SelectedLaunch) or not cluster.choices:
-        raise ValueError(f"{where}: the cluster names no launch block with choices — nothing to move from")
+        raise ValueError(f"{where}: the server names no launch block with choices — nothing to move from")
     if not isinstance(overrides, Mapping):
         raise ValueError(f"{where} must be a mapping of launch keys, got {type(overrides).__name__}")
+    # A RECIPE SERVER'S IMAGE is resolved at its Start (the box's docker id of its build's tag): its intent carries it.
+    from_recipe = cluster.recipe is not None
+    carried = ("image",) if from_recipe else ()
     unknown = [str(k) for k in overrides if k not in (*MOVABLE, *_FIXED, *_DERIVED, "choices")]
-    fixed = [k for k in overrides if k in (*_FIXED, "choices")]
+    fixed = [k for k in overrides if k in (*_FIXED, "choices") and k not in carried]
     derived = [k for k in overrides if k in _DERIVED]
     if unknown or fixed or derived:
         raise ValueError(f"{where} moves only {', '.join(MOVABLE)}"
@@ -1895,10 +2805,19 @@ def validate_launch(cluster: Cluster, overrides: Mapping[str, Any]) -> NodeLaunc
     base = _run_by(launch, engine, cluster.task)
     asked = {**{k: getattr(base, k) for k in (*_FIGURES, *OPTIONAL)},
              **{k: v for k, v in overrides.items() if k in (*_FIGURES, *OPTIONAL)}}
-    length, seqs, util = _figures(w, asked, model)
+    length, seqs, util = _figures(w, asked, model, fraction=not from_recipe
+                                  or "gpu_memory_utilization" in engine.reads(cluster.task))
     chunk, pin, ram = _chunk(w, asked, seqs), _pin(w, asked), _ram(w, asked)
     image = cluster.images[model.spec.id]
-    dtype = _kv_dtype(w, asked.get(KV_DTYPE), image, cluster.serving_cards)
+    dtype = _kv_dtype(w, asked.get(KV_DTYPE), image, cluster.serving_cards)        # the build's tag is what is recorded
+    if from_recipe and (image_required or "image" in overrides):
+        image = overrides.get("image")
+        if image is None:
+            raise ValueError(f"{w} names no image: a recipe server's intent carries the docker id its box holds "
+                             f"{cluster.images[model.spec.id]} under (sha256:<64 hex>), resolved at its Start")
+        if not isinstance(image, str) or not _IMAGE_ID.fullmatch(image):
+            raise ValueError(f"{w}.image {image!r} must be a docker image id, sha256:<64 hex> — docker runs an image "
+                             f"by its bare id, and a recipe server runs exactly the bits its box's inventory found")
     moved = SelectedLaunch(image=image, engine=engine.name, served_name=model.spec.served_name, max_model_len=length,
                            max_num_seqs=seqs, gpu_memory_utilization=util, max_num_batched_tokens=chunk,
                            kv_cache_memory=pin, kv_offload_ram_gib=ram, kv_cache_dtype=dtype,
@@ -1911,7 +2830,7 @@ def validate_launch(cluster: Cluster, overrides: Mapping[str, Any]) -> NodeLaunc
     return moved
 
 
-def engine_block(cluster: Cluster, ref: str | None) -> dict:
+def engine_block(cluster: Server, ref: str | None) -> dict:
     """WHAT /lb/status SAYS OF A CLUSTER'S SERVER, from the declarations alone: its task, the engine of the choice `ref`
     (else the boot launch's) with its settings and tiles, every engine its choices run, the tiles the panel draws, and
     the card it serves on as the fleet's hardware type names it — never the engine's own device string (CTranslate2's
@@ -1929,13 +2848,58 @@ def engine_block(cluster: Cluster, ref: str | None) -> dict:
             "hardware": f"{card.name} · {runtime.value}" if runtime.known else card.name}
 
 
-def pool_need(cluster: Cluster, overrides: Mapping[str, Any] | None = None) -> float:
+def pool_need(cluster: Server, overrides: Mapping[str, Any] | None = None) -> float:
     """THE GiB OF ITS BOX'S GPU POOL a one-host node's launch takes — its launch block moved by an intent's `overrides`,
     judged first by `validate_launch` — what clusters sharing one box sum (`share_problem`). ValueError where it cannot
     be said: a cluster this LB does not drive, names no launch, or whose launch the fleet refuses."""
-    launch = validate_launch(cluster, overrides or {})
+    launch = validate_launch(cluster, overrides or {}, image_required=False)
     model = next(m for m in cluster.choices if m.ref == launch.model)
     return ENGINES[launch.engine].pool_gib(model, cluster.serving_cards[0].type, launch)
+
+
+def start_memory_problem(cluster: Server, overrides: Mapping[str, Any] | None, box_sample: Mapping[str, Any] | None,
+                         *, held_gib: float = 0.0, no_report_why: str = "") -> str:
+    """WHY A START OF one-host node `cluster` AT `overrides` CANNOT BE HAD ON ITS BOX NOW — "" when it can, or when its
+    engine's start keeps nothing free beside what it loads (`NodeEngine.start_need_gib` None: no gate).
+
+    THE BOX'S LIVE MEMORY (2026-12-04): TensorFold's start needs pool + engine + its startup reserve AVAILABLE (on a
+    unified GPU its budget is MemAvailable less the reserve) and refuses itself otherwise — under docker's restart
+    policy a crash loop. The fleet's bound (`_fit`) cannot see the box's other workers; MemAvailable can. `box_sample`:
+    the box's latest hardware report as hw.HwCollector.snapshot gives it (`ram_total_mb`, `ram_used_mb` = MemTotal −
+    MemAvailable, `age_s`; the live figures None once stale). A report missing or stale REFUSES, naming why — a figure
+    nobody sent is never read as room. `held_gib`: what the node's OWN running engine holds now (its pool need at the
+    launch it runs), which a relaunch frees before it starts and the report counts as used."""
+    launch = validate_launch(cluster, overrides or {}, image_required=False)
+    model = next(m for m in cluster.choices if m.ref == launch.model)
+    card, box = cluster.serving_cards[0].type, cluster.boxes[0]
+    need = ENGINES[launch.engine].start_need_gib(model, card, launch)
+    if need is None:
+        return ""
+    total_gib, parts = need
+    if box_sample is None or (box_sample.get("stale") and no_report_why):
+        # `no_report_why`: the listener's own reason its datagrams are dropped (hw.HwCollector.dropped_why — a clock
+        # off the gateway's), said instead of the guess that the sender is silent.
+        return (f"{no_report_why}: whether it holds {total_gib:g} GiB ({parts}) now is unknown" if no_report_why
+                else f"box {box.name}: no hardware report from it, so whether it holds {total_gib:g} GiB ({parts}) "
+                     f"now is unknown — its sender (lb/hw_sender) is not reporting")
+    total, used = box_sample.get("ram_total_mb"), box_sample.get("ram_used_mb")
+    age = box_sample.get("age_s")
+    if box_sample.get("stale") or (total is None and used is None and isinstance(age, (int, float))
+                                   and not isinstance(age, bool) and "stale" not in box_sample):
+        return (f"box {box.name}: its last hardware report is {age:g} s old, past the gateway's freshness limit "
+                f"(LB_HW_MAX_AGE_S) — what it holds now is unknown")
+    real = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0  # noqa: E731
+    if not real(total) or not real(used) or total <= 0 or used > total:
+        return (f"box {box.name}: its hardware report carries no valid RAM figures (ram_total_mb {total!r}, "
+                f"ram_used_mb {used!r}: finite, not negative, used within total) — what it holds now is unknown")
+    available = (total - used) / 1024 + held_gib
+    if available + 1e-9 < total_gib:
+        held = f", {held_gib:g} GiB of it what the running node frees" if held_gib else ""
+        return (f"box {box.name} has {available:.1f} GiB available{held} (its sender, "
+                f"{box_sample.get('age_s', 0):g} s ago) "
+                f"and this start needs {parts} = {total_gib:g} GiB: TensorFold would refuse itself and restart in a "
+                f"loop — free {total_gib - available:.1f} GiB on the box, or start it with a smaller kv_cache_memory")
+    return ""
 
 
 def measured_beside(starting: str, holder: str) -> bool:
@@ -1950,22 +2914,22 @@ def measured_beside(starting: str, holder: str) -> bool:
 def share_problem(box: Box, needs: Mapping[str, float | str]) -> str:
     """MAY THESE CLUSTERS HOLD `box` AT ONCE — "" when they may, else why, in their numbers. `needs`: each cluster's
     `pool_need` in GiB, or why it is unknown. A box is shared only where its memory is ONE pool the fleet bounds (its
-    serving card's family: `shared_pool`, a unified box's gpu_ram_max_gib), every need is known, and their sum is
+    serving card's family: `shared_pool`, the box's memory less the fleet's memory_free), every need is known, and their sum is
     within the bound. Anything else holds the box whole (fail closed) — never an eviction, never a guessed need."""
     bound, why = box.serving_cards[0].type.memory.shared_pool(box)
     if bound is None:
-        return f"{why}: one cluster holds it whole"
+        return f"{why}: one server holds it whole"
     unknown = [f"{name}'s memory need is unknown ({need})" for name, need in needs.items() if isinstance(need, str)]
     if unknown:
-        return "; ".join(unknown) + f": box {box.name} is shared only by clusters whose needs are known"
+        return "; ".join(unknown) + f": box {box.name} is shared only by servers whose needs are known"
     total = sum(needs.values())
     if total > bound:
         return (" + ".join(f"{name} {need:.2f} GiB" for name, need in needs.items())
-                + f" = {total:.2f} GiB > box {box.name}'s gpu_ram_max_gib {bound} GiB")
+                + f" = {total:.2f} GiB > box {box.name}'s {bound:g} GiB ({box.pool_said})")
     return ""
 
 
-def _served_spec(cluster: Cluster, launch: NodeLaunch):
+def _served_spec(cluster: Server, launch: NodeLaunch):
     """The catalog row a node's launch serves: the selected choice's (`SelectedLaunch.model`), else the cluster's own."""
     ref = getattr(launch, "model", None)
     return next((m for m in cluster.choices if m.ref == ref), cluster.model).spec
@@ -1976,17 +2940,17 @@ def node_env(fleet: Fleet, name: str, overrides: Mapping[str, Any] | None = None
     moved by an intent's `overrides` (`validate_launch`) when given — its GPU the cluster's ONE serving card's
     nvidia-smi index, so no server file names the card again. ValueError for a cluster that does not exist, names no
     launch, serves on other than one card, or an intent `validate_launch` refuses."""
-    cluster = fleet.clusters.get(name)
+    cluster = fleet.servers.get(name)
     if cluster is None:
-        raise ValueError(f"{fleet.source}: no cluster {name!r}; the clusters are {', '.join(fleet.clusters) or 'none'}")
+        raise ValueError(f"{fleet.source}: no server {name!r}; the servers are {', '.join(fleet.servers) or 'none'}")
     launch = cluster.launch
     if launch is None:
-        raise ValueError(f"{fleet.source}: cluster {name!r} names no launch block — its node is not launched from "
+        raise ValueError(f"{fleet.source}: server {name!r} names no launch block — its node is not launched from "
                          f"this fleet file")
     if overrides is not None:
         launch = validate_launch(cluster, overrides)
     if len(cluster.serving_cards) != 1:
-        raise ValueError(f"{fleet.source}: cluster {name!r} serves on {len(cluster.serving_cards)} cards; a "
+        raise ValueError(f"{fleet.source}: server {name!r} serves on {len(cluster.serving_cards)} cards; a "
                          f"standalone node runs on one")
     card = cluster.serving_cards[0]
     # HOW THE CONTAINER ATTACHES THE CARD is the card type's fact (`gpu_runtime`): up.sh runs the node with the compose
@@ -1996,26 +2960,106 @@ def node_env(fleet: Fleet, name: str, overrides: Mapping[str, Any] | None = None
         raise ValueError(f"{fleet.source}: box {card.box!r} states no {NODE_LIMITS} (memory_gib, cpus, pids, nice): "
                          f"its node container runs bounded, never by a default")
     if not card.type.gpu_runtime.known:
-        raise ValueError(f"{fleet.source}: cluster {name!r} serves on a {card.type.key}, whose type states no "
+        raise ValueError(f"{fleet.source}: server {name!r} serves on a {card.type.key}, whose type states no "
                          f"gpu_runtime ({card.type.gpu_runtime.source}): no container recipe attaches it")
-    patched = ENGINES[launch.engine].mfu_patch and _served_spec(cluster, launch).quant_method in MFU_PATCHED_QUANTS
-    return [f"EDGE_NODE_IMAGE={launch.image}", f"EDGE_NODE_GPU={card.index}",
-            f"EDGE_NODE_GPU_RUNTIME={card.type.gpu_runtime.value}",
+    return launch_lines(launch, quant_method=_served_spec(cluster, launch).quant_method,
+                        gpu_runtime=card.type.gpu_runtime.value,
+                        platform=fleet.boxes[cluster.serving_cards[0].box].platform, gpu=card.index, limits=limits)
+
+
+def mfu_patched(launch: NodeLaunch, quant_method: str | None) -> bool:
+    """Does this launch load the MFU byte-size patch — an engine that loads it (`NodeEngine.mfu_patch`) serving a
+    checkpoint whose quant method needs it (MFU_PATCHED_QUANTS)?"""
+    return bool(ENGINES[launch.engine].mfu_patch and quant_method in MFU_PATCHED_QUANTS)
+
+
+def launch_lines(launch: NodeLaunch, *, quant_method: str | None, gpu_runtime: str, platform: str,
+                 gpu: int | None = None, limits: NodeLimits | None = None) -> list[str]:
+    """THE NODE-ENV LINES OF ONE LAUNCH — the one renderer of what a standalone node's compose reads
+    (deploy/standalone/node*.yml): a fleet node's (`node_env`, with its card's index and its box's limits) and a recipe
+    directory's target file (vllm_lb/recipe_dirs.py, without them: the card and the limits are the box's own wiring,
+    its .env). `gpu` / `limits` None leave their lines out — never a stand-in value. ValueError for a value holding a
+    line break, whatever built the launch: it would add lines to the env file (EDGE_NODE_IMAGE, COMPOSE_FILE …)."""
+    lines = _launch_lines(launch, quant_method=quant_method, gpu_runtime=gpu_runtime, platform=platform, gpu=gpu,
+                          limits=limits)
+    broken = [ln for ln in lines if "\n" in ln or "\r" in ln]
+    if broken:
+        raise ValueError(f"node-env line {broken[0].split('=', 1)[0]} holds a line break: {broken[0]!r} — a value is "
+                         f"one line of an env file")
+    return lines
+
+
+def _launch_lines(launch: NodeLaunch, *, quant_method, gpu_runtime, platform, gpu, limits) -> list[str]:
+    return [f"EDGE_NODE_IMAGE={launch.image}", *([f"EDGE_NODE_GPU={gpu}"] if gpu is not None else []),
+            f"EDGE_NODE_GPU_RUNTIME={gpu_runtime}",
             *launch.model_lines(),
             # WHAT ITS ENGINE READS, and nothing another engine would: each line a setting it declares.
             *ENGINES[launch.engine].env_lines(launch),
             # THE MFU BYTE-SIZE PATCH, by the checkpoint's own quant method (the catalog's), on an engine that loads it
             # (`NodeEngine.mfu_patch`): on only where it is needed.
-            f"EDGE_NODE_MFU_PATCH={'on' if patched else 'off'}",
+            f"EDGE_NODE_MFU_PATCH={'on' if mfu_patched(launch, quant_method) else 'off'}",
             # THE CONTAINER'S LIMITS, the box's (`node_limits`): memory (no swap), CPUs, processes, niceness.
-            *limits.lines(),
+            *(limits.lines() if limits is not None else []),
             # The CPU the image must be built for — compose's `platform:` refuses an image built for another.
-            f"EDGE_NODE_PLATFORM={fleet.boxes[cluster.serving_cards[0].box].platform}",
+            f"EDGE_NODE_PLATFORM={platform}",
             # THE SERVER IT RUNS (`ENGINES`, the choice's catalog `node_engine`): up.sh adds node-engine.<engine>.yml.
             f"EDGE_NODE_ENGINE={launch.engine}"]
 
 
-USAGE = "usage: python -m vllm_lb.fleet node-env <fleet file> <cluster> [<intent.json>]"
+#: A recipe node's compose project, container and network name: `catflops-node-<server>` — compose takes a project
+#: name of lowercase letters, digits, `-` and `_` only.
+NODE_PREFIX = "catflops-node-"
+_COMPOSE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
+
+
+def lowest_unheld_node_port(fleet: Fleet, box: str) -> int:
+    """THE PORT A NEW ONE-BOX RECIPE SERVER ON `box` IS GIVEN (the board's drop writes it as the entry's `port`): the
+    lowest of the box's `node_ports` no server of the fleet is published on at the box's api_address — ValueError
+    naming the key when the box states no range, or every port in it is taken. Never a port outside the range."""
+    b = fleet.boxes[box]
+    if b.node_ports is None:
+        raise ValueError(f"{fleet.source}: box {box!r} states no {NODE_PORTS} ({{first, last}}: the ports its one-box "
+                         f"recipe servers are published on, free on its api_address) — add it to run one there")
+    held = {_address(s.url) for s in fleet.servers.values()} | {_address(c.url) for c in fleet.backends.values()}
+    first, last = b.node_ports
+    for port in range(first, last + 1):
+        if (b.api_address, port) not in held:
+            return port
+    raise ValueError(f"{fleet.source}: every port of boxes.{box}.{NODE_PORTS} ({first}-{last}) is taken by a server "
+                     f"of this fleet: widen the range (ports free on {b.api_address}) or remove a server there")
+
+
+def recipe_node_wiring(fleet: Fleet, name: str, fleet_id: str, box_id: str) -> list[str]:
+    """THE SERVER FILE THE GATEWAY WRITES FOR ITS ONE-BOX RECIPE SERVER `name` (node_remote.py) — what a declared local
+    node's host states by hand in deploy/standalone/.env, derived here from the fleet, so a recipe server has no file
+    of its own to keep: its compose project, container and network (`NODE_PREFIX` + its name: two nodes on one box are
+    two projects), the address it is published at (its box's api_address on its `port`, a private address the gateway
+    dials from its own box — `EDGE_NODE_PUBLISH_PRIVATE`), the checkpoint mount (its box's `storage.models`, as THAT box
+    sees it: the recipe's checkpoints are fetched into it in the Hugging Face layout node_env names) and the four
+    labels every container the fleet starts carries (box_setup.labels: fleet id, box id, role node, its server), so
+    reconcile-by-label removes it once the server leaves the fleet. Its launch is `node_env`'s, a second file.
+    ValueError for a server that is not a one-box recipe server, or a name compose cannot take."""
+    from vllm_lb import box_setup
+    cluster = fleet.servers.get(name)
+    if cluster is None or cluster.recipe is None or cluster.control != "local":
+        raise ValueError(f"{fleet.source}: server {name!r} is no one-box recipe server — a declared local node is "
+                         f"applied by its own host (node_applier.py) from its own server file")
+    if not _COMPOSE_NAME.fullmatch(name):
+        raise ValueError(f"{fleet.source}: server {name!r}: a recipe node is the compose project {NODE_PREFIX}<name>, "
+                         f"and compose takes lowercase letters, digits, - and _ only")
+    box = cluster.boxes[0]
+    host, port = _address(cluster.url)
+    labels = box_setup.labels(fleet_id, box_id, "node", name)
+    return [f"EDGE_NODE_PROJECT={NODE_PREFIX}{name}", f"EDGE_NODE_NAME={NODE_PREFIX}{name}",
+            f"EDGE_NODE_NETWORK={NODE_PREFIX}{name}", f"EDGE_NODE_PUBLISH={host}:{port}",
+            "EDGE_NODE_PUBLISH_PRIVATE=yes", f"EDGE_MODELS_DIR={box.storage.models}",
+            f"EDGE_NODE_LABEL_FLEET={labels[box_setup.LABEL_FLEET]}", f"EDGE_NODE_LABEL_BOX={labels[box_setup.LABEL_BOX]}",
+            f"EDGE_NODE_LABEL_SERVER={labels[box_setup.LABEL_SERVER]}"]
+
+
+USAGE = ("usage: python -m vllm_lb.fleet node-env <fleet file> <server> [<intent.json>]\n"
+         "       python -m vllm_lb.fleet migrate [--plain] <fleet file of an older shape>\n"
+         "       python -m vllm_lb.fleet check <fleet file>")
 
 
 def _intent(path: str) -> Any:
@@ -2028,8 +3072,59 @@ def _intent(path: str) -> Any:
 
 def main(argv: list[str]) -> int:
     """`node-env <fleet file> <cluster> [<intent.json>]`: print `node_env`'s lines — the intent's overrides applied
-    when one is named, so the host's applier needs nothing but this image. 64 (EX_USAGE) for anything else, 78
-    (EX_CONFIG) — one line naming the value on stderr, nothing on stdout — for a fleet or an intent that refuses."""
+    when one is named, so the host's applier needs nothing but this image. `migrate <file>`: print a file written
+    before load balancers in today's shape. `check <file>`: validate a fleet file as the boot would, booting nothing.
+    64 (EX_USAGE) for anything else, 78 (EX_CONFIG) — one line naming the value on stderr, nothing on stdout — for a
+    fleet or an intent that refuses."""
+    if argv[:1] == ["migrate"] and len(argv) in (2, 3):
+        # A fleet file of an older shape, rewritten (fleet_migrate.py: step 1 servers/load balancers where it states
+        # clusters/backends, then step 2 box groups): printed, never written. Its comments are kept (the text is
+        # edited); `--plain` re-emits it without them. 3: printed, and the loader will refuse it until the servers named
+        # on stderr state `protocols` and every REQUIRED line is filled.
+        from vllm_lb import fleet_migrate
+        plain, path = argv[1] == fleet_migrate.PLAIN, Path(argv[-1])
+        if len(argv) == 3 and not plain:
+            print(USAGE, file=sys.stderr)
+            return 64
+        try:
+            text = yamlfile.read_text(path)
+            done = fleet_migrate.reemit(text, path.name) if plain else fleet_migrate.run(text, path.name)
+        except (OSError, ValueError) as exc:
+            print(f"fleet: refused: {exc}", file=sys.stderr)
+            return 78
+        print(done.text, end="")
+        for key in done.ported:
+            print(f"fleet: stated {key}: none — every load balancer states its own endpoint since 2026-12-04; set a "
+                  f"port inside lb/.env LB_ENDPOINT_PORTS (or on the board) to give it one", file=sys.stderr)
+        for key in done.dropped:
+            print(f"fleet: dropped {key}: retired (2026-12-03) — {RUN_AT_BOOT_RETIRED.split('; ' + MIGRATE)[0]}",
+                  file=sys.stderr)
+        if done.needs_protocols:
+            print(f"fleet: migrated, but the loader will refuse it until {', '.join(done.needs_protocols)} state "
+                  f"`protocols` (the API families each one's image answers: the marked line under each) — add them, "
+                  f"then run `python -m vllm_lb.fleet check <file>`", file=sys.stderr)
+        if done.required:
+            print(f"fleet: migrated, but the loader will refuse it until these are stated (each a REQUIRED line where "
+                  f"it goes{'' if not plain else ' — --plain prints no comment, so add them by hand'}): "
+                  f"{', '.join(done.required)} — then run `python -m vllm_lb.fleet check <file>`", file=sys.stderr)
+        return fleet_migrate.NEEDS_PROTOCOLS if done.needs_protocols or done.required else 0
+    if argv[:1] == ["check"] and len(argv) == 2:
+        # THE BOOT'S VALIDATION WITHOUT A BOOT: the loader and the Config's own reading of it (config.topology_of),
+        # so a deploy runs it against the file it is about to restart onto — in the gateway's image, with its env.
+        from vllm_lb.config import topology_of
+        try:
+            fleet = load_fleet(argv[1])
+            topology_of(fleet)
+        except (OSError, ValueError) as exc:
+            print(f"fleet: refused: {exc}", file=sys.stderr)
+            return 78
+        servers = (*fleet.servers, *(b.name for b in fleet.backends.values()))
+        counted = [(len(fleet.boxes), "box", "boxes", ""), (len(servers), "server", "servers", servers),
+                   (len(fleet.load_balancers), "load balancer", "load balancers", fleet.load_balancers)]
+        print(f"fleet: ok: {Path(argv[1]).name}: " + ", ".join(
+            f"{n} {one if n == 1 else more}" + (f" ({', '.join(names)})" if names else "")
+            for n, one, more, names in counted))
+        return 0
     if len(argv) not in (3, 4) or argv[0] != "node-env":
         print(USAGE, file=sys.stderr)
         return 64
@@ -2043,4 +3138,8 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    # ONE COPY OF THIS MODULE: run as `python -m vllm_lb.fleet`, this file is `__main__`, and whatever imports
+    # `vllm_lb.fleet` back gets a SECOND copy whose classes are not this one's — an `isinstance` across the two is
+    # False. The CLI runs the imported module's main, so every object is built by the one copy the rest of the LB uses.
+    from vllm_lb import fleet as _fleet
+    sys.exit(_fleet.main(sys.argv[1:]))

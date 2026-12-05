@@ -1,0 +1,15 @@
+# AN ALLOWLIST. This directory is the gateway image's `standalone` build context (lb/Dockerfile copies it to
+# /deploy/standalone for vllm_lb/node_remote.py), and it is also where a deployment keeps its own files — server env
+# files, an ssh key, a token. Nothing enters the image but what a node is sent: exactly node_remote.BUNDLE, one line
+# each (deploy/tests/test_lb_image_pins.py holds the two equal, so a new bundled file cannot be forgotten here and
+# nothing else can slip in; deploy/ci/gates.sh `standalone_probe` builds the image with planted secrets and requires
+# every one absent).
+*
+!up.sh
+!.env.example
+!node.yml
+!node-labels.yml
+!node-gpu.*.yml
+!node-mfu.*.yml
+!node-engine.*.yml
+!vllm-mfu/*.py

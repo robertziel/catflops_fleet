@@ -21,7 +21,7 @@ The registry is `lb/vllm_lb/static/styles/index.json`, in menu order. The panel'
 | layer | where it lives | wins over |
 |---|---|---|
 | this browser's choice | `localStorage["lb.style"]` = `{key, href}` | the deployment's default |
-| the deployment's default | `lb/fleet.yml` `panel.style` | nothing (required) |
+| the deployment's default | `lb/fleet/fleet.yml` `panel.style` | nothing (required) |
 
 - **Style menu** (header, "Style · …"): one item per style. The deployment's default is tagged `default`.
 - Picking a style stores it in this browser only. The server stores nothing per browser.
@@ -44,7 +44,7 @@ The registry is `lb/vllm_lb/static/styles/index.json`, in menu order. The panel'
 ## The fleet key
 
 ```yaml
-# lb/fleet.yml
+# lb/fleet/fleet.yml
 panel:
   style: clean        # vibe | clean | mono | glass | terminal — a key of lb/vllm_lb/static/styles/index.json
 ```
@@ -54,7 +54,7 @@ panel:
 - **Unknown key:** `fleet.yml: panel.style 'neon' is no style of the panel — one of vibe, clean, mono, glass, terminal`.
 - `panel` takes only `style`. Any other key is refused.
 - It is a fleet value, so it is never an env var too (one place per value).
-- To change it, edit `lb/fleet.yml` and restart the LB. Browsers with no stored choice pick up the new default on
+- To change it, edit `lb/fleet/fleet.yml` and restart the LB. Browsers with no stored choice pick up the new default on
   their next page load.
 - Setup wizard: question `panel.style` (section `panel`) writes it.
 
@@ -68,7 +68,7 @@ panel:
 | 4 | Fonts: vendor them as woff2 in `styles/fonts/<Family>-<weight>.woff2`, add `<Family>-OFL.txt` beside them, and add a line to the root `NOTICE` (§4, fonts). Reference them as `url("fonts/…")`. The build hashes every font and sheet, and fails if one ships unstamped | `styles/fonts/`, `NOTICE` |
 | 5 | Light and dark: to follow the system, declare the light tokens plus `color-scheme: light` in the scope block, and nest **one** `@media (prefers-color-scheme: dark)` block that re-values every surface, ink and meaning token with `color-scheme: dark` (as `glass.css` does). `styles.js` tells palette.js when the appearance changes | same |
 | 6 | Register it: append `{ "key": "<key>", "label": "<Label>", "file": "/styles/<key>.css" }` to `index.json`. The first entry stays `vibe` with `file: null` | `styles/index.json` |
-| 7 | Pin it in tests (below), then rebuild the image (`docker build -t vllm-lb:dev lb`). The setup wizard and the fleet loader accept the new key with no further change | `lb/tests/` |
+| 7 | Pin it in tests (below), then rebuild the image (`docker build -t vllm-lb:dev --build-context pins=deploy/images --build-context standalone=deploy/standalone lb`). The setup wizard and the fleet loader accept the new key with no further change | `lb/tests/` |
 
 ### Token inventory (gateway.css `:root`)
 

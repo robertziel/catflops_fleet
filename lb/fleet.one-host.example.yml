@@ -18,9 +18,23 @@ boxes:
       - {index: 0, type: rtx3090, serves: false}     # in the box, not this fleet's: listed, serves nothing
       - {index: 1, type: rtx5090, serves: true}      # the card the node runs on
 
-clusters:
+gateway: {box: box-d}                # the box the load balancers run on (its group is the root cluster)
+memory_free: {ram_gib: 5, vram_gib: 0.5}
+box_groups:
+  box-d: {boxes: [box-d]}
+
+load_balancers:                     # the gateway's routes (lb/fleet.example.yml documents every key)
+  chat: {port: none, task: chat, default: true, names: [], loose: [node]}
+
+servers:
   node:
+    load_balancer: chat             # the load balancer it is attached to — or `none`
     control: none                   # started by its own compose project; the LB observes it, never starts it.
+    protocols: [anthropic_messages, openai_chat]   # the API families its server answers (vllm_lb/protocols.py): anthropic_messages
+                                    # (/v1/messages), openai_chat (/v1/chat/completions), openai_transcriptions
+                                    # (/v1/audio/transcriptions). Required where the image is this deployment's own
+                                    # (control local, none); a request on a path it does not answer is refused 400
+                                    # naming the path it does. Models on DIFFERENT images: {<model id>: [..], ...}
                                     # local: the LB requests (an intent), this host applies — model + launch required;
                                     # its launch lists `choices` (the models the panel may select, `model` among them)
                                     # in place of served_name: each choice's served name and folder are its catalog row's
@@ -44,10 +58,8 @@ clusters:
                                     # a preempted request's prompt KV is parked there and copied back, not recomputed
       reasoning_parser: qwen3
       tool_call_parser: qwen3_coder
-    ranks:
-      - {box: box-d}                # its GPU: box-d's serving card (index 1)
-
-backends: {}
+    boxes: [box-d]
+    # its GPU: box-d's serving card (index 1)
 
 # WHERE EACH MODEL'S FILES SIT, relative to the models roots (lb/.env MODELS_SEARCH_DIRS; a standalone node's
 # EDGE_MODELS_DIR) — the deployment's, never the model library's (lb/fleet.example.yml says more). A model not

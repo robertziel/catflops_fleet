@@ -7,7 +7,7 @@ removed". So a partial scope is always by LAST USE, never by age of creation: `s
 of the cached tokens, `idle_min` every entry no request has used for that many minutes. A prefix used a minute ago is
 never in either, however long ago it was first cached.
 
-THE BODY of POST /lb/clusters/<name>/kv/clear: {"scope": "all" | {"share": f} | {"idle_min": m}} — one of them, said,
+THE BODY of POST /lb/servers/<name>/kv/clear: {"scope": "all" | {"share": f} | {"idle_min": m}} — one of them, said,
 never a default (an empty body is refused naming the shapes). `MENU` is what the panel offers, in its order; the API
 takes any share strictly between 0 and 1 and any whole minute up to a day — the furthest back an engine's own record of
 last use reaches (SGLang's kv-evict-lru patch keeps one window per second of use for 86,400 s).

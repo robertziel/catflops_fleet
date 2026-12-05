@@ -27,6 +27,7 @@ from vllm_lb.cluster import CLASSIC, CLUSTER_MODE, MAX_NUM_SEQS_RANGE, Desired, 
 from vllm_lb.cluster_defaults import (desired_store,
                                       kv_tokens_per_rank, max_num_seqs_that_fits, recommend)
 from vllm_lb.config import Config
+from tests.wiring import WIRING
 
 #: Flash-Next's own measurement (worklog/vllm-cluster-ram-headroom.md §4, §5.1): its row's pin and its cost per token.
 #: The gateway has neither figure: each is its row's.
@@ -121,10 +122,10 @@ def test_the_cold_start_switch_offers_the_default_rows_own_seats_and_context_not
     from vllm_lb.catalog import document, ModelCatalog
     catalog = ModelCatalog.load()
     tuned = catalog.default(CLUSTER_MODE).profile(CLUSTER_MODE).tuned
-    s = desired_store(Config(cluster_state_path="/nonexistent/cluster.json"), catalog=catalog)
+    s = desired_store(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", cluster_state_path="/nonexistent/cluster.json"), catalog=catalog)
     assert (s.load().max_num_seqs, s.load().max_model_len) == (tuned.max_num_seqs, tuned.max_model_len) == (6, 262_144)
     for gone in ("cluster_max_num_seqs", "cluster_max_model_len", "cluster_default_max_num_seqs"):
-        assert not hasattr(Config(), gone), gone
+        assert not hasattr(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind=""), gone), gone
 
 
 @pytest.mark.parametrize("key, field", [("LB_CLUSTER_MAX_NUM_SEQS", "tuned.max_num_seqs"),
@@ -133,7 +134,7 @@ def test_the_gateway_wide_seats_and_context_are_retired_naming_the_row_field(key
     """Set to anything — a blank line too — the boot is refused naming the catalog row field that owns the value."""
     for value in ("12", "131072", "   ", ""):
         with pytest.raises(ValueError, match=key) as e:
-            Config.from_env({"LB_ALLOWED_HOSTS": "loopback", key: value})
+            Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, key: value})
         assert "catalog" in str(e.value) and field in str(e.value), str(e.value)
 
 
@@ -163,7 +164,7 @@ def test_before_the_first_tick_the_status_already_offers_the_recommendation():
     from vllm_lb.hub import Hub
 
     from vllm_lb.cluster import parse_hosts
-    cfg = Config(cluster_name="pair", cluster_hosts=parse_hosts(HOSTS), cluster_url="http://192.0.2.2:8100")
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", cluster_name="pair", cluster_hosts=parse_hosts(HOSTS), cluster_url="http://192.0.2.2:8100")
     from vllm_lb.catalog import ModelCatalog, document
     view = Hub(cfg, cluster_spec=ModelCatalog.load().default(CLUSTER_MODE)).snapshot().extra["cluster"]
     assert view["configured"] is True
@@ -181,7 +182,7 @@ def test_the_pre_tick_recommendation_is_for_the_model_the_switch_holds():
     from vllm_lb.hub import Hub
 
     from vllm_lb.cluster import parse_hosts
-    cfg = Config(cluster_name="pair", cluster_hosts=parse_hosts(HOSTS), cluster_url="http://192.0.2.2:8100")
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", cluster_name="pair", cluster_hosts=parse_hosts(HOSTS), cluster_url="http://192.0.2.2:8100")
     dense = ModelCatalog.load().get("qwen3.8-27b-nvidia-nvfp4")
     r = Hub(cfg, cluster_spec=dense).snapshot().extra["cluster"]["recommended"]
     assert (r["kv_cache_memory"], r["kv_tokens"], r["max_num_seqs"]) == (48_000_000_000, 1_302_224, 4)
@@ -208,7 +209,7 @@ def test_the_deployment_offers_each_model_its_own_measured_best_start_input():
     catalog = ModelCatalog.load()
     flash = catalog.default(CLUSTER_MODE)
     box = {"CLUSTER_MAX_NUM_BATCHED_TOKENS": "8192"}
-    store = desired_store(Config(cluster_state_path="/nonexistent/cluster.json"), catalog=catalog)
+    store = desired_store(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", cluster_state_path="/nonexistent/cluster.json"), catalog=catalog)
     base = store.defaults_for(flash.id)
     offered = resolved_launch(flash, box, max_num_seqs=base.max_num_seqs, max_model_len=base.max_model_len,
                               uncensored=base.uncensored)
@@ -224,9 +225,10 @@ def test_the_deployment_offers_each_model_its_own_measured_best_start_input():
     assert store.load().max_num_seqs == 6, "the cold-start switch offers the default model's own"
     # A ROW NOTHING WAS BENCHED FOR states what it is offered too — the dense 27B's row carries the figures the
     # gateway's former defaults gave it (6 seats at 262,144: the default row's pool rule at the full window, written
-    # into the row with that source on 2026-10-29) and no budget, so the box's 8,192 stands.
+    # into the row with that source on 2026-10-29) and, since its recipe target (2026-12-03), the budget it ran at —
+    # the reference pair's fleet-level 8,192, stated NOT A BENCH — so the launch is the one it was.
     dense = catalog.get("qwen3.8-27b-nvidia-nvfp4")
-    assert dense.profile(CLUSTER_MODE).tuned.max_num_batched_tokens is None
+    assert dense.profile(CLUSTER_MODE).tuned.max_num_batched_tokens == 8192
     untuned_base = store.defaults_for(dense.id)
     untuned = resolved_launch(dense, box, max_num_seqs=untuned_base.max_num_seqs,
                               max_model_len=untuned_base.max_model_len)
@@ -238,7 +240,7 @@ def test_the_deployment_offers_each_model_its_own_measured_best_start_input():
 
 
 def store(tmp_path, **kw) -> DesiredStore:
-    return desired_store(Config(cluster_state_path=str(tmp_path / "state" / "cluster.json"), **kw))
+    return desired_store(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", cluster_state_path=str(tmp_path / "state" / "cluster.json"), **kw))
 
 
 def test_with_nothing_stored_the_store_offers_the_recommendation(tmp_path):
@@ -419,7 +421,7 @@ def _auto(spec_id, view=None, catalog=None):
     from vllm_lb.cluster import parse_hosts
     from vllm_lb.cluster_defaults import kv_auto
     catalog = catalog or ModelCatalog.load()
-    cfg = Config(cluster_name="pair", cluster_hosts=parse_hosts(HOSTS), cluster_url="http://192.0.2.2:8100")
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", cluster_name="pair", cluster_hosts=parse_hosts(HOSTS), cluster_url="http://192.0.2.2:8100")
     view = view or {"boxes": {b: {"mem_stable_gib": 115.0, "rank": None} for b in ("box-a", "box-b")}}
     return kv_auto(cfg, catalog, view, catalog.get(spec_id), max_num_seqs=8, max_model_len=262_144,
                    max_num_batched_tokens=8192)
@@ -440,7 +442,7 @@ def test_a_start_at_auto_for_an_uncalibrated_model_is_the_switchs_refusal(tmp_pa
     from vllm_lb.catalog import ModelCatalog, document
     from vllm_lb.cluster import KV_AUTO, parse_hosts
     from vllm_lb.cluster_defaults import kv_auto_resolver
-    cfg = Config(cluster_name="pair", cluster_hosts=parse_hosts(HOSTS), cluster_url="http://192.0.2.2:8100",
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", cluster_name="pair", cluster_hosts=parse_hosts(HOSTS), cluster_url="http://192.0.2.2:8100",
                  cluster_state_path=str(tmp_path / "state" / "cluster.json"))
     view = {"boxes": {b: {"mem_stable_gib": 115.0, "rank": None} for b in ("box-a", "box-b")}}
     s = desired_store(cfg)
@@ -508,11 +510,11 @@ def test_a_model_with_no_block_rule_recorded_still_seats_by_tokens():
 def test_the_recommendation_and_the_clamp_seat_by_the_block_rule(tmp_path):
     from vllm_lb.catalog import ModelCatalog, document
     from vllm_lb.cluster_defaults import recommended_for
-    cfg = Config()
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="")
     catalog = ModelCatalog.load()
     assert recommended_for(catalog.get(DENSE), max_model_len=65_536).max_num_seqs == 17
     assert recommended_for(catalog.get(FLASH), max_model_len=65_536).max_num_seqs == 18
-    s = desired_store(Config(cluster_state_path=str(tmp_path / "state" / "cluster.json")), catalog=catalog)
+    s = desired_store(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", cluster_state_path=str(tmp_path / "state" / "cluster.json")), catalog=catalog)
     s.set(enabled=True, model_choice=DENSE, max_num_seqs=18, kv_cache_dtype="bfloat16", max_model_len=65_536)
     assert "holds 17 x 65,536-token requests" in s.last_clamp, s.last_clamp
 
@@ -526,7 +528,7 @@ def test_the_cold_start_default_is_the_default_models_own_seats_not_the_gateways
     catalog = ModelCatalog.load()
     default = catalog.default(CLUSTER_MODE)
     path = str(tmp_path / "cluster.json")
-    assert desired_store(Config(cluster_state_path=path), catalog=catalog).load().max_num_seqs \
+    assert desired_store(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", cluster_state_path=path), catalog=catalog).load().max_num_seqs \
         == recommended_for(default).max_num_seqs == default.profile(CLUSTER_MODE).tuned.max_num_seqs == 6
 
 
@@ -625,7 +627,7 @@ def test_the_clamp_the_page_shows_is_the_engines_figure_for_the_stored_selection
     from vllm_lb.catalog import ModelCatalog, document
     from vllm_lb.cluster_defaults import EnginePool
     catalog = ModelCatalog.load()
-    s = desired_store(Config(cluster_state_path=str(tmp_path / "state" / "cluster.json")), catalog=catalog)
+    s = desired_store(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", cluster_state_path=str(tmp_path / "state" / "cluster.json")), catalog=catalog)
     s.set(enabled=True, model_choice=DFLASH, max_num_seqs=8, max_model_len=262_144)
     assert "holds 2 x" in s.last_clamp, s.last_clamp
     assert "holds 2 x" in s.published_clamp(s.load()), "with nothing measured, the arithmetic still warns"
@@ -684,7 +686,7 @@ def test_the_measurement_is_taken_for_the_pair_that_is_really_serving_it():
 def _admission_cfg(tmp_path, fraction=None):
     from vllm_lb.cluster import parse_hosts
     from vllm_lb.config import ClusterConfig
-    return Config(clusters=(ClusterConfig(name="pair", hosts=tuple(parse_hosts(HOSTS)), url="http://192.0.2.2:8100",
+    return Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", clusters=(ClusterConfig(name="pair", hosts=tuple(parse_hosts(HOSTS)), url="http://192.0.2.2:8100",
                                           control="ssh", ram_usable_fraction=fraction, max_num_batched_tokens=8192),),
                   cluster_state_path=str(tmp_path / "state" / "cluster.json"))
 
@@ -751,10 +753,10 @@ def test_the_fleets_ram_usable_fraction_is_the_one_reserve_a_start_keeps(tmp_pat
 def test_a_start_of_a_row_the_deployment_does_not_offer_is_refused_and_nothing_stored(tmp_path):
     """Operator, 2026-10-26: "remove original censored from our vllm setup". The pair's fleet `choices` names the
     rows it offers; a Start of any other — the original of a model whose twin alone is offered — is refused (409 at
-    POST /lb/cluster), naming what is offered. The twin row starts."""
+    POST /lb/servers/pair), naming what is offered. The twin row starts."""
     from vllm_lb.cluster import parse_hosts
     from vllm_lb.config import ClusterConfig
-    cfg = Config(clusters=(ClusterConfig(name="pair", hosts=tuple(parse_hosts(HOSTS)), url="http://192.0.2.2:8100",
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", clusters=(ClusterConfig(name="pair", hosts=tuple(parse_hosts(HOSTS)), url="http://192.0.2.2:8100",
                                           control="ssh", offers=(f"{FLASH}@uncensored",)),),
                  cluster_state_path=str(tmp_path / "state" / "cluster.json"))
     s = desired_store(cfg)
@@ -772,7 +774,7 @@ def test_a_start_at_a_kv_dtype_the_deployment_does_not_run_is_refused(tmp_path):
     other KV dtype — asked for, or the row's own — is refused naming the list; the row's own fp8_e4m3 starts."""
     from vllm_lb.cluster import parse_hosts
     from vllm_lb.config import ClusterConfig
-    cfg = Config(clusters=(ClusterConfig(name="pair", hosts=tuple(parse_hosts(HOSTS)), url="http://192.0.2.2:8100",
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", clusters=(ClusterConfig(name="pair", hosts=tuple(parse_hosts(HOSTS)), url="http://192.0.2.2:8100",
                                           control="ssh", kv_dtypes=("fp8", "fp8_e4m3", "nvfp4")),),
                  cluster_state_path=str(tmp_path / "state" / "cluster.json"))
     s = desired_store(cfg)
@@ -811,7 +813,7 @@ def test_a_row_that_pins_no_pool_is_recommended_nothing_never_another_models_poo
                                          ("LB_CLUSTER_KV_BYTES_PER_TOKEN", "the row's own memory.kv_bytes_per_token")])
 def test_the_stand_in_pool_refuses_the_boot_naming_where_the_value_lives(name, field):
     with pytest.raises(ValueError, match=f"{name} is retired: its value lives in the model catalog: {field}"):
-        Config.from_env({"LB_ALLOWED_HOSTS": "loopback", name: "1"})
+        Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, name: "1"})
 
 
 def test_the_hubs_placeholder_for_a_row_that_pins_no_pool_says_no_recommendation():
@@ -819,7 +821,7 @@ def test_the_hubs_placeholder_for_a_row_that_pins_no_pool_says_no_recommendation
     from vllm_lb.catalog import ModelCatalog
     from vllm_lb.cluster import parse_hosts
     from vllm_lb.hub import Hub
-    cfg = Config(cluster_name="pair", cluster_hosts=parse_hosts(HOSTS), cluster_url="http://192.0.2.2:8100")
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", cluster_name="pair", cluster_hosts=parse_hosts(HOSTS), cluster_url="http://192.0.2.2:8100")
     spec = ModelCatalog.load().get("qwen3.8-flash-next-tensorfold-nvfp4")
     assert Hub(cfg, cluster_spec=spec).snapshot().extra["cluster"]["recommended"] is None
 

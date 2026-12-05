@@ -1,0 +1,32 @@
+# SOURCE: the sender runs lb/fleet_telemetry FROM THIS CHECKOUT (the directory beside lb/hw_sender), bound READ-ONLY
+# over the copy the image carries at /opt/telemetry/fleet_telemetry — the WORKDIR and PYTHONPATH it runs from. OPT-IN.
+#
+# Why: the package is stdlib-only and the image is python:3.12-slim + ethtool + iproute2 + that copy (./Dockerfile), so
+# a change to the CODE alone needs no new image — and a box that must not build (a unified-memory GPU box under a
+# running engine) or must stay image-free gets none. It grants nothing else: no other host path, no device, no cap.
+# An image change (the Dockerfile's packages) still needs the image rebuilt; this file does not stand in for that.
+#
+# Select it in lb/hw_sender/.env: COMPOSE_FILE=docker-compose.yml:gpu-nvidia.yml:disks.yml:source.yml (+ the box's
+# other files). The checkout's lb/fleet_telemetry must be the version the gateway expects.
+#
+# ROLLOUT of a sender code change — senders first, then the gateway:
+#   1. on each box: update this checkout's lb/fleet_telemetry and lb/hw_sender (never its .env), add any new .env line
+#      (e.g. HW_SENDER_SECRET), add source.yml to COMPOSE_FILE;
+#   2. preflight: `docker compose run --rm --no-deps hw-sender --once` prints ONE envelope (the import, the GPU reader,
+#      the settings and, for a signed sender, its "sig" — the check the image build runs, here on the bound code);
+#   3. `docker compose up -d --no-build`;
+#   4. only when every sender runs the new code, deploy the gateway. A gateway that requires what the new senders add
+#      (the signed datagrams) drops an old sender's, and its box goes blank; senders first leaves no such window.
+# Rollback (per box): take source.yml off COMPOSE_FILE and `docker compose up -d --no-build` — the image's own copy
+# runs again (and a gateway that requires signatures then drops that box: roll the gateway back first).
+# `create_host_path: false`: a checkout without lb/fleet_telemetry fails `up` naming the path, never an empty root-owned
+# directory bound over the package.
+services:
+  hw-sender:
+    volumes:
+      - type: bind
+        source: ../fleet_telemetry
+        target: /opt/telemetry/fleet_telemetry
+        read_only: true
+        bind:
+          create_host_path: false

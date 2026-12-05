@@ -15,8 +15,9 @@ from vllm_lb.cluster import Reservation
 from vllm_lb.config import Config, VllmBox
 from vllm_lb.leases import BrokerLeases, cluster_reservation_id
 from vllm_lb.state import CLUSTER, Lease
+from tests.wiring import WIRING
 
-CFG = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", "http://box-a:8000"),
+CFG = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", "http://box-a:8000"),
                          VllmBox("box-b-gpu", "box-b", "http://box-b:8000")),
              lease_workflow="vllm_lb_lease", lease_node_module="system.vllm_lease")
 BOXES = ("box-a", "box-b")
@@ -78,11 +79,11 @@ def test_a_reservation_is_exactly_the_contract_row(broker_db):
 def test_the_hold_ceiling_is_the_operators_and_the_declared_model_is_the_model_choice(broker_db):
     """ONE model setting (pass 4, DRY): a reservation declares what its generation's ModelChoice serves. There
     is no second knob — the old LB_CLUSTER_MODEL — that could declare something else."""
-    cfg = Config(vllm_boxes=CFG.vllm_boxes, cluster_reservation_max_hold_s=86400.0)
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", vllm_boxes=CFG.vllm_boxes, cluster_reservation_max_hold_s=86400.0)
     row = job(BrokerLeases(cfg).reserve_for_cluster("box-b", 4, START, model="Qwen/Qwen3.8-27B"))
     assert (row["inputs"]["max_hold_s"], row["inputs"]["model"], row["node_id"]) == (86400.0, "Qwen/Qwen3.8-27B",
                                                                                    "cluster-box-b")
-    env = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_CLUSTER_RESERVATION_MAX_HOLD_S": "172800", "LB_CLUSTER_MODEL": "Qwen/Env"})
+    env = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_SERVER_RESERVATION_MAX_HOLD_S": "172800", "LB_CLUSTER_MODEL": "Qwen/Env"})
     assert env.cluster_reservation_max_hold_s == 172800.0
     assert not hasattr(env, "cluster_model"), "the ModelChoice is the one model setting"
     with pytest.raises(TypeError):

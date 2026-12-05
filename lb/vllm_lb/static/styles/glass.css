@@ -225,14 +225,10 @@
   }
 
   /* ── cards: lifted, frosted, no outline in the light; a hairline edge in the dark ───────────────── */
-  & :is(.card, .cluster, .cl-card, .cn-box, .sat-meter) {
+  & :is(.card, .cluster, .lch, .cn-box, .sat-meter) {
     background: var(--mat-card); -webkit-backdrop-filter: var(--mat-blur); backdrop-filter: var(--mat-blur);
     border: 0; box-shadow: var(--shadow-card);
   }
-  & .cl-card { border-radius: var(--radius-card); border-left: 4px solid var(--line-strong); }
-  & .cl-card.ok { border-left-color: var(--vivid-green); }
-  & .cl-card.warn { border-left-color: var(--vivid-orange); }
-  & .cl-card.bad { border-left-color: var(--vivid-red); }
   & .sat-meter { border-radius: var(--radius-box); }
   & .card.server.down { background: var(--mat-fill-2); box-shadow: none; }
   & .machine.selected { box-shadow: 0 0 0 1.5px rgba(var(--accent-rgb), .55), var(--shadow-card); }
@@ -245,7 +241,7 @@
   /* ── type: labels small and grey in sentence case; figures large, semibold, tabular ──────────────── */
   & :is(.t-label, .fig span, .cpu-label, .gpu-label, .ring-label, .sat-label, .kpi span, .rq-head > span, .rq-title,
         .cluster-head h2, .cn-facts dt, .trail-head, .mp-group-name, .rec-h, .rec-fig > span, .rec-plab, .unused-k,
-        .cs-unit, .cs-var, .cl-control, .est-role, .mdl-n, .count .stat > span) {
+        .cs-unit, .cs-var, .est-role, .mdl-n, .count .stat > span) {
     text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--ink-faint);
   }
   & :is(.t-label, .fig span, .cpu-label, .gpu-label, .ring-label, .sat-label, .kpi span, .rq-head > span, .rq-title,
@@ -324,6 +320,7 @@
   & .tab-n { font-family: var(--sans); font-variant-numeric: tabular-nums; }
   & .cl-default { border: 0; background: var(--button-blue); color: #ffffff; font-weight: 600; }
   & .cl-links .cn-open { border: 0; border-radius: var(--radius-ctl); background: var(--mat-fill); color: var(--accent); padding: .1rem .6rem; }
+  & .cl-links .cn-open:disabled { color: var(--ink-dim); }
 
   /* ── chips: a soft tint of their hue, no outline, no capitals ──────────────────────────────────── */
   & .tag { color: var(--ink-dim); background: var(--mat-fill-2); box-shadow: none; font-weight: 500; letter-spacing: 0;
@@ -474,7 +471,7 @@
     & .mp-list { border-radius: var(--radius-menu) var(--radius-menu) 0 0; }
   }
   @media (prefers-reduced-transparency: reduce) {
-    & :is(.top, .ly-menu, .st-menu, .mp-list, .card, .cluster, .cl-card, .cn-box, .sat-meter, .rec-strip, .sat-verdict) {
+    & :is(.top, .ly-menu, .st-menu, .mp-list, .card, .cluster, .lch, .cn-box, .sat-meter, .rec-strip, .sat-verdict) {
       -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--panel);
     }
   }

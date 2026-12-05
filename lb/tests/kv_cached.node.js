@@ -44,8 +44,8 @@ const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/&middot;/g, '·').
 
 // The pair's live read, 2026-11-29: 979,929 in use + 1,251,177 cached + 1,244 free of 2,232,350.
 const POOL = 2232350;
-const s = { now: 120, config: { probe_interval_s: 5 }, clusters: { pair: { effective: { model_choice: 'm' } } } };
-const pair = (pool, cache) => ({ kind: 'cluster', cluster: 'pair', live: true, throughput: { kv_pool: pool, kv_cache: cache } });
+const s = { now: 120, config: { probe_interval_s: 5 }, servers: { pair: { effective: { model_choice: 'm' } } } };
+const pair = (pool, cache) => ({ kind: 'cluster', server: 'pair', live: true, throughput: { kv_pool: pool, kv_cache: cache } });
 const POOL_BLOCK = { tokens: POOL, bytes: null, blocks: null, block_tokens: null };
 const sg = pair(POOL_BLOCK, { used: 979929, cached: 1251177, free: 1244, cached_why: null });
 const hist = { at: [100, 105, 110, 115, 120], kv_pct: [40, 41, 43, 44, 43.9], kv_cached_pct: [50, 52, 55, 56, 56.0] };
@@ -93,7 +93,7 @@ ok(/<span>cached —<\/span>/.test(nhtml), 'no reason sent: none invented', nhtm
 const TIER = 32, POOL_BYTES = 28e9;
 const tierPct = (100 * TIER * 2 ** 30) / POOL_BYTES;
 const off = { tier_gib: TIER, occupancy_pct: 50, used_gib: 16, reload: {}, store: {} };
-const vt2 = { kind: 'cluster', cluster: 'pair', live: true, throughput: {
+const vt2 = { kind: 'cluster', server: 'pair', live: true, throughput: {
   kv_pool: { ...POOL_BLOCK, bytes: POOL_BYTES }, kv_cache: { used: null, cached: null, free: null, cached_why: WHY }, kv_offload: off } };
 const ohtml = api.kvTile(s, vt2, { at: hist.at, kv_pct: hist.kv_pct, kv_cached_pct: [null, null, null, null, null],
   kv_ram_pct: [10, 20, 30, 40, 50] });

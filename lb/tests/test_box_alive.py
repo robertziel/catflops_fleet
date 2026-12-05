@@ -22,7 +22,7 @@ FLEET = (VllmBox("box-a-gpu", "box-a", BOX_URL), VllmBox("box-b-gpu", "box-b", "
 
 
 def _hub():
-    return Hub(Config(vllm_boxes=FLEET))
+    return Hub(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", vllm_boxes=FLEET))
 
 
 def test_a_backend_starts_with_its_box_liveness_unknown():
@@ -57,7 +57,7 @@ def test_only_the_lbs_own_servers_are_backends_no_fallback():
 
 def test_status_reports_box_liveness_per_backend():
     from vllm_lb.proxy import Proxy
-    cfg = Config(vllm_boxes=FLEET, listen_host="127.0.0.1", listen_port=0)
+    cfg = Config(endpoint_bind="", vllm_boxes=FLEET, listen_host="127.0.0.1", listen_port=0)
     h = Hub(cfg)
     h.set_live_boxes({"box-a-gpu"})
     rows = {r["box"]: r for r in Proxy(cfg, h).status()["backends"]}

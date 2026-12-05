@@ -39,7 +39,7 @@ def test_the_tabs_module_is_wired_into_the_page_and_the_build_stamps_it():
 
 def test_the_page_is_two_sections_the_selected_server_and_the_cluster_of_boxes():
     """Operator (2026-10-17): the upper section is the SELECTED server alone — its card, its engine, its requests;
-    the machines are a separate section titled "Cluster" (the hardware), never switched by the tab; "Server" is an engine."""
+    the machines are a separate section titled "Fleet" (every box), never switched by the tab; "Server" is an engine."""
     html = (STATIC / "index.html").read_text()
     tablist = re.search(r'<div id="tablist"[^>]*>(.*?)</div>', html, re.S)
     assert tablist and 'aria-label="servers"' in tablist.group(0)
@@ -53,22 +53,28 @@ def test_the_page_is_two_sections_the_selected_server_and_the_cluster_of_boxes()
     for own, ly in (("cluster-panel", "server"), ("lb-servers", "engine"), ("lb-requests-cols", "requests"), ("sat-section", "saturation")):
         assert re.search(rf'id="{own}" data-ly="{ly}"', html), f"{own} is the selected server's tile {ly}"
     assert re.search(r'id="lb-backends"(?! data-ly)', html) and 'id="cluster-section" data-ly="cluster"' in html, \
-        "the machines are the Cluster tile, not the server's"
-    cluster = re.search(r'<details id="cluster-section" data-ly="cluster" data-ly-label="Cluster" class="section" open>\s*<summary><h2>Cluster</h2>.*?</details>', html, re.S)
-    assert cluster and 'id="lb-backends" class="machines"' in cluster.group(0), "the boxes are the Cluster section"
+        "the machines are the Fleet tile, not the server's"
+    # Operator's naming (2026-12-04): the FLEET is every box; a CLUSTER is a smaller group of boxes in it (a box_group).
+    # The section of every box is the Fleet — its id and layout key stay `cluster`, so no saved layout breaks.
+    fleet = re.search(r'<details id="cluster-section" data-ly="cluster" data-ly-label="Fleet" class="section" open>\s*<summary><h2>Fleet</h2>.*?</details>', html, re.S)
+    assert fleet and 'id="lb-backends" class="machines"' in fleet.group(0), "the boxes are the Fleet section"
     assert html.index('id="cluster-section"') < html.index('<nav class="tabs">'), \
-        "operator 2026-10-18: the Cluster section sits over the server tabs (the default template's order is the markup's)"
+        "operator 2026-10-18: the Fleet section sits over the server tabs (the default template's order is the markup's)"
     assert "<h2>Servers not serving</h2>" not in html and "<h2>Other servers</h2>" not in html, \
         "Other servers is retired (2026-10-17): the tabs are the run's servers"
     assert 'id="lb-summary"' not in html and 'id="chat"' not in html, "the Fleet and Chat sections are retired"
-    assert 'aria-label="declared servers"' in html and "no server declared" in html
+    nav = re.search(r'<nav class="tabs">(.*?)</nav>', html, re.S).group(1)
+    assert "<button" not in nav.split("</div>", 1)[1] and 'id="launcher-open"' not in html, \
+        'no "+" beside the tabs: the Fleet board\'s "+ Add recipe" is where a server is started (test_fleet_board_page.py)'
+    assert "tab-btn-add" not in html and 'id="tab-add"' not in html, "no + tab and no + page"
+    assert "add-panel" not in html and "no server declared" not in html, "the declared-servers list is gone"
     assert "Start server" in html and "Start cluster" not in html
     server = html[html.index('id="cluster-panel"'):html.index('id="lb-servers"')]
     assert 'id="cluster-links"' in server, "the server's own pages: performance, sessions, connect"
     top = html.split('<header class="top">')[1].split("</header>")[0]
     assert "connect-open" not in top and "/benchmarks" not in top and "/sessions" not in top, "nothing fleet-wide has a page: no header links"
     assert "<summary>Boxes</summary>" not in html and "Planner &middot; per rank" in html, \
-        "the card's disclosure is the planner's per-rank reading, the Cluster section the hardware — named apart"
+        "the card's disclosure is the planner's per-rank reading, the Fleet section the hardware — named apart"
 
 
 def test_the_operator_reads_server_never_cluster_in_the_panel_words():
@@ -78,16 +84,18 @@ def test_the_operator_reads_server_never_cluster_in_the_panel_words():
     body = re.sub(r"<!--.*?-->", "", html, flags=re.S)
     shown = re.findall(r'>([^<]*?)<|(?:aria-label|title|placeholder)="([^"]*)"', body)
     said = [a or b for a, b in shown if re.search(r"cluster", a or b, re.I)]
-    assert said == ["Cluster"], f"the only visible 'cluster' is the hardware section's title: {said}"
+    assert said == ["Cluster", "Cluster", "Cluster network"], \
+        f"the only visible 'cluster' is the board's name (its label, title and network): {said}"
     js = (STATIC / "gateway.js").read_text()
     for label in ("'Stop cluster'", "'Start cluster'", "'Stop node'", "'Start node'", "cluster on'", "rank of cluster"):
         assert label not in js, label
-    assert "'Stop server'" in js and "'Start server'" in js
+    assert "`Stop ${c.name}`" in js and "`Start ${c.name}`" in js, \
+        "the hold button names the server it acts on (design, 2026-12-04: three Starts on one screen)"
     css = (STATIC / "gateway.css").read_text()
     assert "cl-chip" not in css and ".cl-open" not in css and ".cl-engine" not in css, "the Clusters cards' styles are gone"
     phone = re.search(r"@media \(max-width: 600px\) \{\s*/\* 44 px touch targets[^}]*\}[^}]*\}", css)
     assert phone and '[role="tab"]' in phone.group(0) and ".cl-act" in phone.group(0) and "min-height: 44px" in phone.group(0)
-    assert "auto-fit, minmax(340px" in css
+    assert ".cl-card" not in css and ".clusters {" not in css, "the declared-servers cards' styles are gone with the list"
 
 
 def test_the_servers_pages_take_a_server_and_say_what_they_cannot_split():

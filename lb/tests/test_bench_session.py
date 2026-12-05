@@ -93,7 +93,7 @@ while True:
 class Engine:
     """The head engine's `/metrics`, and the one call the fake `claude` makes to its base URL. Every
     path asked for is recorded, so a test can prove the launcher asked for NOTHING ELSE — no
-    `/lb/cluster`, no restart, no configuration change."""
+    `/lb/servers/pair`, no restart, no configuration change."""
 
     def __init__(self) -> None:
         self.prompt_tokens = 1_000_000.0
@@ -149,7 +149,7 @@ class Engine:
                         {"id": SERVED, "object": "model", "owned_by": "vllm-lb",
                          "max_model_len": WINDOW}]}).encode()
                 elif path == "/lb/status":
-                    body = json.dumps({"cluster": {
+                    body = json.dumps({"server": {
                         "state": "running",
                         "desired": {"generation": GENERATION, "model_choice": CHOICE},
                         "loaded_model": {"served_name": SERVED, "spec": CHOICE,
@@ -443,7 +443,7 @@ def test_the_session_asks_the_cluster_for_nothing_but_its_metrics(tmp_path, engi
     # they change nothing and are the whole of what is asked beyond the counter.
     assert asked <= {"/metrics", "/prompt-from-claude", "/v1/models", "/lb/status"}, asked
     assert "/prompt-from-claude" in asked, "the fake claude's own traffic is what moves the tokens"
-    assert engine.posts == [], "a swarm POSTs nothing: no /lb/cluster, no restart, no setting"
+    assert engine.posts == [], "a swarm POSTs nothing: no /lb/servers/pair, no restart, no setting"
     assert code == 0
 
 
@@ -753,7 +753,6 @@ def test_the_metrics_url_is_the_head_ranks_own_metrics_from_lb_cluster_url(monke
 
 def test_without_a_cluster_url_the_session_refuses_to_guess_the_head(monkeypatch, capsys, tmp_path):
     monkeypatch.delenv("LB_CLUSTER_URL", raising=False)
-    monkeypatch.setattr(session, "LB_ENV_FILE", tmp_path / "absent.env")
     with pytest.raises(SystemExit) as refused:
         session.parse([])
     assert refused.value.code == 2
@@ -771,25 +770,34 @@ def test_the_operator_is_the_account_running_the_session(monkeypatch):
     assert session.operator_name() == "someone-else"
 
 
-def test_the_head_is_the_one_the_lbs_own_env_file_names_when_the_environment_has_none(monkeypatch, tmp_path):
-    """The host runner is a systemd unit with no LB_CLUSTER_URL of its own: it reads the SAME value the LB
-    reads, from lb/.env, so the head it measures is the head the LB serves from — one definition, two
-    readers. Compose's own .env rules: comments and blanks skipped, quotes stripped, the last line wins."""
+def test_the_head_is_named_by_the_environment_only_never_by_the_lbs_env_file(monkeypatch, tmp_path, capsys):
+    """ONE PLACE for the value: the environment (the runner's unit sets it, deploy/install-bench-queue-runner.sh).
+    lb/.env was a second place — and one that can never hold it: the gateway refuses that name there. A value in
+    the file and none in the environment is a missing value, refused naming the variable."""
     monkeypatch.delenv("LB_CLUSTER_URL", raising=False)
     env = tmp_path / ".env"
-    env.write_text("# the LB's settings\nPG_PW=not-read\nLB_CLUSTER_URL=http://old.example:8100\n\n"
-                   "LB_CLUSTER_URL='http://head.example:8100/'\nLB_CLUSTER_HOSTS=a=b=c=d\n")
-    monkeypatch.setattr(session, "LB_ENV_FILE", env)
-    assert session.parse([]).metrics_url == "http://head.example:8100/metrics"
+    env.write_text("LB_CLUSTER_URL=http://file.example:8100\n")
+    monkeypatch.setattr(session, "LB_ENV_FILE", env, raising=False)      # where the file lookup read, while it did
+    assert session.default_metrics_url() is None
+    with pytest.raises(SystemExit) as refused:
+        session.parse([])
+    assert refused.value.code == 2
+    said = capsys.readouterr().err
+    assert "LB_CLUSTER_URL is not set in the environment" in said and ".env" not in said
+    assert not hasattr(session, "_env_file_value"), "no reader of lb/.env is left in the session"
 
 
-def test_the_environment_names_the_head_before_the_lbs_env_file(monkeypatch, tmp_path):
-    """Compose's precedence: a variable set in the environment wins over the same one in .env."""
+def test_the_queue_runner_names_its_head_by_the_environment_only(monkeypatch, tmp_path, capsys):
+    import bench_queue_runner as runner
+    monkeypatch.delenv("LB_CLUSTER_URL", raising=False)
     env = tmp_path / ".env"
     env.write_text("LB_CLUSTER_URL=http://file.example:8100\n")
-    monkeypatch.setattr(session, "LB_ENV_FILE", env)
-    monkeypatch.setenv("LB_CLUSTER_URL", "http://shell.example:8100")
-    assert session.parse([]).metrics_url == "http://shell.example:8100/metrics"
+    monkeypatch.setattr(session, "LB_ENV_FILE", env, raising=False)
+    with pytest.raises(SystemExit) as refused:
+        runner.parse([])
+    assert refused.value.code == 2
+    said = capsys.readouterr().err
+    assert "LB_CLUSTER_URL is not set in the environment" in said and ".env" not in said
 
 
 def test_a_process_read_mid_exec_with_no_environment_yet_is_read_again(monkeypatch):

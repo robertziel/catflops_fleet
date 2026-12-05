@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="800" viewBox="0 0 1600 800" role="img" aria-label="The blocks of recipe.yml and the libraries each is checked against: model is a library/models.json row (its sources pinned to repo and revision, licences, size, quant, format, architectures, limits) and names the directory; node_engine and launch.cluster / launch.node name an engine build of the image matrix (library/images/&lt;engine&gt;.yml: protocols, formats, architectures, quant formats, links; an image per build, accelerator and platform) and meet the engine&#x27;s own rules (library/engines); launch.fleet: true says the fleet file runs it; overrides are keyed by accelerator (hardware/accelerators); each targets.&lt;n&gt;x-&lt;type&gt; names a card type (hardware/types: memory for the fit, links, accelerator, platform), boxes and cards per box for the topology (one card, TP within a host, TP across hosts), the links, the variant (a sourced variant of the model), settings for every knob of a Start each with its source, and estimated, which is false only when library/measurements.json covers the shape">
+  <!-- The gateway's palette (lb/vllm_lb/static/gateway.css): page #0d1117, panels #161b22, the mark's silver, cyan and green. -->
+  <defs>
+    <style>
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+      .cap { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; letter-spacing: 1.6px; fill: #8b949e; }
+      .card { fill: #161b22; stroke: #30363d; stroke-width: 1.5; }
+      .opt { fill: #161b22; stroke: #4d5866; stroke-width: 1.5; stroke-dasharray: 6 5; }
+      .group { fill: none; stroke: #4d5866; stroke-width: 1.5; stroke-dasharray: 6 5; }
+      .title { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 19px; fill: #e6edf3; }
+      .ctitle { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 18px; fill: #e6edf3; }
+      .sub { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 15px; fill: #8b949e; }
+      .note { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; fill: #8b949e; }
+      .port { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; fill: #64EBDB; }
+      .route { fill: #1b2129; }
+      .rtext { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; fill: #B1B8C0; }
+      .verb { fill: #7BEE98; }
+      .edge { fill: none; stroke: #5a6572; stroke-width: 1.6; }
+      .hot { fill: none; stroke: #64EBDB; stroke-width: 2; }
+      .ctl { fill: none; stroke: #7BEE98; stroke-width: 1.6; stroke-dasharray: 7 5; }
+      .dash { fill: none; stroke: #5a6572; stroke-width: 1.5; stroke-dasharray: 6 5; }
+      .elabel { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; fill: #8b949e; }
+    </style>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#5a6572"/></marker>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#64EBDB"/></marker>
+    <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#7BEE98"/></marker>
+  </defs>
+
+  <rect width="1600" height="800" rx="16" fill="#0d1117"/>
+  <text x="560" y="70" class="cap">RECIPE.YML · EVERY KEY STATED, NULL WHERE NONE</text>
+  <rect x="560" y="90" width="480" height="680" rx="6" class="card"/>
+  <rect x="580" y="110" width="440" height="34" rx="3" class="route"/>
+  <text x="592" y="132" class="rtext">model</text>
+  <text x="810" y="132" class="note">= its directory&#x27;s name</text>
+  <rect x="580" y="156" width="440" height="34" rx="3" class="route"/>
+  <text x="592" y="178" class="rtext">name</text>
+  <text x="810" y="178" class="note">server-name stem</text>
+  <rect x="580" y="202" width="440" height="34" rx="3" class="route"/>
+  <text x="592" y="224" class="rtext">node_engine</text>
+  <text x="810" y="224" class="note">a one-box engine, or null</text>
+  <rect x="580" y="248" width="440" height="34" rx="3" class="route"/>
+  <text x="592" y="270" class="rtext">node_draft_checkpoint</text>
+  <text x="810" y="270" class="note">true / false</text>
+  <rect x="580" y="294" width="440" height="34" rx="3" class="route"/>
+  <text x="592" y="316" class="rtext">launch</text>
+  <text x="810" y="316" class="note">cluster | node | fleet</text>
+  <rect x="580" y="340" width="440" height="34" rx="3" class="route"/>
+  <text x="592" y="362" class="rtext">overrides</text>
+  <text x="810" y="362" class="note">per accelerator</text>
+  <text x="580" y="410" class="cap" fill="#7BEE98">TARGETS.&lt;N&gt;X-&lt;TYPE&gt;</text>
+  <rect x="580" y="432" width="440" height="34" rx="3" class="route"/>
+  <text x="592" y="454" class="rtext">type</text>
+  <text x="810" y="454" class="note">a hardware type</text>
+  <rect x="580" y="478" width="440" height="34" rx="3" class="route"/>
+  <text x="592" y="500" class="rtext">boxes · cards_per_box</text>
+  <text x="810" y="500" class="note">1 or 2 boxes</text>
+  <rect x="580" y="524" width="440" height="34" rx="3" class="route"/>
+  <text x="592" y="546" class="rtext">link</text>
+  <text x="810" y="546" class="note">null for one box</text>
+  <rect x="580" y="570" width="440" height="34" rx="3" class="route"/>
+  <text x="592" y="592" class="rtext">variant</text>
+  <text x="810" y="592" class="note">null = base weights</text>
+  <rect x="580" y="616" width="440" height="34" rx="3" class="route"/>
+  <text x="592" y="638" class="rtext">settings</text>
+  <text x="810" y="638" class="note">every knob of a Start</text>
+  <rect x="580" y="662" width="440" height="34" rx="3" class="route"/>
+  <text x="592" y="684" class="rtext">source</text>
+  <text x="810" y="684" class="note">per knob: where from</text>
+  <rect x="580" y="708" width="440" height="34" rx="3" class="route"/>
+  <text x="592" y="730" class="rtext">estimated</text>
+  <text x="810" y="730" class="note">false = measured</text>
+
+  <!-- left: the model axis -->
+  <rect x="40" y="90" width="440" height="210" rx="6" class="card"/>
+  <text x="58" y="120" class="title">models.json</text>
+  <text x="58" y="146" class="sub">the model axis</text>
+  <text x="58" y="168" class="note">sources: hub · repo · revision</text>
+  <text x="58" y="187" class="note">  weights · draft · variants</text>
+  <text x="58" y="206" class="note">licenses per role → NOTICE</text>
+  <text x="58" y="225" class="note">size_gib · quant · format</text>
+  <text x="58" y="244" class="note">architectures · limits (seats, window)</text>
+  <rect x="40" y="560" width="440" height="170" rx="6" class="card"/>
+  <text x="58" y="590" class="title">measurements.json</text>
+  <text x="58" y="616" class="sub">engine × accelerator × TP</text>
+  <text x="58" y="638" class="note">covers · footprints · overheads</text>
+  <text x="58" y="657" class="note">estimated: false needs a cover</text>
+  <text x="58" y="676" class="note">estimated: true refused if covered</text>
+  <path d="M560 127H480" class="edge" marker-end="url(#a)"/>
+  <path d="M560 587H520V260H480" class="edge" marker-end="url(#a)"/>
+  <path d="M560 725H520V650H480" class="edge" marker-end="url(#a)"/>
+  <path d="M560 633H500V280H480" class="edge" marker-end="url(#a)"/>
+
+  <!-- right: engine, image matrix, hardware, topology -->
+  <rect x="1120" y="90" width="440" height="170" rx="6" class="card"/>
+  <text x="1138" y="120" class="title">image matrix</text>
+  <text x="1138" y="146" class="sub">library/images/&lt;engine&gt;.yml</text>
+  <text x="1138" y="168" class="note">builds: protocols · formats · archs ·</text>
+  <text x="1138" y="187" class="note">quant_formats · links</text>
+  <text x="1138" y="206" class="note">images: build × accelerator × platform</text>
+  <rect x="1120" y="280" width="440" height="110" rx="6" class="card"/>
+  <text x="1138" y="310" class="title">engines</text>
+  <text x="1138" y="336" class="sub">library/engines + its code</text>
+  <text x="1138" y="358" class="note">required args · refused knobs</text>
+  <rect x="1120" y="410" width="440" height="110" rx="6" class="card"/>
+  <text x="1138" y="440" class="title">accelerator</text>
+  <text x="1138" y="466" class="sub">hardware/accelerators</text>
+  <text x="1138" y="488" class="note">keys overrides · picks the image</text>
+  <rect x="1120" y="540" width="440" height="110" rx="6" class="card"/>
+  <text x="1138" y="570" class="title">card type</text>
+  <text x="1138" y="596" class="sub">hardware/types/&lt;type&gt;.yml</text>
+  <text x="1138" y="618" class="note">memory_gb → fit · links · platform</text>
+  <rect x="1120" y="670" width="440" height="100" rx="6" class="card"/>
+  <text x="1138" y="700" class="title">topology</text>
+  <text x="1138" y="726" class="sub">executors.py</text>
+  <text x="1138" y="748" class="note">one card · TP in a host · TP across</text>
+  <path d="M1040 219H1080V170H1120" class="edge" marker-end="url(#a)"/>
+  <path d="M1040 311H1080V190H1120" class="edge" marker-end="url(#a)"/>
+  <path d="M1080 311H1100V335H1120" class="edge" marker-end="url(#a)"/>
+  <path d="M1040 357H1060V465H1120" class="edge" marker-end="url(#a)"/>
+  <path d="M1040 449H1080V595H1120" class="edge" marker-end="url(#a)"/>
+  <path d="M1040 495H1100V720H1120" class="edge" marker-end="url(#a)"/>
+  <path d="M1040 541H1100" class="edge"/>
+  <g transform="translate(40 740)">
+    <path d="M0 8H40" class="edge"/><text x="52" y="13" class="note">named here, checked there (recipes.check_library)</text>
+  </g>
+</svg>

@@ -7,7 +7,7 @@ RENDERER of that same dict: what the panel shows is what is scraped, and a figur
 
 ABSENT IS OMITTED, NEVER 0 (the project's no-fallback rule, and Prometheus's own: a missing series is "no data", a 0 is
 a measurement). A None, a NaN/inf, a boolean where a number belongs, a stale box's withdrawn live figures, a key a
-sender does not send (the RoCE ports, kernel counters and disks of the box-health contract when a box's sender predates
+sender does not send (the RoCE ports, kernel counters and disks of stream A's contract when a box's sender predates
 them) — each makes NO line. The one series every heard box always has is
 `collector_last_success_timestamp_seconds{box}`: when its last sample arrived (status `now` − `age_s`), which is how a
 dashboard tells a silent box from an idle one.
@@ -80,7 +80,9 @@ def _backends(o: _Out, backends) -> None:
         if not isinstance(b, dict):
             continue
         lab = (("url", b.get("url") or ""), ("box", b.get("box") or ""), ("kind", b.get("kind") or ""),
-               ("cluster", b.get("cluster") or ""))
+               # the label is a SWITCHED server's name only, as it was while the row said `cluster`: a classic server's
+               # name in it would give every existing series of that backend a new identity
+               ("cluster", (b.get("server") if b.get("kind") == "cluster" else "") or ""))
         o.add("fleet_backend_up", "gauge", "1 when the backend answered its last probe as able to serve", lab,
               1 if b.get("live") else 0)
         if b.get("depth_known"):
@@ -165,7 +167,7 @@ def render(status: dict) -> str:
     """The exposition of `status` (Proxy.status()'s document)."""
     o = _Out()
     _backends(o, status.get("backends"))
-    _clusters(o, status.get("clusters"))
+    _clusters(o, status.get("servers"))
     for box, h in sorted((status.get("hardware") or {}).items()):
         if isinstance(h, dict):
             _box(o, box, h, status.get("now"))

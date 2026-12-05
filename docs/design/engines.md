@@ -1,7 +1,7 @@
 # Engines × accelerators — the design
 
 Status: implemented on `engine-accelerators` (operator-approved 2026-10-30). Goal: catflops_fleet runs on anyone's
-hardware out of the box — a user writes only `lb/fleet.yml` (boxes, cards, how each is reached, where checkpoints sit).
+hardware out of the box — a user writes only `lb/fleet/fleet.yml` (boxes, cards, how each is reached, where checkpoints sit).
 
 ## The five axes
 
@@ -11,7 +11,7 @@ each its own committed library:
 | axis | what | where | form |
 |---|---|---|---|
 | Model | what the checkpoint is | `lb/vllm_lb/library/models.json` | facts READ from its `config.json` (`python -m vllm_lb.model_facts`): format, architectures, quant format, layer shapes, window — each `{value, source}` |
-| Engine | the server software | `lb/vllm_lb/library/engines/<engine>.yml` + code | capabilities as data (formats, architectures, quant formats); behaviour as code (`catalog.ENGINE_REFUSES`/`VLLM_FLAGS`/`TENSORFOLD_*`, `fleet.NodeEngine`, `engine_metrics`, tp-rank `*_cmd`); KV dtypes per image in `kv_cache_dtypes.json` |
+| Engine | the server software | `lb/vllm_lb/library/engines/<engine>.yml` + code | capabilities as data per BUILD (formats, architectures, quant formats, links: `library/images/<engine>.yml` build lines; a build-less node engine on its engine file); behaviour as code (`catalog.ENGINE_REFUSES`/`VLLM_FLAGS`/`TENSORFOLD_*`, `fleet.NodeEngine`, `engine_metrics`, tp-rank `*_cmd`); KV dtypes per image in `kv_cache_dtypes.json` |
 | Accelerator | what kernels target | `lb/vllm_lb/hardware/accelerators/<key>.yml` | arch, gpu_runtime, platforms, precisions, quant formats — each `{value, source}` |
 | Card type | one product | `lb/vllm_lb/hardware/types/<key>.yml` | memory family, its accelerator, memory, cores, bandwidth, peaks; `arch`/`gpu_runtime` read through the accelerator |
 | Topology | cards and how joined | `lb/vllm_lb/executors.py` | one class per kind: `OneCard`, `TpOneHost`, `TpAcrossHosts`; facts tp-rank is told |
@@ -33,10 +33,10 @@ capability (CUDA C++ Programming Guide, Feature Availability). One key would han
 
 | piece | where | keyed by |
 |---|---|---|
-| Image matrix | `lb/vllm_lb/library/images/<engine>.yml` | engine × build × accelerator × platform → image (one entry a line; `deploy/image-tag.sh` greps it) |
-| Recipes | `lb/vllm_lb/library/recipes.json` | model → engine + build, parsers, drafter, KV dtype, flags; `overrides.<accelerator>` (DeepSeek-V4's B12X kernels on `nvidia-sm121`) |
-| Measurements | `lb/vllm_lb/library/measurements.json` | model → memory, engine memory, tuned input, overhead; `covers`: engine × accelerator × TP |
-| Deployment | `lb/fleet.yml` `checkpoints.<id>` | path, uncensored twin, drafter — where THIS deployment staged it |
+| Image matrix | `lb/vllm_lb/library/images/<engine>.yml` | engine × build × accelerator × platform → image (one entry a line; `deploy/images/image-tag.sh` greps it) |
+| Recipes | `lb/vllm_lb/library/recipes/<model-id>/recipe.yml` | model → engine + build, parsers, drafter, flags; `overrides.<accelerator>` (DeepSeek-V4's B12X kernels on `nvidia-sm121`); `targets.<boxes>x-<type>`: the settings per hardware shape, each sourced (docs/design/recipes.md) |
+| Measurements | `lb/vllm_lb/library/measurements.json` | model → memory, engine memory, overhead; `covers`: engine × accelerator × TP |
+| Deployment | `lb/fleet/fleet.yml` `checkpoints.<id>` | path, uncensored twin, drafter — where THIS deployment staged it |
 | Image builds | `deploy/images/<engine>/Dockerfile` + `<build>.<accelerator>.env` | one Dockerfile per engine, BASE per accelerator (`deploy/images/build.sh`) |
 
 `catalog.document(deployment)` assembles the four library/deployment parts into the row shape the catalog has always
@@ -71,7 +71,7 @@ the boot log, one `[catalog]` line a profile). Never a substitute: no nearest ac
 Default: REFUSE. A model whose `covers` does not include the target's engine × accelerator × TP is refused, naming what
 it was measured on.
 
-The operator may start it anyway, EXPLICITLY, sized by the estimate: `POST /lb/cluster {"enabled": true,
+The operator may start it anyway, EXPLICITLY, sized by the estimate: `POST /lb/servers/<name> {"enabled": true,
 "model_choice": "<id>", "estimated": true}` or the panel's checkbox (shown only for such a model, unchecked on every
 pick). Stored per Start (`Desired.estimated`): kept by a Stop and a restart of the same model, reset by a model change —
 chosen each time, never carried to another model, never set by the LB. The launch gate (`cluster_exec.launch_problem`)
@@ -84,6 +84,25 @@ PLE, drafter, linear-attention state, activations, the per-seat slope; overhead 
 made: MLA attention, shapes not in the library, a recipe that names no KV dtype. Labelled: the picker row says "not
 measured here · estimate only", the control quotes `resolution.refused` and `resolution.estimate`, `/lb/status` carries
 `resolution.sizing` (`measured` | `unmeasured`) and `resolution.estimate`.
+
+## Protocols — what a build answers
+
+A request's path speaks one API family (`lb/vllm_lb/protocols.py`: `anthropic_messages` — `/v1/messages`;
+`openai_chat` — `/v1/chat/completions`; `openai_transcriptions` — `/v1/audio/transcriptions`); a server answers the
+ones its BUILD implements, which the engine alone does not say (TensorFold's Python build: OpenAI chat only; its
+native builds: Anthropic messages too).
+
+| server | where its protocols are stated |
+|---|---|
+| launched from the image matrix (the pair's Start, a classic server) | `library/images/<engine>.yml` `builds.<build>.protocols`, `{value, source}`, required |
+| one-host (control `local`, `none`): the image is the fleet's own | the fleet file's `servers.<name>.protocols` — a list, or per catalog row where its models run different images |
+
+The router takes only servers answering the request's protocol (`router.protocols_of`). A request naming a model
+only other-protocol servers serve: 400 `protocol_not_served`, naming each server and the path it answers. Nothing
+is translated unless the fleet file opts the server in: `translate: [anthropic_messages]` gives a server answering
+`openai_chat` `/v1/messages` turns translated to its OpenAI chat API, field by field or refused naming the field
+(`lb/vllm_lb/messages_via_chat.py`); the build's protocols stay its facts. A path of no protocol (`/v1/completions`) is relayed
+unfiltered.
 
 ## Blueprints
 
@@ -99,7 +118,7 @@ for a deployment's own answers — never a runtime object.
 | The reference setups | `lb/vllm_lb/library/blueprints/<id>.yml` | one file a blueprint, named by hardware type + model, never a host: the project's production setups |
 | The wizard's question | `deploy/setup/questions.yml` `cluster.blueprint` | "start from a reference blueprint?" — offered where its target (accelerator × TP × control) is the cluster's answered cards and control |
 | The proposals | `render.py <answers.yml> --prefill` | what fits each cluster, and each question's proposed answer (its `prefill`) beside the sheet's; the user confirms or edits |
-| What is rendered | `lb/fleet.yml`, a node's server file | plain settings: the model, choices, launch block, KV dtypes, the box's RAM tier — never a blueprint id |
+| What is rendered | `lb/fleet/fleet.yml`, a node's server file | plain settings: the model, choices, launch block, KV dtypes, the box's RAM tier — never a blueprint id |
 
 A blueprint: `label`, `source` (why these numbers: a measurement / generation, or "operator's choice <date>"), `target`
 (`accelerator`, `tp`, `control`: ssh | local), `model`, `uncensored`, `estimated`, `knobs`, and for a node `fixed` (its
@@ -132,8 +151,8 @@ nothing: the engine's own); its box's `kv_offload_ram_max_gib` ← its RAM tier,
 deployment's answer: a node's KV dtype is taken only on an image `kv_cache_dtypes.json` records.
 
 The runtime side is gone (2026-10-30): no panel picker, no `{"blueprint": …}` switch key (a 400 `blueprint_retired`), no
-`/lb/clusters/<name>/blueprints`, no `/lb/status` `blueprint` / `drift`, no boot blueprint. A fleet naming
-`clusters.<name>.blueprint` or `blueprints:` is refused at boot naming this (`fleet.RETIRED_FLEET_KEYS`,
+`/lb/servers/<name>/blueprints`, no `/lb/status` `blueprint` / `drift`, no boot blueprint. A fleet naming
+`servers.<name>.blueprint` or `blueprints:` is refused at boot naming this (`fleet.RETIRED_FLEET_KEYS`,
 `RETIRED_CLUSTER_KEYS`); a pair switch file or node wish that recorded a `blueprint` loses the field once, logged
 (`atomic.retire_blueprint_field`) — it was provenance only, so what runs is unchanged.
 
@@ -147,7 +166,7 @@ what `lb/cluster/tp-rank` is told on every call (`cluster_run.tp_rank_env`), wit
 | `CLUSTER_TP_SIZE` | 2 | GPUs one engine spans |
 | `CLUSTER_NNODES` | 2 | hosts, one rank each; a rank is 0..NNODES-1 |
 | `CLUSTER_GPUS` | all | docker `--gpus`: `all`, or `device=<i>,<j>` (serving cards) |
-| `CLUSTER_LINK` | roce | fleet `clusters.<name>.link`: roce / ethernet across hosts, pcie / nvlink within one |
+| `CLUSTER_LINK` | roce | fleet `servers.<name>.link`: roce / ethernet across hosts, pcie / nvlink within one |
 | `CLUSTER_MEMORY` | unified | the cards' memory family; the RAM guard runs only on unified |
 | `CLUSTER_PLATFORM` | linux/arm64 | checked against the box's `uname -m` |
 
@@ -178,7 +197,7 @@ at `/models`. Its environment, mapped from the node's values:
 `GET /v1/models`, `GET /metrics` (Prometheus text). The gateway rewrites the form's `model` field to the served id,
 so the server may refuse any other name.
 
-**Metrics** — the `transcription_*` family `engine_metrics.parse_transcription_metrics` reads (a family absent is
+**Metrics** (the standard every engine is held to: docs/design/recipes.md "Inference stats") — the `transcription_*` family `engine_metrics.parse_transcription_metrics` reads (a family absent is
 null on the panel, never a substitute):
 
 | metric | type | canonical key |

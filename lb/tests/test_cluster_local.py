@@ -3,7 +3,7 @@ same cluster view as the pair and the observed node, one switch, and two intent-
 the operator's WISH (the node's switch, `Config.cluster_state_path`) and what was RELEASED to the host's applier
 (<state>/node/intent.json). The host is a report file written by hand here; the node answers from a table.
 
-  * POST /lb/cluster validates with the fleet's own validator (fleet.validate_launch) and stores the wish — or refuses
+  * POST /lb/servers/node validates with the fleet's own validator (fleet.validate_launch) and stores the wish — or refuses
     in its words, with nothing written; and refuses while no applier is listening, saying so;
   * the loop releases the wish once the node has finished what it serves (`finishing` until then; `force` at once);
   * the view says what the applier did, the start's progress read off the node's log by the pair's own reader, and
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import http.client
 import json
+from pathlib import Path
 
 import pytest
 
@@ -39,18 +40,24 @@ TWIN, ORIGINAL = "qwen3.8-27b-nvidia-nvfp4@uncensored", "qwen3.8-27b-nvidia-nvfp
 FLEET = f"""
 panel:
   style: vibe
+gateway: {{box: node-a}}
+memory_free: {{ram_gib: 5, vram_gib: 0.5}}
+box_groups:
+  node-a: {{boxes: [node-a]}}
 boxes:
   node-a:
     hostname: node-a-host
     label: node-a-gpu
     platform: linux/amd64
-    node_limits: {{memory_gib: 24, cpus: 16, pids: 4096, nice: 10}}
+    node_limits: {{memory_gib: 24, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}}
     cards:
       - {{index: 0, type: rtx3090, serves: false}}
       - {{index: 1, type: rtx5090, serves: true}}
-clusters:
+servers:
   node:
+    load_balancer: chat
     control: local
+    protocols: [anthropic_messages, openai_chat]
     model: {TWIN}
     url: {NODE}
     launch:
@@ -61,9 +68,9 @@ clusters:
       reasoning_parser: qwen3
       tool_call_parser: qwen3_coder
       choices: [{TWIN}, {ORIGINAL}]
-    ranks:
-      - {{box: node-a}}
-backends: {{}}
+    boxes: [node-a]
+load_balancers:
+  chat: {{port: none, task: chat, default: true, names: [], loose: [node]}}
 """
 #: vLLM's own start, as its log prints it (the pair's reader, cluster_startup.read_startup, parses these words).
 START_LOG = ("INFO 10-11 20:00:01 [core.py:73] Initializing a V1 LLM engine with config: model='/models/M'\n"
@@ -78,12 +85,15 @@ class Local:
     def __init__(self, tmp_path, answer: dict, *, listening: bool = True, fleet: str = FLEET, record: bool = False,
                  clock: Clock | None = None) -> None:
         self.perf_dir = str(tmp_path / "perf")
-        self.cfg = Config(cluster_hosts=(ClusterHost("node-a-gpu", "node-a"),), cluster_url=NODE,
+        self.cfg = Config(endpoint_bind="", cluster_hosts=(ClusterHost("node-a-gpu", "node-a"),), cluster_url=NODE,
                           cluster_control="local", fleet=parse_fleet(fleet, "fleet.yml"), probe_interval_s=0,
                           cluster_state_path=str(tmp_path / "cluster.json"), listen_host="127.0.0.1", listen_port=0,
                           perf_dir=self.perf_dir)
-        self.dir = tmp_path / nc.NODE_DIR
-        self.dir.mkdir(exist_ok=True)
+        # The LB's per-server view (`Config.for_cluster`, as `Hub` builds it): its switch and node dir are
+        # <state dir>/servers/<name>/, one server or several.
+        self.cfg = self.cfg.for_cluster(self.cfg.cluster_name)
+        self.dir = Path(nc.node_dir(self.cfg.cluster_state_path))
+        self.dir.mkdir(parents=True, exist_ok=True)
         self.clock = clock or Clock()
         self.hub = Hub(self.cfg, clock=self.clock)
         self.loop = build_cluster_loop(self.cfg, self.hub, None, None, catalog=ModelCatalog.load())
@@ -130,7 +140,7 @@ def served():
 
 def post(proxy: Proxy, body: dict) -> tuple[int, dict]:
     conn = http.client.HTTPConnection("127.0.0.1", proxy.port, timeout=10)
-    conn.request("POST", "/lb/cluster", body=json.dumps(body), headers={"Content-Type": "application/json"})
+    conn.request("POST", "/lb/servers/node", body=json.dumps(body), headers={"Content-Type": "application/json"})
     resp = conn.getresponse()
     return resp.status, json.loads(resp.read() or b"{}")
 
@@ -146,11 +156,13 @@ def test_a_local_node_is_one_host_the_lb_may_start_and_stop(tmp_path):
                                 "steps": ["load", "warm up", "serve"]}
 
 
-def test_with_nothing_asked_it_runs_its_boot_default_and_the_view_says_who_listens(tmp_path):
+def test_with_nothing_asked_it_reads_its_boot_default_off_and_the_view_says_who_listens(tmp_path):
+    """An engine answering that nobody asked for (no stored wish) is observed as it runs; what it is asked to be is off
+    (2026-12-03: nothing is wanted up without a wish), at the fleet's boot default."""
     node = Local(tmp_path, LIVE)
     view = node.tick()
     assert (view["state"], view["held"], view["max_depth"]) == ("running", True, 4)
-    assert view["desired"] == {"mode": "cluster", "id": None, "force": False, "model": TWIN, "model_choice":
+    assert view["desired"] == {"mode": "off", "id": None, "force": False, "model": TWIN, "model_choice":
                                ORIGINAL, "uncensored": True, "max_model_len": 131072,
                                "max_num_seqs": 4, "gpu_memory_utilization": 0.9, "max_num_batched_tokens": None,
                                "kv_cache_memory": None, "kv_offload_ram_gib": None, "kv_cache_dtype": None}
@@ -167,16 +179,11 @@ def test_with_nothing_asked_it_runs_its_boot_default_and_the_view_says_who_liste
     assert view["choices"][0]["kv_pin_max"] >= 8_501_810_176, "the live 16-seat figure fits under it"
 
 
-def test_with_no_stored_wish_the_desired_state_is_the_fleets_run_at_boot(tmp_path):
-    """Live 2026-10-17 (the box-c gui): a node declared `run_at_boot: false` and never started read `mode: cluster`,
-    so the panel offered "Stop server" — and holding it posted a Stop. With no stored wish the desired state FOLLOWS
-    the fleet's run_at_boot; a stored wish says it itself."""
-    (tmp_path / "off").mkdir()
-    (tmp_path / "on").mkdir()
-    off = Local(tmp_path / "off", LIVE, fleet=FLEET.replace("    control: local\n", "    control: local\n    run_at_boot: false\n"))
-    assert off.tick()["desired"]["mode"] == "off", "declared, not run at boot, never asked: off"
-    on = Local(tmp_path / "on", LIVE, fleet=FLEET.replace("    control: local\n", "    control: local\n    run_at_boot: true\n"))
-    assert on.tick()["desired"]["mode"] == "cluster", "run at boot, never asked: on"
+def test_with_no_stored_wish_the_desired_state_is_off(tmp_path):
+    """Live 2026-10-17 (the box-c gui): a node never started read `mode: cluster`, so the panel offered "Stop server" —
+    and holding it posted a Stop. With no stored wish the desired state is OFF (2026-12-03: nothing starts without a
+    wish; the fleet's `run_at_boot` is retired) — even with its engine answering; a stored wish says it itself."""
+    assert Local(tmp_path, LIVE, fleet=FLEET).tick()["desired"]["mode"] == "off", "never asked: off"
 
 
 def test_a_local_node_serving_the_27b_publishes_its_thinking_levels(tmp_path):
@@ -215,7 +222,7 @@ def get(proxy: Proxy, path: str) -> tuple[int, dict]:
 def fit_of(ref: str, util: float, length: int) -> dict:
     """The fleet's own numbers for a launch (fleet.launch_fit), as the view and the estimate carry them."""
     from vllm_lb.fleet import launch_fit
-    cluster = parse_fleet(FLEET, "fleet.yml").clusters["node"]
+    cluster = parse_fleet(FLEET, "fleet.yml").servers["node"]
     model = next(m for m in cluster.choices if m.ref == ref)
     f = launch_fit(model, cluster.serving_cards[0].type, util, length)
     return {"weights_gib": f.weights_gib, "overhead_gib": f.overhead_gib, "kv_gib": f.kv_gib, "why": f.why,
@@ -233,11 +240,11 @@ def test_the_estimate_prices_a_selection_before_it_is_sent_and_says_a_refusal_ve
     node = Local(tmp_path, LIVE)
     node.tick()
     proxy = served(node)
-    status, out = get(proxy, f"/lb/cluster/estimate?model={ORIGINAL}&max_model_len=65536&gpu_memory_utilization=0.85")
+    status, out = get(proxy, f"/lb/servers/node/estimate?model={ORIGINAL}&max_model_len=65536&gpu_memory_utilization=0.85")
     assert status == 200 and out == {"fit": fit_of(ORIGINAL, 0.85, 65536), "refused": ""}, out
-    status, out = get(proxy, "/lb/cluster/estimate?gpu_memory_utilization=0.5")
+    status, out = get(proxy, "/lb/servers/node/estimate?gpu_memory_utilization=0.5")
     assert status == 200 and "GiB of weights" in out["refused"] and out["fit"]["budget_gib"] == 16.0, out
-    status, out = get(proxy, "/lb/cluster/estimate?max_num_seqs=two")
+    status, out = get(proxy, "/lb/servers/node/estimate?max_num_seqs=two")
     assert status == 400, out
 
 
@@ -374,20 +381,20 @@ def test_the_prefill_chunk_is_set_from_the_panel_priced_before_it_is_sent_and_gi
     view = node.tick()
     assert view["desired"]["max_num_batched_tokens"] is None, "nothing asked: vLLM's own default"
     proxy = served(node)
-    status, out = get(proxy, "/lb/cluster/estimate?max_num_batched_tokens=1024")
+    status, out = get(proxy, "/lb/servers/node/estimate?max_num_batched_tokens=1024")
     assert status == 200 and out["refused"] == "", out
     assert (out["fit"]["overhead_gib"], out["fit"]["overhead_chunk"]) == (3.559, 2048)
     assert "not credited" in out["fit"]["note"], out["fit"]
-    status, out = get(proxy, "/lb/cluster/estimate?max_num_batched_tokens=4096")
+    status, out = get(proxy, "/lb/servers/node/estimate?max_num_batched_tokens=4096")
     assert status == 200 and "4,096" in out["refused"] and "2,048" in out["refused"], out
-    status, out = get(proxy, "/lb/cluster/estimate?max_num_batched_tokens=lots")
+    status, out = get(proxy, "/lb/servers/node/estimate?max_num_batched_tokens=lots")
     assert status == 400 and "max_num_batched_tokens" in out["error"]["message"], out
     assert post(proxy, {"enabled": True, "max_num_batched_tokens": 1024})[0] == 200
     assert nc.IntentStore(node.cfg.cluster_state_path).read()["launch"] == {"max_num_batched_tokens": 1024}
     assert node.tick()["desired"]["max_num_batched_tokens"] == 1024
     # BLANK is vLLM's own default (vLLM reads an empty value so too): priced as the measured launch, and a switch
     # with null gives the chunk back to vLLM — stored as null, so the boot default's own chunk cannot return.
-    status, out = get(proxy, "/lb/cluster/estimate?max_num_batched_tokens=")
+    status, out = get(proxy, "/lb/servers/node/estimate?max_num_batched_tokens=")
     assert status == 200 and (out["refused"], out["fit"]["note"]) == ("", ""), out
     assert post(proxy, {"enabled": True, "max_num_batched_tokens": None})[0] == 200
     assert nc.IntentStore(node.cfg.cluster_state_path).read()["launch"] == {"max_num_batched_tokens": None}
@@ -408,7 +415,7 @@ def test_the_card_share_offered_097_to_1_is_priced_on_the_card_and_refused_where
     node = Local(tmp_path, LIVE)
     node.tick()
     proxy = served(node)
-    status, out = get(proxy, f"/lb/cluster/estimate?gpu_memory_utilization={util}")
+    status, out = get(proxy, f"/lb/servers/node/estimate?gpu_memory_utilization={util}")
     assert status == 200 and (refused in out["refused"] if refused else out["refused"] == ""), out
     assert out["fit"]["budget_gib"] == pytest.approx(util * 32), "still priced: the panel shows both"
     if refused:
@@ -443,21 +450,21 @@ def test_the_pinned_pool_and_the_ram_tier_are_priced_stored_and_given_back(tmp_p
     assert (view["fit"]["fit"]["pool_gib"], view["fit"]["fit"]["ram_gib"]) == (None, None)
     proxy = served(node)
     q = "&".join(f"{k}={v}" for k, v in RELAUNCH.items())
-    status, out = get(proxy, f"/lb/cluster/estimate?{q}")
+    status, out = get(proxy, f"/lb/servers/node/estimate?{q}")
     assert status == 200 and out["refused"] == "", out
     assert out["fit"]["ram_gib"] == 32 and out["fit"]["budget_gib"] == 32, "the pinned pool: the whole card"
     assert out["fit"]["pool_gib"] == pytest.approx(8_501_810_176 / 2**30)
-    status, out = get(proxy, "/lb/cluster/estimate?kv_offload_ram_gib=48")
+    status, out = get(proxy, "/lb/servers/node/estimate?kv_offload_ram_gib=48")
     assert status == 200 and "kv_offload_ram_max_gib 32" in out["refused"], out
     for key in ("kv_offload_ram_gib", "kv_cache_memory"):
-        status, out = get(proxy, f"/lb/cluster/estimate?{key}=lots")
+        status, out = get(proxy, f"/lb/servers/node/estimate?{key}=lots")
         assert status == 400 and key in out["error"]["message"], out
     assert post(proxy, {"enabled": True, **RELAUNCH})[0] == 200
     assert nc.IntentStore(node.cfg.cluster_state_path).read()["launch"] == RELAUNCH
     view = node.tick()
     assert (view["desired"]["kv_cache_memory"], view["desired"]["kv_offload_ram_gib"]) == (8_501_810_176, 32)
     # BLANK is vLLM's own: no pin (the pool from the fraction), no tier — and null gives both back.
-    status, out = get(proxy, "/lb/cluster/estimate?kv_offload_ram_gib=&kv_cache_memory=")
+    status, out = get(proxy, "/lb/servers/node/estimate?kv_offload_ram_gib=&kv_cache_memory=")
     assert status == 200 and (out["fit"]["pool_gib"], out["fit"]["ram_gib"]) == (None, None), out
     assert post(proxy, {"enabled": True, "kv_cache_memory": None, "kv_offload_ram_gib": None})[0] == 200
     stored = nc.IntentStore(node.cfg.cluster_state_path).read()["launch"]
@@ -500,6 +507,42 @@ def test_a_failure_is_shown_in_the_applier_s_own_words(tmp_path, served):
     assert view["applier"]["applied"]["exit"] == 1
 
 
+def test_a_node_the_crash_guard_stopped_is_failed_in_the_refusal_it_repeated(tmp_path, served):
+    """node_applier.crash_guard stopped the container after N identical refusals: FAILED in that line, never 'loading'."""
+    node = Local(tmp_path, DOWN)
+    node.tick()
+    post(served(node), {"enabled": True})
+    node.tick()
+    line = "tensorfold: CUDA startup memory budget cannot fit requested context 131072; … 0 tokens across the ranks."
+    node.beat(applied=node.applied(restarts_at_apply=0, gave_up={"restarts": 5, "line": line}),
+              container={"status": "exited", "exit_code": 1, "restarts": 5, "started_at": None}, log=line)
+    view = node.tick()
+    assert view["state"] == "failed", view
+    assert "stopped after 5 restarts on one refusal" in view["detail"] and "0 tokens across the ranks" in view["detail"]
+
+
+def test_a_retry_of_a_failed_node_is_a_new_up_wish_at_the_launch_it_holds(tmp_path, served):
+    """POST /lb/servers/<n>/retry sends the switch's own `restart` (servers_api.retry): for a node the gateway REQUESTS,
+    a new wish at the stored launch, so the applier applies it again — never a launch key the validator refuses
+    (2026-12-04: a board node stopped from outside answered every retry 400 'restart is no launch key')."""
+    node = Local(tmp_path, DOWN)
+    node.tick()
+    proxy = served(node)
+    assert post(proxy, {"enabled": True, "max_num_seqs": 2})[0] == 200
+    first = nc.IntentStore(node.cfg.cluster_state_path).read()
+    node.tick()
+    released = node.released()
+    node.clock.t += 5
+    status, out = post(proxy, {"enabled": True, "restart": True})
+    assert status == 200, out
+    again = nc.IntentStore(node.cfg.cluster_state_path).read()
+    assert (again["state"], again["launch"]) == ("up", {"max_num_seqs": 2}) and again["id"] > first["id"]
+    node.tick()
+    assert node.released()["id"] > released["id"], "the same launch, asked again: released again, so it is applied again"
+    status, out = post(proxy, {"enabled": True, "restart": "yes"})
+    assert status == 400 and "restart" in out["error"]["message"], out
+
+
 # ── the others are untouched ────────────────────────────────────────────────────────────────────
 
 
@@ -507,7 +550,7 @@ def test_the_pair_and_an_observed_node_carry_no_applier(tmp_path):
     from tests.test_cluster_one_host import Node
     assert Node(LIVE).tick()["applier"] is None
     from vllm_lb.cluster import parse_hosts
-    pair = Config(cluster_name="pair", cluster_hosts=parse_hosts("p-gpu=pair-a=op@192.0.2.10=198.51.100.1,"
+    pair = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", cluster_name="pair", cluster_hosts=parse_hosts("p-gpu=pair-a=op@192.0.2.10=198.51.100.1,"
                                             "q-gpu=pair-b=op@192.0.2.11=198.51.100.2"),
                   cluster_url="http://192.0.2.10:8100")
     assert Hub(pair).cluster_state()["applier"] is None
@@ -534,7 +577,7 @@ def test_the_view_publishes_the_kv_types_the_nodes_image_runs_on_its_card_for_ea
 
 def test_the_rocm_node_publishes_nvfp4_refused_in_the_images_words():
     from tests.test_gui_node import GUI
-    cluster = parse_fleet(GUI, "fleet.yml").clusters["gui"]
+    cluster = parse_fleet(GUI, "fleet.yml").servers["gui"]
     by = {c["dtype"]: c for c in topology.local_kv_cache_dtypes(cluster)["mai-ui-2b"]}
     assert "this ROCm vLLM has no FP4 KV cache" in by["nvfp4"]["refused"], by["nvfp4"]
     assert by["bfloat16"]["refused"] == ""
@@ -549,7 +592,7 @@ def test_the_estimate_checks_the_kv_type_asked(tmp_path, served):
     node = Local(tmp_path, LIVE)
     node.tick()
     proxy = served(node)
-    status, out = get(proxy, "/lb/cluster/estimate?kv_cache_dtype=nvfp4")
+    status, out = get(proxy, "/lb/servers/node/estimate?kv_cache_dtype=nvfp4")
     assert status == 200 and "no record of which KV cache dtypes" in out["refused"], out
-    status, out = get(proxy, "/lb/cluster/estimate?kv_cache_dtype=")
+    status, out = get(proxy, "/lb/servers/node/estimate?kv_cache_dtype=")
     assert status == 200 and out["refused"] == "", "blank is vLLM's own"

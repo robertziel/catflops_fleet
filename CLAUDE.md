@@ -16,17 +16,21 @@ between the gateway, the optional broker (broker_parrot, a separate project) and
 
 ```bash
 # Every service is its own compose project and its own image; tests run hermetically inside that image.
-cd lb && docker build -t vllm-lb:dev . && docker run --rm -v "$PWD":/app -w /app vllm-lb:dev python -m pytest
+cd lb && docker build --build-context pins=../deploy/images --build-context standalone=../deploy/standalone -t vllm-lb:dev . && docker run --rm -v "$PWD":/app -w /app vllm-lb:dev python -m pytest
 cd power && docker build -t vllm-power:dev . && docker run --rm -v "$PWD":/app -w /app vllm-power:dev python -m pytest
 cd usage-mcp && docker build -t vllm-usage-mcp:dev . && docker run --rm -v "$PWD":/app -w /app vllm-usage-mcp:dev python -m pytest
 docker run --rm -v "$PWD":/repo:ro -w /repo python:3.12-slim python -m unittest discover -s deploy/tests
 # Browser-side tests (*.node.js): the images have no node.
 docker run --rm -v "$PWD":/repo:ro -w /repo/lb node:22-slim node tests/<file>.node.js
-# The lb broker tests need a broker_parrot checkout mounted read-only; without it they skip, naming why.
-docker run --rm -v "$PWD/lb":/app -v /path/to/broker_parrot:/opt/broker_parrot:ro -w /app vllm-lb:dev python -m pytest
+# The lb broker tests need the engine mounted read-only: the checked-in copy (lb/tests/vendor, as CI does) or a checkout.
+# CI runs them in the `lb-broker` gate against that copy (pinned in lb/tests/vendor/VENDOR.md; bump: deploy/ci/vendor-broker-engine.sh).
+docker run --rm -v "$PWD/lb":/app -v "$PWD/lb/tests/vendor/broker_parrot":/opt/broker_parrot:ro -w /app vllm-lb:dev python -m pytest
 # Run a service
-cd lb && cp .env.example .env && cp fleet.example.yml fleet.yml && docker compose up -d --build --wait
+cd lb && cp .env.example .env && mkdir -p fleet && cp fleet.example.yml fleet/fleet.yml && docker compose up -d --build --wait
 ```
+
+CI (`Jenkinsfile`) runs every gate of `deploy/ci/gates.sh <lb | lb-broker | power | usage-mcp | deploy | browser | all>`,
+one `ci/<gate>` commit status each; any gate reproduces locally with that script (it drives Docker).
 
 `pytest.ini` defaults to xdist `-n auto`; add `-n 0` for a serial run, a path for one test. The lb tests use a
 throwaway SQLite broker DB (`tests/conftest.py` `broker_db`), never Postgres.
@@ -37,7 +41,7 @@ throwaway SQLite broker DB (`tests/conftest.py` `broker_db`), never Postgres.
   `lb/fleet_telemetry` — the box-side hardware sender, image + compose in `lb/hw_sender/`; the LB imports its
   `figures.py`); stdlib only at runtime. A third-party dependency goes in that
   service's Dockerfile with a comment saying why.
-- **A deployment is configuration, never code.** What a fleet IS lives in YAML (`lb/fleet.yml`, gitignored;
+- **A deployment is configuration, never code.** What a fleet IS lives in YAML (`lb/fleet/fleet.yml`, gitignored;
   the hardware-type library `lb/vllm_lb/hardware/types/*.yml`, one file per type with every figure sourced).
   How it is WIRED (ports, domains, secrets) is env: each service's gitignored `.env`, `${VAR:?}` in compose,
   every name documented in its `.env.example`. One place per value. The loader fails loudly on a missing or

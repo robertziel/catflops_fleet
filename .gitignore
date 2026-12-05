@@ -5,12 +5,19 @@ lb/.env
 # A sender's disk binds (lb/hw_sender/disks.example.yml is the generic one; render.py writes it per sender).
 lb/hw_sender/disks.yml
 # The LB's fleet file — this deployment's boxes, hosts and addresses (lb/fleet.example.yml is the generic one).
+# since 2026-12-03 it lives in its own directory, mounted into the gateway, which writes it and keeps its dated backups there.
+lb/fleet/
+# … the pre-2026-12-03 place (refused by the host scripts, naming the mv), still never committed.
 lb/fleet.yml
+# … and a deployment's copy of any other example fleet (lb/fleet.<shape>.example.yml → lb/fleet.<shape>.yml).
+lb/fleet.*.yml
+!lb/fleet*.example.yml
 __pycache__/
 .pytest_cache/
 .env
 # A node's server file per cluster (install-node-applier.sh --env): this deployment's wiring.
 deploy/standalone/*.env
+deploy/standalone/.env.edge
 dashboard/.env
 lb/cluster-ssh/
 # deploy/setup/render.py's files for OTHER machines' checkouts (copied there, never tracked here).

@@ -11,15 +11,44 @@ value lives now. Every other knob is the environment's, with its default.
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
-from vllm_lb import topology
+from vllm_lb import endpoints, topology
 from vllm_lb.alerts import channels_from_env
 from vllm_lb.cluster import ClusterHost, parse_hosts
 from vllm_lb.connect import parse_flag, parse_tunnel
 from vllm_lb.fleet import CONTROLS, Fleet, load_fleet
 from vllm_lb.host_guard import Authority, parse_allowed
+from vllm_lb.load_balancers import LoadBalancer
 from vllm_lb.cluster_defaults import recommended_for
+
+
+def hw_secret_of(e, port: int) -> str:
+    """LB_HW_SECRET: the senders' shared HMAC secret (fleet_telemetry/signing.py) — REQUIRED while the hardware listener
+    is on (LB_HW_PORT not 0), at least signing.MIN_SECRET characters; "" with the listener off. Never defaulted: without
+    it a forged datagram could tell the start gate a box is empty."""
+    from fleet_telemetry.signing import MIN_SECRET
+    secret = str(e.get("LB_HW_SECRET", "")).strip()
+    if not port:
+        return ""
+    if len(secret) < MIN_SECRET:
+        raise ValueError(f"LB_HW_SECRET is required while LB_HW_PORT is on: the senders' shared HMAC secret, at least "
+                         f"{MIN_SECRET} characters, the same as every sender's HW_SENDER_SECRET (lb/.env.example) — "
+                         + ("it is unset" if not secret else f"it has {len(secret)}"))
+    return secret
+
+
+def fleet_backups_keep(e) -> int:
+    """LB_FLEET_BACKUPS_KEEP: how many backups of the fleet file the gateway keeps (vllm_lb/fleet_store.py). REQUIRED
+    with a fleet file — absent or blank refuses the boot naming it; a whole number ≥ 1, else refused."""
+    raw = str(e.get("LB_FLEET_BACKUPS_KEEP", "")).strip()
+    if not raw:
+        raise ValueError("LB_FLEET_BACKUPS_KEEP is required: how many backups of the fleet file the gateway keeps as "
+                         "board changes are saved (lb/.env, lb/.env.example) — the older ones are removed")
+    if not raw.isdigit() or int(raw) < 1:
+        raise ValueError(f"LB_FLEET_BACKUPS_KEEP={raw!r} must be a whole number ≥ 1 (the fleet file's backups kept)")
+    return int(raw)
 
 
 @dataclass(frozen=True)
@@ -27,6 +56,7 @@ class VllmBox:
     host_label: str   # what the claim stamps into `claimed_by` (e.g. box-a-gpu)
     box: str          # the physical box id `avoid_box` speaks (e.g. box-a)
     url: str          # reachable from THIS host (e.g. http://192.0.2.2:8000)
+    name: str = ""    # its name in the fleet's `servers:` — what a load balancer lists; "" = built by hand
 
 
 def parse_boxes(spec: str) -> tuple[VllmBox, ...]:
@@ -57,14 +87,18 @@ def parse_hw_hosts(spec: str) -> dict[str, str]:
 #: line too — they REFUSE the start, naming where the value lives now: never silently ignored, so no value ever has two
 #: definitions (the chat's auth.py RETIRED_KEYS pattern).
 RETIRED_KEYS = {
-    "LB_VLLM_BOXES": "the fleet file's backends (one classic server per box, named by the box's label)",
+    "LB_VLLM_BOXES": "the fleet file's classic servers (servers.<name> with control: broker — one per box, named by the box's label to the broker)",
     "LB_HW_HOSTS": "the fleet file's boxes.<box>.hostname",
-    "LB_CLUSTER_HOSTS": "the fleet file's clusters.<name>.ranks, with each box's label and ssh",
-    "LB_CLUSTER_URL": "the fleet file's clusters.<name>.url",
+    "LB_CLUSTER_HOSTS": "the fleet file's servers.<name>.boxes, with each box's label, ssh and interconnect",
+    "LB_CLUSTER_URL": "the fleet file's boxes.<head>.api_address and box_groups.<group>.api_port",
+    # The RoCE ports a group's boxes are joined by are the GROUP's (2026-12-03): one place, beside its link and iface.
+    "CLUSTER_IB_HCA": "the fleet file's box_groups.<group>.roce.hcas (a list of NCCL_IB_HCA's devices)",
+    "CLUSTER_IB_GID_INDEX": "the fleet file's box_groups.<group>.roce.gid_index",
     # The box's prefill budget is the deployment's (operator, 2026-10-29): the fleet's, per cluster — never an env
     # default standing in for it, and never tp-rank's own number.
-    "CLUSTER_MAX_NUM_BATCHED_TOKENS": "the fleet file's clusters.<name>.max_num_batched_tokens (the prefill budget a "
-                                      "launch uses when neither the operator's knob nor the model's own says)",
+    "CLUSTER_MAX_NUM_BATCHED_TOKENS": "the fleet file's servers.<name>.max_num_batched_tokens (the prefill budget a "
+                                      "launch uses when neither the operator's knob nor the model's own says; a "
+                                      "server whose every row runs an engine choosing its own chunk states none)",
     # A GPU's peaks are its CARD's, per box (operator, 2026-10-11): one LB-wide claim cannot describe two cards.
     "LB_GPU_PEAK_GBPS": "each serving card's hardware type (vllm_lb/hardware/types: peak_gbps), named by the "
                         "fleet file's boxes.<box>.cards",
@@ -113,6 +147,20 @@ RETIRED_KEYS["LB_CLUSTER_MIN_MEM_GIB"] = Gone("the LB's flat memory requirement 
                                               "gated on what its selection costs on each box (the catalog's memory "
                                               "footprint, per rank role), and one the LB cannot size is refused "
                                               "naming what is missing")
+
+
+class Renamed(str):
+    """A RETIRED key whose value is still read — under the name this says. Refused naming the rename."""
+
+
+#: THE GATEWAY'S SERVER KNOBS WERE `LB_CLUSTER_<X>` (until load balancers, docs/design/load-balancers.md slice 7): a
+#: fleet's unit is a SERVER — a pair, a node, a classic box — and each knob of how the gateway runs one is
+#: `LB_SERVER_<X>`. The old name is neither read nor ignored: it refuses the boot, naming the new one.
+RENAMED_SERVER_KNOBS = (
+    "STATE", "SSH_KEY", "KNOWN_HOSTS", "HOLD_S", "FLOOR_GIB", "MARGIN_GIB", "START_HEADROOM_GIB", "KV_AUTO_LOAD_GIB",
+    "MEM_SAMPLES", "FREEING_DEADLINE_S", "FINISHING_S", "START_STALL_S", "KILL_FLOOR_GIB", "START_RETRIES", "OBSERVE_S",
+    "IDLE_OBSERVE_S", "LOGS_EVERY_S", "RESERVATION_MAX_HOLD_S")
+RETIRED_KEYS.update({f"LB_CLUSTER_{knob}": Renamed(f"LB_SERVER_{knob}") for knob in RENAMED_SERVER_KNOBS})
 RETIRED_KEYS["LB_KEEP_STATE"] = Gone("the LB's keep-loaded order is retired (operator, 2026-10-17): a box's server is "
                                      "held by demand alone")
 
@@ -126,14 +174,13 @@ class ClusterConfig:
     hosts: tuple[ClusterHost, ...]
     url: str
     control: str
-    #: Runs when this LB starts (fleet `run_at_boot`); False = declared, activated for one run from the panel.
-    boot: bool = True
     #: THE DEFAULT CLUSTER of its task (fleet `default`): where a request naming no model, or a loose name, is routed —
     #: alone.
     default: bool = False
-    #: What it answers (fleet `Cluster.task`: chat, or transcription for an audio upload).
+    #: What it answers (fleet `Server.task`: chat, or transcription for an audio upload).
     task: str = "chat"
-    #: Why it cannot launch (fleet `Cluster.unlaunchable`); "" = it can. Activate refuses it naming this.
+    #: Why it cannot launch (fleet `Server.unlaunchable`); "" = it can. One that cannot is declared, not run
+    #: (`runs`): no loop, no backend, this reason in `/lb/status.declared`.
     unlaunchable: str = ""
     #: The share of each rank box's MemTotal a start may take (fleet `ram_usable_fraction`); None = this control
     #: takes none, and the LB_CLUSTER_* memory policy applies (`Config.memory_policy`).
@@ -148,53 +195,108 @@ class ClusterConfig:
     #: CLUSTER_MAX_NUM_BATCHED_TOKENS on every call (`cluster_run.tp_rank_env`). None = this control takes none.
     max_num_batched_tokens: int | None = None
 
+    @property
+    def runs(self) -> bool:
+        """IS IT IN THE RUN (cluster_run.py, 2026-12-03)? Every declared server whose launch the fleet takes — the one
+        rule the hub's boot set (`Hub.cluster_cfgs`) and a live fleet swap (`ClusterRun.plan_swap`) both read. Being in
+        the run starts nothing: its loop observes it, and only its stored wish (its switch) starts it."""
+        return not self.unlaunchable
+
+
+@dataclass(frozen=True)
+class LaneClash:
+    """A box a reserving node would share with the broker's classic server there: the box, that server, the sentence."""
+    box: str
+    server: str
+    text: str
+
+
+def lane_clash(fleet: Fleet, name: str, control: str, reserves: bool, boxes) -> LaneClash | None:
+    """WHERE server `name` (its control, whether it reserves, its boxes) would sit beside a classic server — None when it
+    may. A one-host node the broker leases (it reserves; any control but ssh) is named by its box's label — its lane,
+    the name a claim stamps — as a classic server there (control: broker) is: two of one name. An observed node takes no
+    lease, and `reserve: false` holds no lane, so neither names one. The ONE rule: `topology_of` refuses a fleet that
+    breaks it, and placement refuses a place that would (a fleet write must never be what finds it out). The box and
+    server are the ones FOUND, so a refusal names them — never the place's first box."""
+    if control == topology.SSH or not reserves:
+        return None
+    shared = sorted(set(boxes) & set(fleet.backends))
+    if not shared:
+        return None
+    box = shared[0]
+    server = fleet.backends[box].name
+    return LaneClash(box, server, f"box {box!r} has a classic server (servers.{server}, control: broker) and the node "
+                                  f"of server {name!r}: both would be named {fleet.boxes[box].label!r} to the broker")
+
 
 def topology_of(fleet: Fleet | None) -> dict:
     """The Config fields a fleet declares: EVERY cluster (`clusters`, in the fleet's order — each its hosts head first,
     URL, control), its classic servers and its hardware map. A box whose classic server and unstarted node would share
     its label is refused here."""
     if fleet is None:
-        return {"clusters": (), "vllm_boxes": (), "hw_hosts": {}}
+        return {"clusters": (), "vllm_boxes": (), "hw_hosts": {}, "load_balancers": None}
     clusters = []
-    for cluster in fleet.clusters.values():
+    for cluster in fleet.servers.values():
         reach = CONTROLS[cluster.control]
         hosts = tuple(ClusterHost(label=fleet.boxes[r.box].label, box=r.box,
                                   ssh_target=(fleet.boxes[r.box].ssh or "") if reach.ssh == "required" else "",
-                                  interconnect=r.interconnect or "", kv_offload=r.kv_offload)
+                                  interconnect=r.interconnect or "", kv_offload=r.kv_offload,
+                                  models_store=(fleet.boxes[r.box].storage.models
+                                                if fleet.boxes[r.box].storage is not None else None))
                       for r in cluster.ranks)
-        # A one-host node the broker leases (control local) is named by its box's label — its lane, the name a claim
-        # stamps — as a classic server there would be; an observed node (none) takes no lease, so it names no lane.
-        if cluster.control != topology.SSH and cluster.reserves:
-            shared = sorted({h.box for h in hosts} & set(fleet.backends))
-            if shared:
-                raise ValueError(f"{fleet.source}: box {shared[0]!r} has a classic server (backends) and the node of "
-                                 f"cluster {cluster.name!r}: both would be named {fleet.boxes[shared[0]].label!r}")
+        clash = lane_clash(fleet, cluster.name, cluster.control, cluster.reserves, [h.box for h in hosts])
+        if clash:
+            raise ValueError(f"{fleet.source}: {clash.text}")
         clusters.append(ClusterConfig(name=cluster.name, hosts=hosts, url=cluster.url.rstrip("/"),
-                                      control=cluster.control, boot=bool(cluster.run_at_boot),
+                                      control=cluster.control,
                                       default=bool(cluster.default), unlaunchable=cluster.unlaunchable,
                                       task=cluster.task, ram_usable_fraction=cluster.ram_usable_fraction,
                                       iface=cluster.iface, offers=cluster.offers, kv_dtypes=cluster.kv_dtypes,
                                       max_num_batched_tokens=cluster.max_num_batched_tokens))
-    vllm = tuple(VllmBox(host_label=fleet.boxes[box].label, box=box, url=b.url) for box, b in fleet.backends.items())
-    return {"clusters": tuple(clusters), "vllm_boxes": vllm, "hw_hosts": dict(fleet.hw_hosts)}
+    vllm = tuple(VllmBox(host_label=fleet.boxes[box].label, box=box, url=b.url, name=b.name)
+                 for box, b in fleet.backends.items())
+    return {"clusters": tuple(clusters), "vllm_boxes": vllm, "hw_hosts": dict(fleet.hw_hosts),
+            "load_balancers": fleet.load_balancers}
 
 
 @dataclass(frozen=True)
 class Config:
-    listen_host: str = "0.0.0.0"
-    listen_port: int = 8010
+    #: THE MAIN LISTENER inside the container (LB_LISTEN, REQUIRED in `from_env`: endpoints.parse_listen). No class
+    #: default: a Config built by hand states it too, so no number stands in for a deployment's listener.
+    listen_host: str
+    listen_port: int
+    #: WHERE compose publishes the load balancer endpoint range (LB_ENDPOINT_BIND). No class default, as above.
+    endpoint_bind: str
+    #: EACH LOAD BALANCER'S OWN ENDPOINT (vllm_lb/endpoints.py): the published TCP range every load balancer's port lies
+    #: in (LB_ENDPOINT_PORTS; None = none — then no load balancer may state a port) and the base a client on each
+    #: network dials (LB_ENDPOINT_URLS — shown on the panel, and the names each port answers to at that port).
+    endpoint_ports: tuple[int, int] | None = None
+    endpoint_urls: tuple[tuple[str, str], ...] = ()
     #: THE HOST ALLOWLIST (vllm_lb/host_guard.py): the names beyond the listener's own loopback names that the gateway
     #: answers to — the Host its reverse proxy / tunnel presents, the docker-network names containers dial. From
     #: LB_ALLOWED_HOSTS, REQUIRED (`from_env` refuses the boot without it; `loopback` = none beyond loopback). The
     #: class default is the strictest set — loopback only — for the tests that build a Config by hand.
     allowed_hosts: tuple[Authority, ...] = ()
-    #: The classic vLLM boxes this LB dials: the fleet file's `backends` (`topology_of`). EMPTY by default: the LB
+    #: The classic vLLM boxes this LB dials: the fleet file's servers with `control: broker` (`topology_of`). EMPTY by default: the LB
     #: names no machine it was not told about, and with none it serves only through the cluster or answers 503.
     vllm_boxes: tuple[VllmBox, ...] = ()
     #: THE FLEET (vllm_lb/fleet.py), from the file LB_FLEET names: every box, every card and which serve, the cluster
     #: and the classic servers. None = no fleet file: no machine named. What asks about CARDS — a peak, a core count,
     #: a box's memory model — asks this, never an LB-wide setting.
     fleet: Fleet | None = None
+    #: THE FLEET FILE'S PATH (LB_FLEET) — where `fleet` was read from and where the gateway writes it back
+    #: (vllm_lb/fleet_store.py: a board change is saved to the file). None with no fleet file.
+    fleet_path: str | None = None
+    #: HOW MANY BACKUPS OF THE FLEET FILE STAY (LB_FLEET_BACKUPS_KEEP; vllm_lb/fleet_store.py prunes the older ones as
+    #: each board write adds one). Required with a fleet file — no number in code; None with none.
+    fleet_backups_keep: int | None = None
+    #: THE GATEWAY'S ROUTES — the fleet file's `load_balancers` (`topology_of`): who may answer a request is asked of
+    #: these and of each server's attachment (router.table_of). None = a Config built by hand, routed by its
+    #: clusters' `default` flags.
+    load_balancers: Mapping[str, LoadBalancer] | None = None
+    #: EACH SERVER'S LOAD BALANCER AS IT STANDS IN THIS RUN (routes.py: the panel's attach / detach), by server name;
+    #: None = the fleet file's own attachments.
+    attachments: Mapping[str, str | None] | None = None
     max_leases: int = 2
     idle_release_s: float = 600.0
     #: Operator, 2026-09-12: "queue depth at least 1 for 15 seconds, then ask broker_parrot
@@ -317,6 +419,8 @@ class Config:
     #: claim, and a cluster Start launches on its memory and availability gates alone. ON is the
     #: leased-only gateway every setting below the switch describes.
     broker_enabled: bool = False
+    #: LB_BROKER_ENABLED as it was set (None: unset) — what the logs say (`broker_words`), never "unset" for a 0.
+    broker_enabled_said: str | None = None
     db_url_env: str = "LB_BROKER_DB_URL"
     lease_workflow: str = "vllm_lb_lease"
     lease_node_module: str = "system.vllm_lease"
@@ -356,6 +460,11 @@ class Config:
     #: ── hardware off the LAN (each box's fleet_telemetry sender, lb/hw_sender, UDP) ──────
     #: The port every box broadcasts its sample on. 0 turns the listener off entirely.
     hw_port: int = 48291
+    #: THE SENDERS' SHARED SECRET (LB_HW_SECRET; the senders' HW_SENDER_SECRET is the same value): every datagram's
+    #: HMAC is checked with it (fleet_telemetry/signing.py, hw.HwCollector.receive) — the start gate reads a box's free
+    #: memory off these, and a UDP datagram names its host in its own body. REQUIRED while the listener is on (`from_env`
+    #: refuses the boot without it, or shorter than signing.MIN_SECRET); "" receives nothing (a test's hand-built Config).
+    hw_secret: str = field(default="", repr=False)
     #: hostname → box: the fleet file's `boxes.<box>.hostname`. The wire says `<hostname>` (a box's own name);
     #: `avoid_box` says the box. An unmapped sender is IGNORED, never guessed: a wrong box label is worse than a
     #: missing tile.
@@ -416,15 +525,26 @@ class Config:
     cluster_control: str = topology.SSH
     #: The NIC the ranks talk over (the fleet file's `iface`); "" = none named, and tp-rank refuses the launch naming it.
     cluster_iface: str = ""
-    #: The cluster's prefill budget (the fleet file's `clusters.<name>.max_num_batched_tokens`): what a launch uses when
+    #: The cluster's prefill budget (the fleet file's `servers.<name>.max_num_batched_tokens`): what a launch uses when
     #: neither the operator's knob nor the model's own says; None = none named, and the executor's env refuses to
     #: build naming it (`cluster_run.tp_rank_env`). Derived from `clusters` like the other singular fields.
     cluster_max_num_batched_tokens: int | None = None
     #: The switch, on disk (a volume): a restarted LB re-reads what the operator last chose.
     cluster_state_path: str = "/data/cluster.json"
+    #: Set only on a Config `for_cluster` narrowed: the LB_SERVER_STATE its per-server `cluster_state_path` was
+    #: derived from (empty on the Config read from env — there `cluster_state_path` IS that root).
+    state_root: str = ""
     #: The executor's key — accepted on each GB10 box ONLY as the forced `tp-rank` command.
     cluster_ssh_key: str = "/run/cluster-ssh/id_ed25519"
     cluster_known_hosts: str = "/run/cluster-ssh/known_hosts"
+    #: PROVISIONING (vllm_lb/provision.py). MODELS_DIR: the disk checkpoints are DOWNLOADED to (deploy/models-env.sh's,
+    #: mounted into the gateway at the same path) — "" = not set, and a fetch is refused naming it. HF_TOKEN_FILE: the
+    #: file holding a Hugging Face token for a gated source (a secret by path, read on every attempt, never logged) —
+    #: "" = none, and a gated fetch is refused naming it. HF_ENDPOINT: a Hugging Face mirror the operator chose to fetch
+    #: from instead of the hub a source names (the variable huggingface_hub itself reads) — "" = the hub itself.
+    models_dir: str = ""
+    hf_token_file: str = ""
+    hf_endpoint: str = ""
     #: broker_parrot's own danger floor: under this a box SHEDS its LLM servers ("[llm-memory] box-a-gpu:
     #: SHEDDING the LLM servers — 10.5 GB available — under the 12 GB danger floor"). A MemoryEstimate that
     #: would leave a box under it is flagged (M8). The fleet's policy, never a model's fact.
@@ -492,14 +612,14 @@ class Config:
         Config built with the singular fields (every test that ever did) names one cluster; one built from a fleet of
         one fills the singular fields from it; a fleet of several leaves them empty and refuses any that disagree."""
         set_ = lambda k, v: object.__setattr__(self, k, v)  # noqa: E731 — frozen dataclass
-        fleet_names = list(self.fleet.clusters) if self.fleet is not None else []
+        fleet_names = list(self.fleet.servers) if self.fleet is not None else []
         if not self.clusters:
             if self.cluster_hosts or self.cluster_url:
                 name = self.cluster_name or (fleet_names[0] if len(fleet_names) == 1 else None)
                 if not name:
                     # A cluster is keyed by its NAME everywhere (state, view, route): none is made up for it.
                     raise ValueError("cluster_hosts / cluster_url name a cluster but no cluster_name: set cluster_name "
-                                     "(the fleet file's clusters.<name>)")
+                                     "(the fleet file's servers.<name>)")
                 # The one cluster of a Config is its default (a fleet of one needs no flag).
                 set_("clusters", (ClusterConfig(name, tuple(self.cluster_hosts), self.cluster_url, self.cluster_control,
                                                 default=True, iface=self.cluster_iface or None,
@@ -526,43 +646,60 @@ class Config:
     def cluster_reserves(self) -> bool:
         """Does this Config's cluster hold its boxes through broker_parrot (the broker on)? Its fleet cluster's
         `reserves` — the control's rule unless the fleet says `reserve: false`; with no fleet cluster, the control's."""
-        c = self.fleet.clusters.get(self.cluster_name) if self.fleet is not None else None
+        c = self.fleet.servers.get(self.cluster_name) if self.fleet is not None else None
         return c.reserves if c is not None else CONTROLS[self.cluster_control].reserves
 
     def _narrowed(self, c: ClusterConfig) -> "Config":
         return replace(self, clusters=(c,), cluster_hosts=tuple(c.hosts), cluster_url=c.url, cluster_control=c.control,
                        cluster_name=c.name)
 
-    @property
-    def default_cluster(self) -> str | None:
-        """THE DEFAULT CHAT CLUSTER's name (fleet `default`; the one chat cluster of a fleet): where a chat request naming
-        no model, or a loose name no cluster serves, is routed — alone (router.serving). None: no chat cluster."""
-        return self.default_cluster_for("chat")
+    def with_fleet(self, fleet: Fleet) -> "Config":
+        """THIS CONFIG OVER ANOTHER FLEET — what the live fleet swap runs on (proxy.py `swap_fleet`, 2026-12-03): every
+        field the fleet declares re-derived by `topology_of`, the one derivation `from_env` uses, so a swapped
+        gateway holds exactly the Config a fresh process over the same files would read. The singular `cluster_*`
+        fields are cleared first and derived again (`_reconcile_clusters`): a one-server fleet that gains a second
+        server must not keep naming the first as THE cluster. The routes as this run changed them (`attachments`) are
+        the new file's. Everything else — the environment's settings — is kept.
 
-    def default_cluster_for(self, task: str) -> str | None:
-        """THE DEFAULT CLUSTER of `task` (fleet `default`, one per task; a task's one cluster)."""
-        return next((c.name for c in self.clusters if c.default and c.task == task), None)
+        Only the ROOT Config (the one `from_env` read) is swapped: a `for_cluster` narrowing carries one server's
+        state path, and a fleet over it would make every other server's from that one's (ValueError)."""
+        if self.state_root:
+            raise ValueError(f"with_fleet on server {self.cluster_name!r}'s narrowed Config: swap the root Config, "
+                             f"then narrow it again (for_cluster)")
+        fields = topology_of(fleet)
+        said = endpoints.refusal(fleet.load_balancers.values(), self.endpoint_ports, self.hw_port)
+        if said:
+            raise ValueError(said)
+        return replace(self, fleet=fleet, attachments=None, clusters=fields["clusters"],
+                       vllm_boxes=fields["vllm_boxes"], hw_hosts=fields["hw_hosts"],
+                       load_balancers=fields["load_balancers"], cluster_name="", cluster_hosts=(), cluster_url="",
+                       cluster_control=topology.SSH, cluster_iface="", cluster_max_num_batched_tokens=None)
+
+    def default_clusters_for(self, task: str) -> tuple[str, ...]:
+        """EVERY cluster of `task` a request naming no model may go to as this Config was READ: the ones listed in the
+        `loose` order of the task's default load balancer (fleet.py derives each one's `default`). There may be
+        several, or none; which of them takes a given request is its Route's word (router.route), and routes changed
+        in this run are `router.takes_loose`'s."""
+        return tuple(c.name for c in self.clusters if c.default and c.task == task)
 
     def for_cluster(self, name: str) -> "Config":
-        """THE one-cluster Config for cluster `name` — what every module built for one cluster (the loop, the hub view,
-        the switch, the applier's intent) takes. A fleet of one gives this very Config: its state stays where it always
-        was (LB_CLUSTER_STATE — live continuity). Several give a copy whose state is `node_control.state_path_for`'s
-        `<dir>/clusters/<name>/<file>`; the legacy file beside a missing per-cluster one is REFUSED naming the move
-        (unread, the pair's switch would default to `classic` and stop it). ValueError for a name the fleet lacks."""
+        """THE one-server Config for server `name` — what every module built for one server (the loop, the hub view,
+        the switch, the applier's intent) takes: a copy narrowed to it, its state at `node_control.state_path_for`'s
+        `<dir>/servers/<name>/<file>` whatever the server count. Every refusal of a state layout left from
+        before (`<dir>/clusters/`, the one-server root switch or node dir) is that function's, so the applier refuses
+        in the same words. ValueError for a name the fleet lacks.
+
+        A Config already narrowed to `name` is returned as it is: its `cluster_state_path` is the per-server file,
+        and deriving again from it would nest servers/<n>/servers/<n>/. `state_root` remembers LB_SERVER_STATE."""
         from vllm_lb.node_control import state_path_for
+        if self.state_root and name == self.cluster_name:
+            return self
         names = [c.name for c in self.clusters]
         if name not in names:
-            raise ValueError(f"no cluster {name!r}: the clusters are {', '.join(names) or 'none'}")
-        if len(names) == 1:
-            return self
-        path = state_path_for(self.cluster_state_path, name, names)
-        if os.path.exists(self.cluster_state_path) and not os.path.exists(path):
-            raise ValueError(f"{self.cluster_state_path} is the switch of ONE cluster, and the fleet names "
-                             f"{len(names)} ({', '.join(names)}): move it to the cluster it belongs to — "
-                             f"mkdir -p {os.path.dirname(path)} && mv {self.cluster_state_path} {path} (and the "
-                             f"node/ dir beside it, for a node the LB requests) — never read as a fresh default")
+            raise ValueError(f"no server {name!r}: the servers are {', '.join(names) or 'none'}")
+        root = self.state_root or self.cluster_state_path
         cluster = next(c for c in self.clusters if c.name == name)
-        return replace(self._narrowed(cluster), cluster_state_path=path)
+        return replace(self._narrowed(cluster), cluster_state_path=state_path_for(root, name, names), state_root=root)
 
     def memory_policy(self, mem_total_gib: float | None) -> dict:
         """What a box of THIS cluster keeps free, as `estimate_memory`'s floor / margin / start headroom. A cluster whose
@@ -634,6 +771,8 @@ class Config:
         stale = [k for k in RETIRED_KEYS if k in e]
         if stale:
             raise ValueError("; ".join(
+                f"{k} is retired: it is named {RETIRED_KEYS[k]} now — rename {k} in the environment (lb/.env)"
+                if isinstance(RETIRED_KEYS[k], Renamed) else
                 f"{k} is retired: {RETIRED_KEYS[k]} — remove {k} from the environment (lb/.env)"
                 if isinstance(RETIRED_KEYS[k], Gone) else
                 f"{k} is retired: its value lives in {RETIRED_KEYS[k]} — remove {k} from the environment (lb/.env)"
@@ -642,7 +781,11 @@ class Config:
                 f"the environment (lb/.env)" for k in stale))
         fleet = load_fleet(e["LB_FLEET"]) if e.get("LB_FLEET", "").strip() else None
         fleet_fields = topology_of(fleet)
-        host, _, port = e.get("LB_LISTEN", "0.0.0.0:8010").rpartition(":")
+        host, port = endpoints.parse_listen(e.get("LB_LISTEN"))
+        endpoint_ports = endpoints.parse_range(e.get("LB_ENDPOINT_PORTS"))
+        said = endpoints.range_refusal(endpoint_ports, port)
+        if said:
+            raise ValueError(said)
 
         def f(name: str, default: float) -> float:
             return float(e.get(name, default))
@@ -673,11 +816,16 @@ class Config:
             return default
 
         cfg = cls(
-            listen_host=host or "0.0.0.0",
-            listen_port=int(port or 8010),
+            listen_host=host,
+            listen_port=port,
+            endpoint_ports=endpoint_ports,
+            endpoint_bind=endpoints.parse_bind(e.get("LB_ENDPOINT_BIND")),
+            endpoint_urls=endpoints.parse_urls(e.get("LB_ENDPOINT_URLS")),
             allowed_hosts=parse_allowed("LB_ALLOWED_HOSTS", e.get("LB_ALLOWED_HOSTS")),
             vllm_boxes=fleet_fields["vllm_boxes"],
             fleet=fleet,
+            fleet_path=e["LB_FLEET"] if fleet is not None else None,
+            fleet_backups_keep=fleet_backups_keep(e) if fleet is not None else None,
             max_leases=int(e.get("LB_MAX_LEASES", cls.max_leases)),
             # LB_VLLM_MAX_WAITING is the old name; it set the same knob when it
             # still meant waiting-only, so it keeps working.
@@ -700,7 +848,7 @@ class Config:
             sse_keepalive_s=f("LB_SSE_KEEPALIVE_S", cls.sse_keepalive_s),
             drain_s=f("LB_DRAIN_S", cls.drain_s),
             drain_retry_after_s=f("LB_DRAIN_RETRY_AFTER_S", cls.drain_retry_after_s),
-            cluster_hold_s=f("LB_CLUSTER_HOLD_S", cls.cluster_hold_s),
+            cluster_hold_s=f("LB_SERVER_HOLD_S", cls.cluster_hold_s),
             hold_max=int(e.get("LB_HOLD_MAX", cls.hold_max)),
             retry_after_s=f("LB_RETRY_AFTER_S", cls.retry_after_s),
             starve_after_s=secs(cls.starve_after_s, "LB_STARVE_AFTER_S"),
@@ -708,6 +856,7 @@ class Config:
             connect_timeout_s=secs(cls.connect_timeout_s, "LB_CONNECT_TIMEOUT_S"),
             penalty_s=f("LB_PENALTY_S", cls.penalty_s),
             broker_enabled=e.get("LB_BROKER_ENABLED", "").strip().lower() in ("1", "true", "yes"),
+            broker_enabled_said=e.get("LB_BROKER_ENABLED"),
             db_url_env=e.get("LB_DB_URL_ENV", cls.db_url_env),
             lease_workflow=e.get("LB_LEASE_WORKFLOW", cls.lease_workflow),
             lease_node_module=e.get("LB_LEASE_NODE_MODULE", cls.lease_node_module),
@@ -727,6 +876,7 @@ class Config:
             connect_tunnel=parse_tunnel(e.get("LB_CONNECT_TUNNEL")),
             connect_basic=parse_flag("LB_CONNECT_BASIC", e.get("LB_CONNECT_BASIC")),
             hw_port=int(e.get("LB_HW_PORT", cls.hw_port)),
+            hw_secret=hw_secret_of(e, int(e.get("LB_HW_PORT", cls.hw_port))),
             hw_hosts=fleet_fields["hw_hosts"],
             hw_max_age_s=secs(cls.hw_max_age_s, "LB_HW_MAX_AGE_S"),
             hw_history=int(e.get("LB_HW_HISTORY", cls.hw_history)),
@@ -741,23 +891,37 @@ class Config:
             hw_tiers_file=e.get("LB_HW_TIERS_FILE", cls.hw_tiers_file).strip(),
             alert_channels=channels_from_env(e),
             clusters=fleet_fields["clusters"],
-            cluster_state_path=e.get("LB_CLUSTER_STATE", cls.cluster_state_path),
-            cluster_ssh_key=e.get("LB_CLUSTER_SSH_KEY", cls.cluster_ssh_key),
-            cluster_known_hosts=e.get("LB_CLUSTER_KNOWN_HOSTS", cls.cluster_known_hosts),
-            cluster_floor_gib=f("LB_CLUSTER_FLOOR_GIB", cls.cluster_floor_gib),
-            cluster_margin_gib=f("LB_CLUSTER_MARGIN_GIB", cls.cluster_margin_gib),
-            cluster_start_headroom_gib=f("LB_CLUSTER_START_HEADROOM_GIB", cls.cluster_start_headroom_gib),
-            cluster_kv_auto_load_gib=f("LB_CLUSTER_KV_AUTO_LOAD_GIB", cls.cluster_kv_auto_load_gib),
-            cluster_mem_samples=int(e.get("LB_CLUSTER_MEM_SAMPLES", cls.cluster_mem_samples)),
-            cluster_freeing_deadline_s=f("LB_CLUSTER_FREEING_DEADLINE_S", cls.cluster_freeing_deadline_s),
-            cluster_finishing_limit_s=f("LB_CLUSTER_FINISHING_S", cls.cluster_finishing_limit_s),
-            cluster_start_stall_s=f("LB_CLUSTER_START_STALL_S", cls.cluster_start_stall_s),
-            cluster_kill_floor_gib=f("LB_CLUSTER_KILL_FLOOR_GIB", cls.cluster_kill_floor_gib),
-            cluster_start_retries=int(e.get("LB_CLUSTER_START_RETRIES", cls.cluster_start_retries)),
-            cluster_observe_s=f("LB_CLUSTER_OBSERVE_S", cls.cluster_observe_s),
-            cluster_idle_observe_s=f("LB_CLUSTER_IDLE_OBSERVE_S", cls.cluster_idle_observe_s),
-            cluster_logs_every_s=f("LB_CLUSTER_LOGS_EVERY_S", cls.cluster_logs_every_s),
+            load_balancers=fleet_fields["load_balancers"],
+            cluster_state_path=e.get("LB_SERVER_STATE", cls.cluster_state_path),
+            cluster_ssh_key=e.get("LB_SERVER_SSH_KEY", cls.cluster_ssh_key),
+            cluster_known_hosts=e.get("LB_SERVER_KNOWN_HOSTS", cls.cluster_known_hosts),
+            models_dir=e.get("MODELS_DIR", "").strip(),
+            hf_token_file=e.get("HF_TOKEN_FILE", "").strip(),
+            hf_endpoint=e.get("HF_ENDPOINT", "").strip().rstrip("/"),
+            cluster_floor_gib=f("LB_SERVER_FLOOR_GIB", cls.cluster_floor_gib),
+            cluster_margin_gib=f("LB_SERVER_MARGIN_GIB", cls.cluster_margin_gib),
+            cluster_start_headroom_gib=f("LB_SERVER_START_HEADROOM_GIB", cls.cluster_start_headroom_gib),
+            cluster_kv_auto_load_gib=f("LB_SERVER_KV_AUTO_LOAD_GIB", cls.cluster_kv_auto_load_gib),
+            cluster_mem_samples=int(e.get("LB_SERVER_MEM_SAMPLES", cls.cluster_mem_samples)),
+            cluster_freeing_deadline_s=f("LB_SERVER_FREEING_DEADLINE_S", cls.cluster_freeing_deadline_s),
+            cluster_finishing_limit_s=f("LB_SERVER_FINISHING_S", cls.cluster_finishing_limit_s),
+            cluster_start_stall_s=f("LB_SERVER_START_STALL_S", cls.cluster_start_stall_s),
+            cluster_kill_floor_gib=f("LB_SERVER_KILL_FLOOR_GIB", cls.cluster_kill_floor_gib),
+            cluster_start_retries=int(e.get("LB_SERVER_START_RETRIES", cls.cluster_start_retries)),
+            cluster_observe_s=f("LB_SERVER_OBSERVE_S", cls.cluster_observe_s),
+            cluster_idle_observe_s=f("LB_SERVER_IDLE_OBSERVE_S", cls.cluster_idle_observe_s),
+            cluster_logs_every_s=f("LB_SERVER_LOGS_EVERY_S", cls.cluster_logs_every_s),
             cluster_reservation_max_hold_s=secs(cls.cluster_reservation_max_hold_s,
-                                                "LB_CLUSTER_RESERVATION_MAX_HOLD_S"),
+                                                "LB_SERVER_RESERVATION_MAX_HOLD_S"),
         )
+        if fleet is not None:
+            said = endpoints.refusal(fleet.load_balancers.values(), cfg.endpoint_ports, cfg.hw_port)
+            if said:
+                raise ValueError(said)
         return cfg
+
+
+def broker_words(cfg: Config) -> str:
+    """The broker switch as the logs say it (Phase A F11): on/off and LB_BROKER_ENABLED as it was set, or unset."""
+    said = "LB_BROKER_ENABLED unset" if cfg.broker_enabled_said is None else f"LB_BROKER_ENABLED={cfg.broker_enabled_said}"
+    return f"{'on' if cfg.broker_enabled else 'off'} ({said})"

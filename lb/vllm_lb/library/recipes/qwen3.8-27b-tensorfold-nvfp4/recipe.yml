@@ -1,0 +1,35 @@
+# THE RECIPE for qwen3.8-27b-tensorfold-nvfp4 (vllm_lb/recipes.py; docs/design/recipes.md). How it is launched, independent of the hardware
+# (`launch`: engine, build, parsers, flags — library/recipes.json's row until 2026-12-03, minus the knobs that moved
+# into its targets), and per hardware shape it runs on (`targets.<boxes>x-<type>`) the stated settings for every knob a
+# Start takes, each with its source. A null knob is one the engine refuses: it is not sent. Every key is required.
+model: qwen3.8-27b-tensorfold-nvfp4
+name: qwen27b-tf
+node_engine: tensorfold
+node_draft_checkpoint: true
+launch:
+  node:
+    build: mia27b
+overrides: {}
+targets:
+  1x-gb10:
+    type: gb10
+    boxes: 1
+    cards_per_box: 1
+    link: null
+    variant: null
+    settings:
+      max_model_len: 131072
+      max_num_seqs: 8
+      gpu_memory_utilization: null
+      max_num_batched_tokens: null
+      kv_cache_memory: 57982058496
+      kv_offload_ram_gib: null
+      kv_cache_dtype: null
+      max_queue: null
+      compute_type: null
+      reasoning_parser: null
+      tool_call_parser: null
+    source:
+      kv_cache_memory: "54 GiB = 57,982,058,496 bytes: the operator's choice, 2026-12-04 (\"KV pool 54 GiB: fits reliably beside\" the box's other workers), after a one-box node of these weights crash-looped on a 62 GiB pool. TensorFold's start keeps its startup reserve FREE beside the pool and the engine (max(4 GiB, a tenth of the memory), tensorfold/cuda/capacity.py; images/tensorfold.yml mia27b startup_reserve): 54 pool + 28.0 engine + 12.8 startup reserve = 94.8 GiB, within a GB10 box that lets a node take 95 GiB; the measured 56 GiB pool below needs 96.8"
+      "max_num_seqs, max_model_len": "the 2026-12-01 run on one GB10 box per server (tensorfold-mia27b: TensorFold v0.6.0 c4646171, recipe c11ff138): 8 streams at 131,072 context, the engine measured at 28.0 GiB beside its pool. That run pinned pools of 56 GiB and 62 GiB (one each box; 56 the tighter): the target's pool is NOT that run's — it is 54 GiB, stated under kv_cache_memory, because the startup reserve must fit beside it. That run served the uncensored, scale-stripped twin of these weights (same architecture and NVFP4 quantization, 32 unused k/v scale tensors fewer): the memory figures carry over to nvidia/Qwen3.8-27B-NVFP4 @ 482ca0f3 as cited, not re-measured on these bytes. The recipe offers no uncensored variant: no published source holds the measured bytes, and a recipe offers only what it can fetch and verify."
+    estimated: false

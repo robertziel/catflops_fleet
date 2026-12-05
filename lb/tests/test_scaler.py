@@ -9,7 +9,7 @@ from vllm_lb.scaler import Create, PressureTracker, Release, desired_leases, pla
 from vllm_lb.state import Backend, Lease, Snapshot
 
 NOW = 5_000.0
-CFG = Config(idle_release_s=600, max_leases=2, scale_up_waiting=2, scale_up_sustain_s=30,
+CFG = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", idle_release_s=600, max_leases=2, scale_up_waiting=2, scale_up_sustain_s=30,
              vllm_boxes=(VllmBox("box-a-gpu", "box-a", "http://192.0.2.10:8000"),
                          VllmBox("box-b-gpu", "box-b", "http://192.0.2.11:8000")))
 
@@ -66,7 +66,7 @@ def test_stale_pressure_falls_back_to_one():
 
 def test_capped_by_max_leases_and_by_configured_boxes():
     s = snap(last_request_at=NOW - 1, last_pressure_at=NOW - 1)
-    assert desired_leases(s, Config(idle_release_s=600, max_leases=1)) == 1
+    assert desired_leases(s, Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", idle_release_s=600, max_leases=1)) == 1
     s1 = snap(last_request_at=NOW - 1, last_pressure_at=NOW - 1, backends=boxes(1))
     assert desired_leases(s1, CFG) == 1
 

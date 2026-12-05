@@ -9,8 +9,8 @@
 #   A server file for node / node-stop alone may carry only the node's section (EDGE_NODE_*, EDGE_MODELS_DIR): a host
 #   whose LB is not this directory's (its own lb/) runs a node and nothing else from here.
 #   --node-env FILE                     the applied node.env to read after the server file (the applier passes its
-#                                       cluster's: lb/state/clusters/<name>/node/node.env when the fleet names several);
-#                                       left out, the one-cluster lb/state/node/node.env when it exists
+#                                       server's: lb/state/servers/<name>/node/node.env, one server or several);
+#                                       left out, the one lb/state/servers/*/node/node.env there is (several: refused)
 #
 # The node's GPU is attached by node-gpu.<EDGE_NODE_GPU_RUNTIME>.yml (nvidia: a device reservation; rocm: /dev/kfd +
 # /dev/dri) -- the serving card's hardware type states the runtime and node-env renders it, so the file is chosen
@@ -18,7 +18,7 @@
 # faster-whisper): the launch choice's catalog `node_engine`, rendered the same way.
 #
 # The node the LB requests (fleet control `local`): its host's applier (vllm_lb/node_applier.py, installed by
-# install-node-applier.sh) renders the LB's last intent into lb/state/node/node.env and runs `node` / `node-stop`.
+# install-node-applier.sh) renders the LB's last intent into lb/state/servers/<name>/node/node.env and runs `node` / `node-stop`.
 # Both read that file as a SECOND --env-file, after the server file (later wins), so a hand-run `up.sh node` brings
 # up what the panel last asked for instead of reverting it; without the file they are the server file alone.
 #
@@ -104,14 +104,28 @@ read_env() {
 read_env "$ENV_FILE"
 
 # The node's env: the server file, then — when the applier has applied an intent — its rendering (later wins): the
-# one it names (--node-env, its cluster's), else the one-cluster path when it exists. A named file that is not there
-# is refused: the applier asked for exactly that intent.
+# one it names (--node-env, its server's), else, for a hand-run, THE applied one under lb/state/servers/<name>/node/
+# (every server's node dir is there, one server or several: vllm_lb/node_control.py state_path_for). A named file
+# that is not there is refused: the applier asked for exactly that intent. Several applied files and none named is
+# refused naming them (which server a hand-run means is the operator's to say), and the one-server layout before
+# 2026-12-03 (lb/state/node/) is refused naming the move: read in place it is a second layout, skipped it would
+# revert the panel's last choice. The gateway and the applier refuse that layout in the same words.
 APPLIED=()
+LEGACY_NODE="$REPO/lb/state/node"
 if [ -n "$NODE_ENV" ]; then
     [ -f "$NODE_ENV" ] || die "--node-env $NODE_ENV is not a file"
     APPLIED=(--env-file "$NODE_ENV")
-elif [ -f "$REPO/lb/state/node/node.env" ]; then
-    APPLIED=(--env-file "$REPO/lb/state/node/node.env")
+elif [ -e "$LEGACY_NODE" ]; then
+    die "$LEGACY_NODE is the one-server layout, retired: every server's node dir is $REPO/lb/state/servers/<name>/node" \
+        "now — mkdir -p $REPO/lb/state/servers/<name> && mv $LEGACY_NODE $REPO/lb/state/servers/<name>/node" \
+        "(<name>: the server's name in lb/fleet/fleet.yml)"
+else
+    FOUND=()
+    for f in "$REPO"/lb/state/servers/*/node/node.env; do [ -f "$f" ] && FOUND+=("$f"); done
+    if [ ${#FOUND[@]} -gt 1 ]; then
+        die "${#FOUND[@]} applied node.env files (${FOUND[*]}): name the server's with --node-env"
+    fi
+    [ ${#FOUND[@]} -eq 1 ] && APPLIED=(--env-file "${FOUND[0]}")
 fi
 [ ${#APPLIED[@]} -gt 0 ] && read_env "${APPLIED[1]}"
 # A NODE-ONLY bring-up (every target node / node-stop): a host that runs a node and nothing else of deploy/standalone
@@ -138,6 +152,25 @@ fi
 for k in "${REQUIRED[@]}"; do
     [ -n "${V[$k]:-}" ] || die "$k is not set in $ENV_FILE${APPLIED[1]:+ or ${APPLIED[1]}}"
 done
+# THE LOAD BALANCER ENDPOINTS' ADDRESS is an IP with no port (the ports are EDGE_LB_ENDPOINT_PORTS): loopback, or —
+# the operator's choice (2026-12-04: "why not exposing it to our local network to allow harness to connect?!") — a LAN
+# or tailnet address THIS HOST HAS (`ip -o addr show`), taken with a printed warning: an endpoint answers GET
+# /v1/models and POST of the inference paths only, with no sign-in. An address the host does not have is refused here,
+# not left for docker to fail on.
+if [ "$NODE_ONLY" = 0 ]; then
+    EBIND="${V[EDGE_LB_ENDPOINT_BIND]}"
+    case "$EBIND" in
+        127.*) ;;
+        *)
+            command -v ip >/dev/null 2>&1 \
+                || die "EDGE_LB_ENDPOINT_BIND=$EBIND is not loopback: checking it is an address of this host needs ip (iproute2)"
+            ip -o addr show | awk '{print $4}' | cut -d/ -f1 | grep -qxF "$EBIND" \
+                || die "EDGE_LB_ENDPOINT_BIND=$EBIND is not an address of this host (ip -o addr show): loopback (127.x) or one this host has"
+            echo "up.sh: WARNING: load balancer endpoints are published on $EBIND — anyone who reaches that address can run inference on them (GET /v1/models, POST of the inference paths), with no sign-in" ;;
+    esac
+    [[ "${V[EDGE_LB_ENDPOINT_PORTS]}" =~ ^[0-9]{1,5}-[0-9]{1,5}$ ]] \
+        || die "EDGE_LB_ENDPOINT_PORTS=${V[EDGE_LB_ENDPOINT_PORTS]} must be first-last (e.g. 8020-8029)"
+fi
 
 loopback() {
     case "$1" in
@@ -159,6 +192,16 @@ if [ -n "${V[EDGE_NODE_DOCKER_HOST]:-}" ]; then
     export DOCKER_HOST="${V[EDGE_NODE_DOCKER_HOST]}"
     LOOPBACK=()
     private "${V[EDGE_NODE_PUBLISH]}" || die "EDGE_NODE_PUBLISH=${V[EDGE_NODE_PUBLISH]} must be a private address (10/8, 172.16/12, 192.168/16) on $DOCKER_HOST's link to this box: loopback there is out of reach, anything wider serves without sign-in"
+fi
+# A NODE THE GATEWAY DIALS FROM ANOTHER BOX (EDGE_NODE_PUBLISH_PRIVATE=yes — a one-box recipe server, whose server file
+# the gateway writes and runs this script with on the node's own box, lb/vllm_lb/node_remote.py): the same rule as a
+# node on another box's daemon above — published on the box's private address, never loopback (the gateway is not on
+# this box) and never wider. `yes` is its only value: a node-only file's word that its LB is elsewhere.
+if [ -n "${V[EDGE_NODE_PUBLISH_PRIVATE]:-}" ]; then
+    [ "${V[EDGE_NODE_PUBLISH_PRIVATE]}" = yes ] || die "EDGE_NODE_PUBLISH_PRIVATE=${V[EDGE_NODE_PUBLISH_PRIVATE]}: its only value is yes (or leave it out: published on loopback)"
+    [ "$NODE_ONLY" = 1 ] || die "EDGE_NODE_PUBLISH_PRIVATE: only a node-only server file (targets node / node-stop) may say its LB is on another box"
+    LOOPBACK=()
+    private "${V[EDGE_NODE_PUBLISH]}" || die "EDGE_NODE_PUBLISH=${V[EDGE_NODE_PUBLISH]} must be a private address (10/8, 172.16/12, 192.168/16) the gateway dials from its box: loopback here is out of its reach, anything wider serves without sign-in"
 fi
 for k in "${LOOPBACK[@]}"; do
     loopback "${V[$k]}" || die "$k=${V[$k]} must be a loopback host:port (127.x, localhost or [::1]): it serves without sign-in, or only to this box"
@@ -231,10 +274,17 @@ done
 if [ "$NODE_ONLY" = 0 ] && grep -qE '^[[:space:]]*(export[[:space:]]+)?LB_ALLOWED_HOSTS=' "$REPO/lb/.env"; then
     die "$REPO/lb/.env sets LB_ALLOWED_HOSTS: on a standalone server up.sh derives it from $ENV_FILE (EDGE_LB_PUBLISH, EDGE_LB_PROXY_HOSTS, the doors) -- remove the line"
 fi
+for k in LB_ENDPOINT_PORTS LB_ENDPOINT_BIND LB_LISTEN_PORT; do
+    if [ "$NODE_ONLY" = 0 ] && grep -qE "^[[:space:]]*(export[[:space:]]+)?$k=" "$REPO/lb/.env"; then
+        die "$REPO/lb/.env sets $k: on a standalone server up.sh hands it to the LB from $ENV_FILE (EDGE_$k) -- remove the line"
+    fi
+done
 # The LB reads what this server IS from its fleet file: without it the new LB cannot boot, so refuse
 # before any container is touched.
 if printf '%s\n' "${TARGETS[@]}" | grep -qx lb; then
-    [ -f "$REPO/lb/fleet.yml" ] || die "$REPO/lb/fleet.yml is missing: the LB reads this server's box, cards and cluster from it (copy lb/fleet.one-host.example.yml and fill it in)"
+    # Its place since 2026-12-03: its own directory, mounted read-write into the LB, which writes it (lb/docker-compose.yml).
+    [ -e "$REPO/lb/fleet.yml" ] && die "$REPO/lb/fleet.yml: the fleet file moved to lb/fleet/fleet.yml -- run in $REPO: mkdir -p lb/fleet && mv lb/fleet.yml lb/fleet/fleet.yml"
+    [ -f "$REPO/lb/fleet/fleet.yml" ] || die "$REPO/lb/fleet/fleet.yml is missing: the LB reads this server's box, cards and cluster from it (mkdir -p lb/fleet, copy lb/fleet.one-host.example.yml to lb/fleet/fleet.yml and fill it in)"
 fi
 docker network inspect "${V[EDGE_NODE_NETWORK]}" >/dev/null 2>&1 \
     || docker network create "${V[EDGE_NODE_NETWORK]}" >/dev/null
@@ -245,6 +295,10 @@ GPU_FILE="$HERE/node-gpu.${V[EDGE_NODE_GPU_RUNTIME]}.yml"
 MFU_FILE="$HERE/node-mfu.${V[EDGE_NODE_MFU_PATCH]}.yml"
 # THE SERVER IT RUNS: the override named by its engine (node-env renders it from the launch choice's catalog row).
 ENGINE_FILE="$HERE/node-engine.${V[EDGE_NODE_ENGINE]}.yml"
+# THE FLEET'S LABELS on a node the gateway starts (node-labels.yml), when its server file names them — compose then
+# refuses a partial set. A host's own node names none.
+LABELS=()
+[ -n "${V[EDGE_NODE_LABEL_FLEET]:-}" ] && LABELS=(-f "$HERE/node-labels.yml")
 if printf '%s\n' "${TARGETS[@]}" | grep -qx 'node\|node-stop'; then
     [ -f "$ENGINE_FILE" ] || die "EDGE_NODE_ENGINE=${V[EDGE_NODE_ENGINE]} names no override: there is $(cd "$HERE" && ls node-engine.*.yml | tr '\n' ' ')"
     [ -f "$GPU_FILE" ] || die "EDGE_NODE_GPU_RUNTIME=${V[EDGE_NODE_GPU_RUNTIME]} names no override: there is $(cd "$HERE" && ls node-gpu.*.yml | tr '\n' ' ')"
@@ -255,15 +309,19 @@ for t in "${TARGETS[@]}"; do
     echo "up.sh: -- $t --"
     case "$t" in
         node)
-            docker compose --env-file "$ENV_FILE" "${APPLIED[@]}" -f "$HERE/node.yml" -f "$GPU_FILE" -f "$MFU_FILE" -f "$ENGINE_FILE" up -d node ;;
+            docker compose --env-file "$ENV_FILE" "${APPLIED[@]}" -f "$HERE/node.yml" -f "$GPU_FILE" -f "$MFU_FILE" -f "$ENGINE_FILE" "${LABELS[@]}" up -d node ;;
         node-stop)
-            docker compose --env-file "$ENV_FILE" "${APPLIED[@]}" -f "$HERE/node.yml" -f "$GPU_FILE" -f "$MFU_FILE" -f "$ENGINE_FILE" stop node ;;
+            docker compose --env-file "$ENV_FILE" "${APPLIED[@]}" -f "$HERE/node.yml" -f "$GPU_FILE" -f "$MFU_FILE" -f "$ENGINE_FILE" "${LABELS[@]}" stop node ;;
         lb)
             # Prove the NEW LB boots before the running one is replaced: build it, then load its config
             # (fleet file, retired settings refused) with the service's own env and mounts in a throwaway
             # container. A refused boot is then a failed deploy, not an outage of this server's gateway.
             # LB_ALLOWED_HOSTS: derived from this server file above (the shell's value wins compose's interpolation).
+            # LB_ENDPOINT_PORTS / LB_ENDPOINT_BIND / LB_LISTEN_PORT: this server file's EDGE_LB_ENDPOINT_* and
+            # EDGE_LB_LISTEN_PORT (the same values it publishes).
             (cd "$REPO/lb" && export LB_ALLOWED_HOSTS="$LB_ALLOWED" \
+                LB_ENDPOINT_PORTS="${V[EDGE_LB_ENDPOINT_PORTS]}" LB_ENDPOINT_BIND="${V[EDGE_LB_ENDPOINT_BIND]}" \
+                LB_LISTEN_PORT="${V[EDGE_LB_LISTEN_PORT]}" \
                 && docker compose --env-file .env --env-file "$ENV_FILE" -f docker-compose.yml -f "$HERE/lb.override.yml" build vllm-lb \
                 && docker compose --env-file .env --env-file "$ENV_FILE" -f docker-compose.yml -f "$HERE/lb.override.yml" run --rm --no-deps --entrypoint python vllm-lb -c "from vllm_lb.config import Config; Config.from_env(); print('up.sh: the new LB loads its config')" \
                 && docker compose --env-file .env --env-file "$ENV_FILE" -f docker-compose.yml -f "$HERE/lb.override.yml" up -d vllm-lb searxng) ;;

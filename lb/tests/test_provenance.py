@@ -16,6 +16,7 @@ from vllm_lb.config import Config, VllmBox
 from vllm_lb.hub import Hub
 from vllm_lb.proxy import Proxy
 from vllm_lb.state import LEASE_RUNNING, Lease
+from tests.wiring import WIRING
 
 
 @pytest.fixture
@@ -26,7 +27,7 @@ def stack():
         """Each FakeBackend becomes a leased classic vLLM: the first on box-b, the next on box-a."""
         names = ("box-b", "box-a")
         boxes = tuple(VllmBox(f"{n}-gpu", n, b.url) for n, b in zip(names, vllms))
-        cfg = Config(vllm_boxes=boxes, listen_host="127.0.0.1", listen_port=0, connect_timeout_s=2.0, **over)
+        cfg = Config(endpoint_bind="", vllm_boxes=boxes, listen_host="127.0.0.1", listen_port=0, connect_timeout_s=2.0, **over)
         hub = Hub(cfg)
         for b in vllms:
             back = hub.backend_for(b.url)
@@ -80,4 +81,4 @@ def test_the_fallback_box_knobs_are_refused(key):
     """There is no fallback box any more ("If can't run then can't run, no fallback box"): naming
     one refuses the start, never quietly ignored."""
     with pytest.raises(ValueError, match=f"{key} is retired"):
-        Config.from_env({"LB_ALLOWED_HOSTS": "loopback", key: "box-b"})
+        Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, key: "box-b"})

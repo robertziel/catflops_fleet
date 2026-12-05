@@ -47,7 +47,7 @@ def _publish(hub, mode, *, held=False):
 # ── the pure half: the rules live in the scaler ──────────────────────────────
 
 NOW = 10_000.0
-RULES = Config(broker_enabled=True, idle_release_s=600.0, max_leases=2)
+RULES = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", broker_enabled=True, idle_release_s=600.0, max_leases=2)
 
 
 def _box_a(label):
@@ -304,7 +304,7 @@ def gateway(broker_db):
     head.stream_chunks = []
     head.stall_after_chunks = 0                      # a status line, then silence: still in flight
     clock = Clock()
-    cfg = Config(broker_enabled=True,
+    cfg = Config(endpoint_bind="", broker_enabled=True,
                  vllm_boxes=(VllmBox("box-a-gpu", "box-a", A), VllmBox("box-b-gpu", "box-b", B)),
                  listen_host="127.0.0.1", listen_port=0,
                  cluster_name="pair", cluster_hosts=parse_hosts("box-a-gpu=box-a=user@10.0.0.1=10.9.200.1,"

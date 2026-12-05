@@ -78,7 +78,7 @@ _SSH_NEVER_GOT_IN = ("Permission denied", "Host key verification failed", "Conne
 CLOCK_NOTE = ("The driver reports no lock state, so this is what this panel last applied since the "
               "service started; an nvidia-smi typed on the box itself does not show up here.")
 # Said once for every clock action, instead of three times over.
-CLOCK_APPLIES_NOTE = ("A clock change applies in place: the cluster keeps serving, with no restart "
+CLOCK_APPLIES_NOTE = ("A clock change applies in place: the server keeps serving, with no restart "
                       "and no dropped request. A benchmark running right now would measure the new "
                       "clock. A lock does not survive a reboot: whenever the box comes back (or "
                       "this service restarts) the service applies its configured clock again, so a "
@@ -179,6 +179,19 @@ class RateLimit:
             return False
         self.hits.append(now)
         return True
+
+
+#: A server's states in which no model runs on its boxes: every other state — starting, running, stopping, unknown,
+#: none stated — counts as running.
+SERVER_OFF = ("off", "failed", "stopped")
+#: The longest `detail` a server line carries to the dialog (characters): the gateway's own words, bounded.
+DETAIL_MAX = 600
+
+
+def _cut(text) -> str:
+    """`text` on one line, at most DETAIL_MAX characters (the last an ellipsis when it was longer)."""
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= DETAIL_MAX else text[:DETAIL_MAX - 1] + "…"
 
 
 class PowerApp:
@@ -308,17 +321,70 @@ class PowerApp:
             c = self.cluster_state() or {}
         except Exception as e:   # noqa: BLE001 — an unreadable state is "unknown", never "off"
             c = {"ok": False, "state": None, "boxes": [], "error": str(e)}
-        return {"ok": bool(c.get("ok")), "state": c.get("state"),
-                "boxes": list(c.get("boxes") or [])}
+        # CUT HERE, where the state is read: `cluster` travels to the client whole (/confirm, the 409), and the
+        # reader's error and a server's `detail` are whatever the gateway — or the failure to reach it — could say.
+        servers = [{**s, "detail": _cut(s["detail"])} if isinstance(s, dict) and s.get("detail") else s
+                   for s in c.get("servers") or []]
+        return {"ok": bool(c.get("ok")), "state": c.get("state"), "error": _cut(c.get("error")),
+                "boxes": list(c.get("boxes") or []), "servers": servers}
 
-    @staticmethod
-    def _cluster_blocks(box: Box, action: str, cluster: dict) -> bool:
-        """Does powering this box off drop a running (or maybe-running) cluster?"""
-        if action != "poweroff" or not box.in_cluster:
+    def _unplaced(self, server: dict) -> str:
+        """Why a server cannot be placed on this inventory's boxes ("" when it can): it is placed only when it
+        names a box and EVERY box it names is one of this panel's. One name that matches places nothing — the
+        other rank may be a box this panel knows under another name."""
+        named = list(server.get("boxes") or ())
+        if not named:
+            return "the gateway names no box for it"
+        strangers = [b for b in named if b not in self.boxes]
+        if strangers:
+            return f"{', '.join(strangers)} {'is' if len(strangers) == 1 else 'are'} no box of this panel"
+        return ""
+
+    def _cluster_blocks(self, box: Box, action: str, cluster: dict) -> bool:
+        """Does powering this box off drop a running (or maybe-running) server?
+
+        The gateway's state unreadable: every `in_cluster` box is held (unknown counts as running). Read: the box is
+        held when a server that is not off — a classic one too — runs on it, `in_cluster` or not. A server that is
+        not off and cannot be placed (`_unplaced`: no box named, or any named box unknown here) may be on any
+        `in_cluster` box, so those are held too."""
+        if action != "poweroff":
             return False
-        if not cluster["ok"] or cluster["state"] is None:
+        if not cluster["ok"]:
+            return box.in_cluster
+        up = [s for s in cluster["servers"] if s.get("state") not in SERVER_OFF]
+        if any(box.name in (s.get("boxes") or ()) for s in up):
             return True
-        return cluster["state"] not in ("off", "failed", "stopped")
+        return box.in_cluster and any(self._unplaced(s) for s in up)
+
+    def _stop_first(self, box: Box, cluster: dict) -> list[str]:
+        """The servers that hold `box`, by name — those the dialog tells the operator to stop first (each has its
+        Stop in its own ⋮ menu on the panel): not off and on this box, or — for an `in_cluster` box — not off and
+        unplaceable. None when the state could not be read: nobody can be named."""
+        if not cluster["ok"]:
+            return []
+        up = [s for s in cluster["servers"] if s.get("state") not in SERVER_OFF]
+        return [str(s.get("name")) for s in up
+                if box.name in (s.get("boxes") or ()) or (box.in_cluster and self._unplaced(s))]
+
+    def _server_lines(self, cluster: dict) -> list[dict]:
+        """The dialog's server lines: ONE short line per server — its name, state and boxes, or why it cannot be
+        placed — and, apart, the gateway's own words on it (`detail`, for a disclosure; cut to DETAIL_MAX: it is
+        whatever the gateway could say, an ssh client's stderr included)."""
+        if not cluster["ok"]:
+            return [{"text": "unknown — the gateway's status could not be read, so every cluster box is held",
+                     "detail": _cut(cluster.get("error"))}]
+        if not cluster["servers"]:
+            return [{"text": "not configured", "detail": ""}]
+        lines = []
+        for s in cluster["servers"]:
+            state = s.get("state") or "unknown"
+            text = f"{s.get('name')} {state}"
+            if state not in SERVER_OFF:
+                why = self._unplaced(s)
+                text += (f" — cannot be placed: {why}, so every cluster box is held" if why
+                         else f" — on {', '.join(s['boxes'])}")
+            lines.append({"text": text, "detail": _cut(s.get("detail"))})
+        return lines
 
     def confirm(self, data: dict, ctx: dict):
         now = self.clock()
@@ -363,6 +429,8 @@ class PowerApp:
             "expires_in": TOKEN_TTL_S, "consequence": consequence,
             "power_on_note": box.power_on_note, "clock": self._clock_state(box),
             "cluster": cluster, "needs_cluster_ack": self._cluster_blocks(box, action, cluster),
+            "server_lines": self._server_lines(cluster),
+            "stop_first": self._stop_first(box, cluster),
             "dry_run": self.settings.dry_run,
         })
 
@@ -400,11 +468,16 @@ class PowerApp:
                                  "cannot have finished yet", hold_ms=HOLD_MS)
         cluster = self._cluster()
         if self._cluster_blocks(box, action, cluster) and data.get("ack_cluster") is not True:
-            self.audit("execute", ctx, "refused:cluster_running", box=box.name, action=action,
+            self.audit("execute", ctx, "refused:server_running", box=box.name, action=action,
                        cluster=cluster["state"])
-            return self._err(409, "cluster_running",
-                             "the model cluster is running (or its state is unknown); stop it "
-                             "in the panel first, or confirm again acknowledging it will drop",
+            named = self._stop_first(box, cluster)
+            what = ("the servers' state is unknown: stop the servers on this box first, with Stop in each one's "
+                    "⋮ menu in the panel" if not named else
+                    f"server {named[0]} is running on this box (or its state is unknown): stop it first with Stop "
+                    "in its ⋮ menu in the panel" if len(named) == 1 else
+                    f"servers {', '.join(named)} are running on this box (or their state is unknown): stop them "
+                    "first with Stop in each one's ⋮ menu in the panel")
+            return self._err(409, "server_running", f"{what}, or confirm again acknowledging it will drop",
                              cluster=cluster)
         bucket = f"{box.name}:{spec.kind}"
         window = CLOCK_WINDOW_S if spec.kind == "clock" else PER_BOX_WINDOW_S
@@ -511,7 +584,7 @@ class PowerApp:
                 "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes",
                 "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=3",
                 "-o", "ServerAliveCountMax=2", "-T",
-                "-p", str(box.ssh_port), f"{box.ssh_user}@{box.ssh_host}",
+                "-p", str(box.ssh_port), "--", f"{box.ssh_user}@{box.ssh_host}",
                 ACTION_SPECS[action].sent]
 
     def _poweroff(self, box: Box):

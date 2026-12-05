@@ -1,17 +1,20 @@
 # Setup wizard — the rules a coding agent follows
 
-For Claude Code, Cursor, Codex or any coding agent asked to set catflops_fleet up. Read this whole file
-before you run anything.
+For Claude Code, Cursor, Codex or any coding agent asked to set catflops_fleet up. This file is the
+agent-readable reference that the README's copyable prompt ("Set it up with an agent") cites: the prompt
+says what to do, and this file holds the rules for each phase. Read this whole file before you run anything.
+There is no one-shot install script, by design: every cluster is different, so its topology is written by
+hand to the documented standard, and the loader then proves it.
 
 This project has no defaults and no auto-detection (AGENTS.md, "A deployment is configuration, never code").
-Every deployment value is a deliberate choice: in YAML (`lb/fleet.yml`, the hardware types) or in env (each
+Every deployment value is a deliberate choice: in YAML (`lb/fleet/fleet.yml`, the hardware types) or in env (each
 service's `.env`, documented in its `.env.example`). So you **collect every choice from the user before you
 write a single file**, from a fixed list of questions, and render the files from the answers with a script.
 You never type a config file by hand and never fill a gap with a guess.
 
 | file | what it is |
 |---|---|
-| `deploy/setup/questions.yml` | **the question library**: 192 questions in 25 sections, in asking order. Each one has `ask`, `why`, `kind`, `choices` (or the library they are read from), `validate`, `when` (the condition on earlier answers), `writes` (the exact file and key it fills), `secret` and an optional read-only `probe`. |
+| `deploy/setup/questions.yml` | **the question library**: 244 questions in 28 sections, in asking order. Each one has `ask`, `why`, `kind`, `choices` (or the library they are read from), `validate`, `when` (the condition on earlier answers), `writes` (the exact file and key it fills), `secret` and an optional read-only `probe`. |
 | `deploy/setup/answers.yml` | **the answer sheet** (gitignored, mode 600): one key per question id. Start from `answers.example.yml` (the pair shape) or `answers.standalone.example.yml` (one box). |
 | `deploy/setup/render.py` | **the renderer**: validates the sheet against the library and writes the files. Standard library only. |
 | `deploy/tests/test_setup.py` | the guard: every required key of every `.env.example` and compose `${KEY:?}`, and every key of every fleet example, is written by some question. A new setting without a question fails the suite. |
@@ -19,7 +22,12 @@ You never type a config file by hand and never fill a gap with a guess.
 ## Phase 0: read, then probe (read-only)
 
 1. Read `README.md`, `AGENTS.md`, this file, `deploy/setup/questions.yml` and the examples its `files:`
-   section names (`lb/.env.example`, `lb/fleet.example.yml` and its siblings, `power/.env.example`, …).
+   section names. Then read the written standards the answers must follow:
+   - `docs/design/box-groups.md`: the topology (boxes, box groups, links, the gateway's box), by hand;
+   - `docs/design/recipes.md`: recipes, each box's storage folders and the standard layout inside them;
+   - the fleet file variants: `lb/fleet.example.yml`, `lb/fleet.one-host.example.yml`,
+     `lb/fleet.parallel.example.yml`, `lb/fleet.amd-node.example.yml`;
+   - every `.env.example` (`git ls-files '*.env.example'`): each env name the services read, documented.
 2. You may run a question's `probe` (on the machine the question is about) to **propose** an answer.
    Probes only read: `nvidia-smi`, `df`, `uname -m`, `docker info`, `ss -ltn`, `ip -brief addr`. Never
    install, pull, start, write, or `ssh` into a machine the user has not named.
@@ -47,29 +55,31 @@ The sections (`questions.yml` `sections`, in asking order):
 | section | asks | n |
 |---|---|---|
 | `shape` | gateway in front of existing servers / one-box standalone / two-box TP pair / a mix; where the gateway runs | 2 |
-| `machines` | each machine: name, roles, hostname, label, CPU platform, address, SSH login, a node's container limits, RAM bounds | 13 |
+| `machines` | each machine: name, roles, hostname, label, CPU platform, address (where a server headed there is dialled), SSH login, its recipe model and image stores, a node's container limits and crash guard, RAM bounds | 18 |
 | `cards` | every GPU by index: its hardware type from `lb/vllm_lb/hardware/types/`, and whether it serves (its accelerator is the type's: shown, not asked) | 1 |
 | `accel` | a kernel target the library lacks: the accelerator sub-wizard (arch, GPU runtime, platforms, precisions, quant formats, each sourced) | 7 |
-| `hwtype` | a card the library lacks: the hardware-type sub-wizard (its accelerator, every figure with its source) | 14 |
+| `hwtype` | a card the library lacks: the hardware-type sub-wizard (its accelerator, every figure with its source) | 15 |
 | `runtime` | GPU driver stack (nvidia / rocm; checked against the serving cards' accelerator), Docker with Compose v2, the NVIDIA Container Toolkit | 3 |
+| `box_groups` | **the topology, by hand** (docs/design/box-groups.md): the gateway's box; **memory_free** (GiB of RAM every unified box and of VRAM every serving card keeps free, never given to a pool); each box group (the boxes connected together, head first); a group of two or more's **link** (roce / ethernet, held to the card type's sourced links), NIC, RoCE devices and GID index, RAM share and API port; each such box's interconnect address | 12 |
 | `broker` | broker_parrot on/off; its checkout, network and Postgres; a client network | 7 |
 | `models` | task (chat / transcription), engine (`library/engines`), quantisation, speculative decoding, models the library lacks, **which models this deployment stages** | 6 |
 | `newmodel` | a model the library lacks: its facts (`model_facts`), recipe (engine, build), measured or estimate-only, limits | 16 |
-| `clusters` | each cluster: control (ssh / local / none), ranks, **start from a reference blueprint?** (prefills what follows), URL, boot and default; **which model** it serves or the pair's first Start and **its figures**, and **an unmeasured first Start: measure first or start on the estimate** | 13 |
-| `pair` | the TP pair: NIC, **link** (roce / ethernet), RAM share, prefill budget, KV dtypes, SSH key, host keys, images, RoCE devices, worker unit | 12 |
-| `node` | each one-host node: pinned image, model choices, **context length**, **concurrency**, memory share, parsers, **KV dtype**, its server file, and a standalone server's own lines | 29 |
-| `backends` | the URL of each classic server already running | 1 |
-| `storage` | **the models directory** on each machine, its free space against the models' sizes, ownership, NFS shared or own copy, the search path, and **each staged model's checkpoint folder** (its uncensored twin, its drafter) | 8 |
-| `download` | staged or download now, which checkpoints, the download directory, gated, **the Hugging Face token** | 5 |
+| `clusters` | each cluster: control (ssh / local / none), its boxes (one group's, head first), a KV disk tier per box, **start from a reference blueprint?** (prefills what follows), URL (not an ssh server's: its group's api_port on its head box) and boot; **which model** it serves or the pair's first Start and **its figures**, and **an unmeasured first Start: measure first or start on the estimate**, and whether the gateway **translates** /v1/messages for it | 15 |
+| `pair` | the TP pair: prefill budget, KV dtypes, SSH key, host keys, images, worker unit | 6 |
+| `node` | each one-host node: pinned image, model choices, **context length**, **concurrency**, memory share, parsers, **KV dtype**, its server file, and a standalone server's own lines | 33 |
+| `backends` | the URL of each classic server (the broker starts it; the fleet calls it `<box>-classic`) | 1 |
+| `load_balancers` | the gateway's routes: each load balancer's task, whether it is its task's default, the extra names it claims, the order a request naming no model walks its servers in and **its own port** (or none); then which load balancer every server is attached to | 8 |
+| `storage` | **the models directory** on each machine, its free space against the models' sizes, ownership, NFS shared or own copy, the search path, the recipes root the gateway reads, and **each staged model's checkpoint folder** (its uncensored twin, its drafter) | 9 |
+| `download` | staged or download now, which checkpoints, the download directory, gated, **the Hugging Face token** | 7 |
 | `network` | the ports `lb/` fixes are free | 1 |
-| `exposure` | localhost / LAN / internet; the proxy, **its sign-in** (there is no "none"), domain, TLS, frp | 10 |
+| `exposure` | localhost / LAN / internet; the gateway's main listener; **the load balancer endpoints**: their port range, where they are published (who can reach them) and the base each network dials; the proxy, **its sign-in** (there is no "none"), domain, TLS, frp | 15 |
 | `search` | the SearXNG secret; web search on/off | 2 |
-| `power` | power panel on/off, origin, dry run, the activity-feed URL (`POWER_LB_EVENTS`), the gate secret, and per machine: SSH, Wake-on-LAN, clock cap, the panel's words | 17 |
-| `telemetry` | hardware senders: port, which machines, GPU kind, bridged network | 6 |
+| `power` | power panel on/off, origin, dry run, the activity-feed URL (`POWER_LB_EVENTS`), the gate secret, and per machine: SSH, Wake-on-LAN, clock cap, the panel's words | 18 |
+| `telemetry` | hardware senders: port, shared secret, which machines, GPU kind, bridged network | 13 |
 | `bench` | the sealed swarm runner and its networks | 8 |
-| `extras` | usage-mcp (build / register), the Crawl4AI service, the legacy dashboard | 8 |
-| `panel` | the gateway panel's default style (`lb/fleet.yml` `panel.style`: one of `lb/vllm_lb/static/styles/index.json`; docs/guides/panel-styles.md) | 1 |
-| `health` | opt-in health findings (`lb/fleet.yml` `health:`: hold, temperature margin, RAM floor, busy/idle-draw, counter window, server-down hold) and the alert channels (`LB_ALERT_*`: ntfy, Gotify, webhook, Slack, Discord) | 15 |
+| `extras` | usage-mcp (build / register, the recipes root it reads), the Crawl4AI service, the legacy dashboard | 9 |
+| `panel` | the gateway panel's default style (`lb/fleet/fleet.yml` `panel.style`: one of `lb/vllm_lb/static/styles/index.json`; docs/guides/panel-styles.md) | 2 |
+| `health` | opt-in health findings (`lb/fleet/fleet.yml` `health:`: hold, temperature margin, RAM floor, busy/idle-draw, counter window, server-down hold) and the alert channels (`LB_ALERT_*`: ntfy, Gotify, webhook, Slack, Discord) | 16 |
 | `tuning` | any gateway knob changed from what `lb/.env.example` documents | 1 |
 | `clients` | which clients connect and from where (sets up the smoke test) | 2 |
 
@@ -79,7 +89,7 @@ There is no time-zone question: no service reads one (usage-mcp mounts the host'
 
 The libraries are split by owner (docs/design/engines.md): a card TYPE is one product, its ACCELERATOR what its
 kernels target; a MODEL is its facts, its recipe and its measurement, while where its checkpoint sits is this
-deployment's (`checkpoint.*`, rendered into `lb/fleet.yml` `checkpoints`).
+deployment's (`checkpoint.*`, rendered into `lb/fleet/fleet.yml` `checkpoints`).
 
 - **An accelerator** (`accel`): a kernel target that is not in `lb/vllm_lb/hardware/accelerators/` (a new
   architecture; a new card of a known one needs none). Arch, GPU runtime, platforms, precisions and quant
@@ -102,8 +112,8 @@ A **reference blueprint** (`lb/vllm_lb/library/blueprints/<id>.yml`; docs/design
 this project's own production setups by hardware type: a model and every knob its Start takes, with the source of its
 numbers. It is yours to start from, never a key of the files you render, and the gateway never reads one.
 
-1. Right after a cluster's control and ranks, ask `cluster.blueprint` ("start from a reference blueprint?"). List the
-   ones that fit with `render.py <answers.yml> --prefill`: a blueprint fits where its target's control, TP (the ranks'
+1. Right after a cluster's control and boxes, ask `cluster.blueprint` ("start from a reference blueprint?"). List the
+   ones that fit with `render.py <answers.yml> --prefill`: a blueprint fits where its target's control, TP (its boxes'
    serving cards) and accelerator are the cluster's answered ones; it names why each other one does not.
 2. On a choice, run `--prefill` again. It prints each question the blueprint answers (`questions.yml` `prefill`) as an
    answer-sheet line, beside what the sheet says now: the model and choices, a node's launch block or a pair's
@@ -144,15 +154,15 @@ yes.**
 
 ## Phase 3: WRITE
 
-1. Build the gateway's image: `docker build -t vllm-lb:dev lb`. The renderer runs in it, so it can read
-   the rendered `lb/fleet.yml` with the gateway's own loader, and so a node's lines come from
+1. Build the gateway's image: `docker build -t vllm-lb:dev --build-context pins=deploy/images --build-context standalone=deploy/standalone lb` (the image carries deploy/images' pins and deploy/standalone's node files). The renderer runs in it, so it can read
+   the rendered `lb/fleet/fleet.yml` with the gateway's own loader, and so a node's lines come from
    `python -m vllm_lb.fleet node-env`. Outside that image it refuses a node's server file and names this
    command:
    ```sh
    docker run --rm -v "$PWD":/repo -w /repo vllm-lb:dev \
      python deploy/setup/render.py deploy/setup/answers.yml --out .
    ```
-2. It writes `lb/.env`, `lb/fleet.yml`, `power/.env`, `deploy/standalone/<name>.env`,
+2. It writes `lb/.env`, `lb/fleet/fleet.yml`, `power/.env`, `deploy/standalone/<name>.env`,
    `lb/bench_runner/.env`, `crawl/.env` and the root `.env`, whichever the answers fill. Env files get
    mode 600. Every one is gitignored. **Never commit them.**
 3. **It never overwrites a file.** For a file that exists, run with `--diff` (secrets masked), show the user
@@ -168,21 +178,25 @@ yes.**
 
 ## Phase 4: VALIDATE, BOOT, VERIFY
 
-1. **Loaders fail loudly; let them.** Phase 3 already read the fleet with the gateway's loader.
+1. **Loaders fail loudly; let them.** Phase 3 already read the fleet with the gateway's loader; run it
+   again on the written file, in the image compose builds (its build contexts included) on the file compose
+   mounts: from lb/, `docker compose run --rm --build --no-deps vllm-lb sh -c 'python -m vllm_lb.fleet check "$LB_FLEET"'`.
    `cd lb && docker compose config -q` checks every `${KEY:?}`. A standalone server runs
    `deploy/standalone/up.sh --check`. A refusal goes back into the sheet; never edit around it.
 2. **Checkpoints** (`download.mode: download-now`): `deploy/stage-<model>.sh fetch`, then `stage` for a
    pair. Every file is verified against the pinned commit. Check `box.models_free_gib` against the
    model library's `size_gib` first.
 3. **Boot**: `cd lb && docker compose up -d --build --wait`. A standalone server runs
-   `deploy/standalone/up.sh`, then `install-node-applier.sh --cluster <name> --env <its server file>`.
+   `deploy/standalone/up.sh`, then `install-node-applier.sh --cluster <name> --recipes-root <the recipes root on that host> --env <its server file>`.
    Each sender: `cd lb/hw_sender && docker compose up -d --build` on its box. Power:
    `cd power && docker compose up -d --build`. usage-mcp: build it, and register it only if
    `extras.usage_mcp` says so.
 4. **Verify**:
-   - `curl -s http://127.0.0.1:8010/lb/status`: every backend and cluster the fleet names.
-   - The pair: `GET /lb/clusters/<name>/estimate?model=<id>&max_num_seqs=<n>`, then
-     `POST /lb/clusters/<name>` with the first model from `cluster.first_model` (`model_choice`, and `uncensored`:
+   - `curl -s "http://$LB_ADDR/lb/status"`: every backend and cluster the fleet names. `LB_ADDR` is the gateway's
+     address as the rendered compose file publishes it, read from lb/ with
+     `docker compose ps vllm-lb --format '{{range .Publishers}}{{if eq .Protocol "tcp"}}{{.URL}}:{{.PublishedPort}}{{end}}{{end}}'`.
+   - The pair: `GET /lb/servers/<name>/estimate?model=<id>&max_num_seqs=<n>`, then
+     `POST /lb/servers/<name>` with the first model from `cluster.first_model` (`model_choice`, and `uncensored`:
      true for an `@uncensored` ref, false otherwise), every `cluster.first_start_settings` key as it is, and
      `"estimated": true` only where `cluster.first_start` is `start-on-estimate` (`measure-first` means no Start
      until it is measured); wait for `running`.
@@ -214,9 +228,7 @@ yes.**
   the pair's first model is measured on its cards, so whether `cluster.first_start` applies is decided there.
 - **Fixed ports**: `lb/docker-compose.yml` publishes 8010 and 8811, and `power/` publishes 8016. They are
   not configurable yet, so `network.lb_ports_free` can only check that they are free.
-- **Gated downloads**: `deploy/stage-checkpoint.sh` fetches anonymously, so `download.hf_token` has no
-  consumer yet. A gated checkpoint stops at the download step until the script sends the token.
-- **Cross-answer rules the renderer leaves to the loaders**: whether a box's roles match the ranks, a model
+- **Cross-answer rules the renderer leaves to the loaders**: whether a box's roles match the servers on it, a model
   fits its card, a parser suits its model, a staged model's folder exists. The gateway's loader refuses these,
   naming the value, when it reads the rendered fleet (or, for a folder, at Start).
 - **A tree that also ships the signed-in edge** asks for the edge's lines (a second example next to

@@ -13,7 +13,7 @@ import json
 
 import pytest
 
-from tests.fakes import FakeBackend, free_port
+from tests.fakes import FakeBackend, held_port, wait_request_ended
 from vllm_lb.config import Config, VllmBox
 from vllm_lb.control import Controller
 from vllm_lb.hub import Hub
@@ -46,8 +46,8 @@ def _status(port):
 
 @pytest.fixture
 def e2e(broker_db):
-    vllm_port = free_port()
-    cfg = Config(broker_enabled=True, vllm_boxes=(VllmBox("box-a-gpu", "box-a", f"http://127.0.0.1:{vllm_port}"),),
+    vllm_port = held_port()
+    cfg = Config(endpoint_bind="", broker_enabled=True, vllm_boxes=(VllmBox("box-a-gpu", "box-a", f"http://127.0.0.1:{vllm_port}"),),
                  listen_host="127.0.0.1", listen_port=0,
                  idle_release_s=600, probe_interval_s=0, probe_timeout_s=0.5,
                  connect_timeout_s=1.0, first_byte_timeout_s=30.0,
@@ -102,7 +102,9 @@ def test_the_whole_story(e2e):
     models = json.loads(conn.getresponse().read())["data"]
     assert models[0]["id"] == "qwen3.8:latest" and models[0]["max_model_len"] == 131072
 
-    # 4. idle past the release window: the lease is released, its run cancelled
+    # 4. idle past the release window: the lease is released, its run cancelled — counted from the turn's END as the
+    #    proxy records it (after the client already has the body), so the clock moves only once that is recorded
+    wait_request_ended(hub, vllm.url)
     lease_id = vl[0]["lease_id"]
     clock.t += cfg.idle_release_s + 1
     ctl.tick()

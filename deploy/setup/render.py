@@ -18,7 +18,7 @@ fills a gap (AGENTS.md: no defaults, no auto-detection, no fallbacks).
 
 Runs on the standard library (python:3.12-slim) with deploy/setup/miniyaml.py. Two steps need the gateway's own code,
 which needs PyYAML (the vllm-lb image): a node's server-file lines are `python -m vllm_lb.fleet node-env`'s, and the
-rendered lb/fleet.yml is read by the LB's loader (vllm_lb.fleet.load_fleet) before anything is written. Where that code
+rendered lb/fleet/fleet.yml is read by the LB's loader (vllm_lb.fleet.load_fleet) before anything is written. Where that code
 cannot be imported, the node lines are REFUSED naming the command that runs this in the vllm-lb image, and the
 summary says the fleet file was not read by the loader here — never a guessed line.
 
@@ -62,7 +62,8 @@ KINDS = {
     "choice": "one of its choices", "multi": "a list of its choices, each once", "text": "a non-empty string",
     "path": "an absolute path or ~/…", "host": "a host name or address", "bind": "host:port", "url": "an http(s) URL",
     "port": "a port 1-65535", "secret": "a non-empty string, never printed", "number": "a number", "bool": "true or false",
-    "list": "a non-empty list, each once", "records": "a list of records with the named fields",
+    "list": "a non-empty list, each once (empty where may_be_empty)", "records": "a list of records with the named fields",
+    "loose": "`refuse`, or a list whose entries are a server or a list of servers",
     "map": "a non-empty mapping", "fact": "{value, source}", "image": "a digest-pinned image, {engine: image}, or {engine: {model: image}}",
 }
 MASK = "********"
@@ -71,6 +72,16 @@ SEP = "\x01"
 _DIGEST = re.compile(r"(?:[a-z0-9][a-z0-9._/:-]*@)?sha256:[0-9a-f]{64}")
 IN_LB_IMAGE = ('docker run --rm -v "$PWD":/repo -w /repo vllm-lb:dev python deploy/setup/render.py <answers.yml> '
                '--out <dir>')
+
+
+#: The recipes root the renderer reads, relative to the checkout: the shipped library its choices come from, and the
+#: root the LB's own loader is given (LB_RECIPES_ROOT) when it checks the rendered fleet. `models.recipes_root` is the
+#: GATEWAY's path (written to lb/.env), not one the renderer can read; a root of your own is checked by
+#: `python -m vllm_lb.recipe_dirs check` where it is mounted.
+RECIPES = "lb/vllm_lb/library/recipes"
+#: `launch.fleet: true` in a recipe: the fleet file's server entry runs it — no serving mode (lb/vllm_lb/recipes.py
+#: FLEET_LAUNCH).
+FLEET_LAUNCH = "fleet"
 
 
 class Refused(ValueError):
@@ -121,6 +132,12 @@ def _json_rows(repo: Path, name: str, key: str) -> list:
     return json.loads((repo / "lb/vllm_lb/library" / name).read_text(encoding="utf-8"))[key]
 
 
+def _recipe_rows(repo: Path) -> list:
+    """The shipped recipes root (lb/vllm_lb/library/recipes/<model-id>/recipe.yml, one directory a model), in
+    directory-name order — the order the LB's vllm_lb.recipes.library() reads them in."""
+    return [_yml(p) for p in sorted((repo / RECIPES).glob("*/recipe.yml"))]
+
+
 def _yml(path: Path) -> dict:
     return miniyaml.parse(path.read_text(encoding="utf-8"), str(path))
 
@@ -143,7 +160,7 @@ def card_accelerators(repo: Path) -> dict[str, dict]:
 
 #: THE LIBRARIES A CHOICE IS READ FROM, each read from the file the LB reads — never a copied list. Since the engines ×
 #: accelerators redesign (docs/design/engines.md) the models are library/models.json (their facts), what launches
-#: them library/recipes.json, the engines library/engines/<engine>.yml, the kernel targets hardware/accelerators/.
+#: them library/recipes/<model-id>/recipe.yml, the engines library/engines/<engine>.yml, the kernel targets hardware/accelerators/.
 SOURCES: dict[str, Callable[[Path], list]] = {
     "hardware_types": lambda r: _stems(r, "lb/vllm_lb/hardware/types", "*.yml"),
     "accelerators": lambda r: _stems(r, "lb/vllm_lb/hardware/accelerators", "*.yml"),
@@ -156,15 +173,18 @@ SOURCES: dict[str, Callable[[Path], list]] = {
     # A model whose row has an uncensored twin: where it is staged, the twin's folder is asked too (checkpoint.*).
     "uncensored_models": lambda r: [m["id"] for m in _json_rows(r, "models.json", "models") if "uncensored" in m],
     # A model whose recipe drafts with a SEPARATE checkpoint (DFlash2): the deployment names the drafter's folder.
-    "draft_models": lambda r: [x["model"] for x in _json_rows(r, "recipes.json", "recipes")
+    "draft_models": lambda r: [x["model"] for x in _recipe_rows(r)
                                if x.get("node_draft_checkpoint")
-                               or any(p.get("draft_checkpoint") for p in x["launch"].values())],
+                               or any(p.get("draft_checkpoint") for m, p in x["launch"].items()
+                                      if m != FLEET_LAUNCH)],
     "quant_methods": lambda r: sorted({m["quant_method"]["value"] for m in _json_rows(r, "models.json", "models")
                                        if m["quant_method"]["value"]}),
     "node_engines": lambda r: _const(r / "lb/vllm_lb/catalog.py", "NODE_ENGINES"),
     "cluster_engines": lambda r: _const(r / "lb/vllm_lb/catalog.py", "CLUSTER_ENGINES"),
     "engines": lambda r: _stems(r, "lb/vllm_lb/library/engines", "*.yml"),
     "tasks": lambda r: _const(r / "lb/vllm_lb/catalog.py", "TASKS"),
+    "protocols": lambda r: _const(r / "lb/vllm_lb/protocols.py", "PROTOCOLS"),
+    "translations": lambda r: _const(r / "lb/vllm_lb/protocols.py", "TRANSLATED"),
     "kv_dtypes": lambda r: list(json.loads((r / "lb/vllm_lb/kv_cache_dtypes.json").read_text())["layouts"]),
     "platforms": lambda r: _const(r / "lb/vllm_lb/hardware/facts.py", "PLATFORMS"),
     "gpu_runtimes": lambda r: _const(r / "lb/vllm_lb/hardware/facts.py", "GPU_RUNTIMES"),
@@ -175,8 +195,11 @@ SOURCES: dict[str, Callable[[Path], list]] = {
         (r / "lb/vllm_lb/static/styles/index.json").read_text(encoding="utf-8"))["styles"]],
     "controls": lambda r: re.findall(r'^    "(\w+)": Control\(', (r / "lb/vllm_lb/fleet.py").read_text(encoding="utf-8"),
                                      re.M),
-    # How a cluster's GPUs are joined (fleet `clusters.<name>.link`, executors.py): across hosts, then within one.
-    "links": lambda r: (_const(r / "lb/vllm_lb/executors.py", "LINKS_ACROSS_HOSTS")
+    # The one task a load balancer routes (fleet `load_balancers.<name>.task`; catalog.py TASKS).
+    "tasks": lambda r: _const(r / "lb/vllm_lb/catalog.py", "TASKS"),
+    # How a cluster's GPUs are joined (fleet `servers.<name>.link`, executors.py): across hosts (hardware/facts.py
+    # LINKS, the words a type's and a build's `links` speak too), then within one.
+    "links": lambda r: (_const(r / "lb/vllm_lb/hardware/facts.py", "LINKS")
                         + _const(r / "lb/vllm_lb/executors.py", "LINKS_ONE_HOST")),
     "node_gpu_overrides": lambda r: _stems(r, "deploy/standalone", "node-gpu.*.yml", "."),
     "node_engine_overrides": lambda r: _stems(r, "deploy/standalone", "node-engine.*.yml", "."),
@@ -193,11 +216,36 @@ def retired_keys(repo: Path) -> set[str]:
     return set(re.findall(r'"([A-Z][A-Z0-9_]+)"', block))
 
 
-def retired_fleet_keys(repo: Path) -> set[str]:
-    """Every fleet key lb/vllm_lb/fleet.py RETIRED_FLEET_KEYS / RETIRED_CLUSTER_KEYS refuses at boot — read from its
-    source, as `retired_keys` reads config.py's."""
+#: The fleet loader's tables of RETIRED keys (lb/vllm_lb/fleet.py): a whole section's, and a server's.
+RETIRED_FLEET_TABLES = {"RETIRED_FLEET_KEYS": "", "RETIRED_CLUSTER_KEYS": "servers.<cluster>."}
+
+
+def _retired_tables(repo: Path) -> dict[str, tuple[set[str], tuple[int, int]]]:
+    """Each retired table of the fleet loader, read with `ast` (fleet.py imports PyYAML): its keys, and the source
+    lines it spans."""
     src = (repo / "lb/vllm_lb/fleet.py").read_text(encoding="utf-8")
-    return set(re.findall(r'RETIRED_(?:FLEET|CLUSTER)_KEYS = \{"([a-z_]+)"', src))
+    out = {}
+    for node in ast.parse(src).body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id in RETIRED_FLEET_TABLES and isinstance(node.value, ast.Dict)):
+            out[node.targets[0].id] = ({k.value for k in node.value.keys}, (node.lineno, node.end_lineno))
+    missing = sorted(set(RETIRED_FLEET_TABLES) - set(out))
+    if missing:
+        raise Refused(f"lb/vllm_lb/fleet.py: no dict {', '.join(missing)} to read the retired fleet keys from")
+    return out
+
+
+def retired_fleet_keys(repo: Path) -> set[str]:
+    """Every fleet key PATH lb/vllm_lb/fleet.py refuses at boot: a retired section by its name (`clusters`), a server's
+    retired key as `servers.<cluster>.<key>` — a word retired in one place may be live in another
+    (`load_balancers.<name>.default`)."""
+    return {RETIRED_FLEET_TABLES[table] + key for table, (keys, _) in _retired_tables(repo).items() for key in keys}
+
+
+def writes_retired(key: str, retired: set[str]) -> bool:
+    """Does the fleet key path `key` (a question's write, its names as <placeholders>) sit at or under a retired one?"""
+    path = re.sub(r"<[^>]+>", "<cluster>", key)
+    return any(path == r or path.startswith(r + ".") for r in retired)
 
 
 #: The loader's files: fleet.py, and the modules it hands a whole block to (`health:` → health.py `parse_policy`).
@@ -206,11 +254,16 @@ FLEET_LOADERS = ("lb/vllm_lb/fleet.py", "lb/vllm_lb/health.py")
 
 def fleet_keys(repo: Path) -> set[str]:
     """The keys the fleet loader names: every quoted lowercase word in its sources (FLEET_LOADERS: its `_keys` tuples
-    and the key constants are such words) — less the RETIRED ones it names only to refuse them."""
+    and the key constants are such words) — read with the RETIRED tables' own lines left out, so a key the loader
+    names only to refuse is not one."""
     words = set()
+    skip = [span for _, span in _retired_tables(repo).values()]
     for rel in FLEET_LOADERS:
-        words |= set(re.findall(r'"([a-z_][a-z0-9_]*)"', (repo / rel).read_text(encoding="utf-8")))
-    return words - retired_fleet_keys(repo)
+        lines = (repo / rel).read_text(encoding="utf-8").split("\n")
+        if rel == FLEET_LOADERS[0]:
+            lines = [l for n, l in enumerate(lines, 1) if not any(a <= n <= b for a, b in skip)]
+        words |= set(re.findall(r'"([a-z_][a-z0-9_]*)"', "\n".join(lines)))
+    return words
 
 
 # ── reference blueprints: what a cluster's answers may START from (lb/vllm_lb/blueprints.py) ─────────────────────────
@@ -226,21 +279,21 @@ def read_blueprints(repo: Path = REPO) -> dict[str, dict]:
 
 
 def cluster_knobs(repo: Path = REPO) -> list[str]:
-    """The knobs of a cluster Start (blueprints.py CLUSTER_KNOBS, read with `ast`): what `cluster.first_start_settings`
+    """The knobs of a cluster Start (recipes.py CLUSTER_KNOBS, read with `ast`; blueprints.py imports it): what `cluster.first_start_settings`
     may name."""
-    return _const(repo / "lb/vllm_lb/blueprints.py", "CLUSTER_KNOBS")
+    return _const(repo / "lb/vllm_lb/recipes.py", "CLUSTER_KNOBS")
 
 
 def _cluster_cards(answers: dict, cluster: str) -> list[str]:
-    """The card TYPES a cluster serves on, from the answers: each rank's box's serving cards (`box.cards`)."""
-    ranks = (answers.get("cluster.ranks") or {}).get(cluster) or []
+    """The card TYPES a cluster serves on, from the answers: each of its boxes' serving cards (`box.cards`)."""
     cards = answers.get("box.cards") or {}
-    return [c.get("type") for r in ranks if isinstance(r, dict) for c in (cards.get(r.get("box")) or [])
+    return [c.get("type") for box in _rank_boxes(answers, cluster) for c in (cards.get(box) or [])
             if isinstance(c, dict) and c.get("serves") is True]
 
 
 def _rank_boxes(answers: dict, cluster: str) -> list[str]:
-    return [r["box"] for r in (answers.get("cluster.ranks") or {}).get(cluster) or [] if isinstance(r, dict) and "box" in r]
+    """The boxes a cluster runs on, head first (`cluster.boxes`)."""
+    return [b for b in (answers.get("cluster.boxes") or {}).get(cluster) or [] if isinstance(b, str)]
 
 
 def blueprint_problem(bp: dict, control: Any, card_types: list[str], accs: dict[str, dict]) -> str:
@@ -693,11 +746,23 @@ def _check(lib: Library, q: Question, spec: dict, v: Any, eff: dict, where: str)
             return bad(f"must be within {spec.get('min', '-∞')}..{spec.get('max', '∞')}, got {v!r}")
         return None
     if kind == "port":
+        if spec.get("none_ok") is True and v == "none":
+            return None                       # `none`: stated, never omitted (a load balancer with no endpoint)
         return None if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 65535 else bad(f"must be a port 1-65535, got {v!r}")
     if kind == "choice":
         return None if v in (choices or []) else bad(f"{v!r} is not one of {', '.join(map(str, choices or []))} ({src})")
+    if kind == "loose":
+        # A load balancer's walk order: `refuse`, or a list (possibly empty) whose entries are a server or a list of
+        # servers walked as one. Which servers exist and are attached is the gateway loader's check.
+        if v == "refuse":
+            return None
+        if not isinstance(v, list) or any(
+                not (isinstance(e, str) or (isinstance(e, list) and e and all(isinstance(n, str) for n in e)))
+                for e in v):
+            return bad(f"must be `refuse`, or a list whose entries are a server name or a list of them, got {v!r}")
+        return None
     if kind in ("multi", "list"):
-        if not isinstance(v, list) or not v:
+        if not isinstance(v, list) or (not v and spec.get("may_be_empty") is not True):
             return bad(f"must be a non-empty list, got {v!r}")
         twice = sorted({str(x) for x in v if v.count(x) > 1})
         if twice:
@@ -904,7 +969,7 @@ class Plan:
 
     def _fleet(self) -> dict:
         if self.fleet is None:
-            self.fleet = {"boxes": {}, "clusters": {}, "backends": {}}
+            self.fleet = {"boxes": {}, "load_balancers": {}, "servers": {}}
         return self.fleet
 
     def put(self, file: str, key: str, value: Any, q: Question) -> None:
@@ -918,7 +983,7 @@ class Plan:
         # A SCOPE'S OWN LIST written to a container (the boxes, the clusters, the power allowlist) makes one entry per
         # name; the per-instance questions fill each entry.
         names = value if isinstance(value, list) and q.id in self.lib.scopes.values() else None
-        if file == "lb/fleet.yml":
+        if file == "lb/fleet/fleet.yml":
             path = key.split(SEP)
             node = self._fleet()
             if names is not None:
@@ -968,7 +1033,7 @@ class Plan:
         if file in self.docs:
             return (f"# Rendered by deploy/setup/render.py from {sheet_name}: change the answer sheet and re-render.\n"
                     f"# The example next to this file documents it. Never commit it.\n\n" + self.docs[file])
-        if file == "lb/fleet.yml":
+        if file == "lb/fleet/fleet.yml":
             return (f"# Rendered by deploy/setup/render.py from {sheet_name}: change the answer sheet and re-render.\n"
                     f"# What this deployment IS (lb/fleet.example.yml documents every key).\n\n"
                     + miniyaml.dump(self.fleet))
@@ -984,7 +1049,7 @@ class Plan:
         return "\n".join(out) + "\n"
 
     def files(self) -> list[str]:
-        return (["lb/fleet.yml"] if self.fleet is not None else []) + list(self.env) + list(self.docs)
+        return (["lb/fleet/fleet.yml"] if self.fleet is not None else []) + list(self.env) + list(self.docs)
 
 
 def _subst(template: str, scope: str | None, inst: str | None, sheet: Sheet, lib: Library) -> list[tuple[str, str | None]]:
@@ -1019,6 +1084,8 @@ def _derive(rule: str, d: Question, inst: str | None, sheet: Sheet) -> str | Non
                        ("lb.client_network", "docker-compose.clients.yml")):
             if e.get(qid):
                 parts.append(f)
+        if e.get("models.download_dir"):
+            parts.append("docker-compose.fetch.yml")   # the gateway's own fetch writes to the download disk
         return ":".join(parts) if len(parts) > 1 else None
     if rule == "hw_sender_compose":
         parts = ["docker-compose.yml", f"gpu-{e['sender.gpu_kind'][inst]}.yml", "disks.yml"]
@@ -1037,26 +1104,35 @@ def _derive(rule: str, d: Question, inst: str | None, sheet: Sheet) -> str | Non
         return e["box.hostname"][inst]
     if rule == "bench_compose":
         return "docker-compose.yml:subnet.yml"
+    if rule == "classic_control":
+        return "broker"                    # a classic server is the one the broker starts (fleet.py BROKER)
+    if rule == "classic_boxes":
+        return [inst]
     raise Refused(f"no derivation rule {rule!r}")
 
 
 @contextlib.contextmanager
 def _rendered_fleet(plan: Plan, roots: str | None):
-    """The rendered lb/fleet.yml as a file the LB's loader reads, with MODELS_SEARCH_DIRS set to `roots` (the models
-    roots a checkpoint's folder is relative to) while it is read — restored after."""
+    """The rendered lb/fleet/fleet.yml as a file the LB's loader reads, with MODELS_SEARCH_DIRS set to `roots` (the models
+    roots a checkpoint's folder is relative to) and LB_RECIPES_ROOT to the checkout's recipes (RECIPES) while it is
+    read — both restored after. The caller's LB_RECIPES_ROOT is never read: the check is against the library the
+    sheet's choices came from, whatever the shell running the renderer has set."""
+    env = {"LB_RECIPES_ROOT": str(plan.lib.repo / RECIPES)}
+    if roots:
+        env["MODELS_SEARCH_DIRS"] = roots
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "fleet.yml"
         path.write_text(miniyaml.dump(plan.fleet), encoding="utf-8")
-        old = os.environ.get("MODELS_SEARCH_DIRS")
-        if roots:
-            os.environ["MODELS_SEARCH_DIRS"] = roots
+        old = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
         try:
             yield path
         finally:
-            if old is None:
-                os.environ.pop("MODELS_SEARCH_DIRS", None)
-            else:
-                os.environ["MODELS_SEARCH_DIRS"] = old
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
 
 def sizing_problem(cluster: str, model: str, resolution: dict, answer: str | None) -> str:
@@ -1096,7 +1172,7 @@ def _first_starts(plan: Plan, sheet: Sheet, path: Path, fleet) -> None:
         spec = cat.get(model)
         profile = spec.profile(CLUSTER_MODE) if spec is not None else None
         if profile is None:
-            why = cat.absent.get(model) or "its recipe (library/recipes.json) has no cluster launch"
+            why = cat.absent.get(model) or "its recipe (library/recipes/<model-id>/recipe.yml) has no cluster launch"
             plan.errors.append(f"cluster.first_model [{cluster}]: {ref} cannot start on the cluster: {why}")
             continue
         res = profile.resolution
@@ -1114,7 +1190,7 @@ def _first_starts(plan: Plan, sheet: Sheet, path: Path, fleet) -> None:
         # blueprint's or typed) — refused here in the switch's words, not at Phase 4's POST.
         settings = sheet.eff.get("cluster.first_start_settings", {}).get(cluster) or {}
         try:
-            start_checker(fleet.clusters[cluster], cat).check(
+            start_checker(fleet.servers[cluster], cat).check(
                 model_choice=model, uncensored=ref.endswith("@uncensored"),
                 estimated=answer == "start-on-estimate", **settings)
         except (ValueError, TypeError) as exc:
@@ -1158,7 +1234,7 @@ def _loader_check(plan: Plan, sheet: Sheet) -> None:
     try:
         from vllm_lb.fleet import load_fleet
     except ImportError as exc:
-        plan.notes.append(f"lb/fleet.yml was NOT read by the gateway's loader here ({exc.name} is not importable): "
+        plan.notes.append(f"lb/fleet/fleet.yml was NOT read by the gateway's loader here ({exc.name} is not importable): "
                           f"Phase 4 boots it, or re-run in the vllm-lb image — {IN_LB_IMAGE}")
         if sheet.eff.get("cluster.first_model"):
             plan.notes.append("the first Start's resolution (its image from the matrix, measured or not on the "
@@ -1171,9 +1247,10 @@ def _loader_check(plan: Plan, sheet: Sheet) -> None:
         try:
             fleet = load_fleet(path)     # its catalog: the library resolved against THIS fleet's cards and checkpoints
         except ValueError as exc:
-            plan.errors.append(f"lb/fleet.yml: the gateway's loader refuses it: {exc}")
+            plan.errors.append(f"lb/fleet/fleet.yml: the gateway's loader refuses it: {exc}")
             return
-        plan.notes.append("lb/fleet.yml: read and accepted by the gateway's own loader (vllm_lb.fleet.load_fleet)")
+        plan.notes.append(f"lb/fleet/fleet.yml: read and accepted by the gateway's own loader (vllm_lb.fleet.load_fleet), "
+                          f"read against the checkout's recipes ({RECIPES})")
         _first_starts(plan, sheet, path, fleet)
 
 
@@ -1219,7 +1296,15 @@ def build(lib: Library, sheet: Sheet, *, check: bool) -> Plan:
                         node_lines.append((inst, f))
                         continue
                     v = _derive(d.raw["rule"], d, i, sheet)
-                    if v is not None and k_t == "*":
+                    if v is not None and f == "lb/fleet/fleet.yml":
+                        # A fleet key the answers settle without asking: its path filled for this instance.
+                        (key, _), = _subst(re.sub(r"\.(?![^<]*>)", SEP, k_t), d.per, i, sheet, lib)
+                        node = plan._fleet()
+                        *parents, leaf = key.split(SEP)
+                        for seg in parents:
+                            node = node.setdefault(seg, {})
+                        node[leaf] = v
+                    elif v is not None and k_t == "*":
                         plan.docs[f] = v                       # a whole document (a sender's disks.yml)
                     elif v is not None:
                         plan._line(f, k_t, v, d.id)
@@ -1247,7 +1332,7 @@ def _summary(lib: Library, sheet: Sheet, plan: Plan, out: Path) -> str:
     rows += plan.shown
     rows.append(f"FILES ({out}):")
     for f in plan.files():
-        keys = (", ".join(plan.env[f]) if f in plan.env else "boxes, clusters, backends")
+        keys = (", ".join(plan.env[f]) if f in plan.env else "boxes, load_balancers, servers")
         rows.append(f"  {f}: {keys}")
     manual = sorted({w.split(' ', 1)[0].replace(f"<{q.per}>", i)
                      for q in lib.questions if q.raw.get("manual") and q.per and q.id in sheet.eff
@@ -1356,7 +1441,7 @@ def main(argv: list[str] | None = None) -> int:
         p = a.out / f
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text, encoding="utf-8")
-        p.chmod(0o644 if f == "lb/fleet.yml" else 0o600)
+        p.chmod(0o644 if f == "lb/fleet/fleet.yml" else 0o600)
         print(f"wrote {p}")
     return 0
 

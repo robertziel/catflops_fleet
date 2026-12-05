@@ -9,5 +9,5 @@ services:
         reservations:
           devices:
             - driver: nvidia
-              device_ids: ["${EDGE_NODE_GPU:?set in deploy/standalone/.env}"]
+              device_ids: ["${EDGE_NODE_GPU:?set EDGE_NODE_GPU in the node's env file (an --env-file of this compose)}"]
               capabilities: [gpu]

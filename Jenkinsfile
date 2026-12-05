@@ -1,4 +1,4 @@
-// CI: every gate in deploy/ci/gates.sh, each reported to GitHub as its own commit status (`ci/lb`, `ci/power`,
+// CI: every gate in deploy/ci/gates.sh, each reported to GitHub as its own commit status (`ci/lb`, `ci/lb-broker`, `ci/power`,
 // `ci/usage-mcp`, `ci/deploy`, `ci/browser`) whose description is the suite's own count line.
 //
 // Each status's target_url is this build (env.BUILD_URL, from the Jenkins root URL setting), so a status leads to its
@@ -13,7 +13,7 @@
 //
 // Everything real lives in deploy/ci/gates.sh, so any gate reproduces anywhere Docker is.
 
-def GATES = ['lb', 'power', 'usage-mcp', 'deploy', 'browser']
+def GATES = ['lb', 'lb-broker', 'power', 'usage-mcp', 'deploy', 'browser']
 
 pipeline {
   agent { label 'catflops-ci' }

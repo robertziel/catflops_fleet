@@ -66,6 +66,9 @@ NO_GPU = "no box reported its GPU"
 #: One rank's entry when its box sent no GPU reading: a gap, never a zeroed reading.
 NO_GPU_BOX = ("no GPU reading from this box: it could not be asked, nvidia-smi did not answer, or its "
               "GPU telemetry is off")
+#: A box this server does not run on now (a stopped server, or one whose own rank is not there): its GPU reading is the
+#: box's other tenant's, never shown under this server's name (operator 2026-12-04, "stats seem to be fake").
+NOT_THIS_SERVERS = "this server is not running on this box now: its GPU reading belongs to whatever runs there"
 #: What the TFLOP/s and GB/s ARE, stated beside them, because a per-box reading would be natural to
 #: assume on a two-box panel and none exists (module docstring).
 def rates_mean(engine: str | None, modeled: bool = False, flops_modeled: bool = False) -> str:
@@ -369,8 +372,8 @@ def judge(*, gpus: list[dict], tflops_per_gpu: float | None, gbps_per_gpu: float
         "gpu_count": gpu_count,
         # The same two rates for the whole pair, since the engine counts PER GPU and the operator
         # asked about the cluster. Null stays null: a total of an unmeasured rate is not a number.
-        "cluster_tflops": _round(None if compute.rate is None else compute.rate * gpu_count),
-        "cluster_gbps": _round(None if bandwidth.rate is None else bandwidth.rate * gpu_count),
+        "server_tflops": _round(None if compute.rate is None else compute.rate * gpu_count),
+        "server_gbps": _round(None if bandwidth.rate is None else bandwidth.rate * gpu_count),
         "window_s": _round(window_s),
         # Why the window is wider than two probes, when it is: no engine step completed in the last
         # one, so the rates are over the last completed step instead (throughput.engine_perf).

@@ -13,7 +13,7 @@ accelerator: amd-gfx1151
 # node-gpu.rocm.yml) — e.g. a GUI-agent node on the LB's own box (worklog/parallel-clusters.md). PROVEN 2026-10-17: vLLM
 # 0.19.1 (AMD's gfx1151 ROCm build) served a 2B Qwen3-VL on this iGPU; its start memory is below.
 # The pool vLLM measures is NOT the box's free RAM (free_at_start_gib's source), so a unified box's fit is also bounded
-# by the box's own `gpu_ram_max_gib` (fleet.py `_fit`, the unified family's `pool_problem`).
+# by the box's own RAM (`ram_gib`) less the fleet's `memory_free` (fleet.py `_fit`, the unified family's `pool_problem`).
 # tp-rank (ssh) is built for DGX Spark pairs only.
 controls: [local]
 facts:
@@ -26,4 +26,5 @@ facts:
   free_at_start_gib: {value: 119.26, source: "the same line (boot-startcheck.log:58, 2026-10-17T14:00:30Z): 119.26 GiB free at start with the GPU idle (broker-ollama holding no model; GTT used 10,111,516,672 B). NOT the box's RAM: host MemAvailable at that moment was 90.39 GiB (free-before-sc.txt) — hipMemGetInfo on this APU overstates the box's free RAM by ~29 GiB, so vLLM's start check passes fractions the box cannot back: the fleet bounds the pool by the box's gpu_ram_max_gib"}
   mfu_patch_loads: {value: false, source: "measured on a Radeon 8060S box 2026-10-17, rocm/vllm@sha256:394194d36edcf9b36bcb563e143b21b80e64e7d04f33a447b448c0c0c00c04a8: with deploy/standalone/vllm-mfu on PYTHONPATH (replacing the image's own) every Python start that imports vllm runs ROCm's platform detection (offload-arch), which re-enters Python and the sitecustomize again — 2,380 offload-arch processes filled the 24 GiB memcg in ~90 s and were OOM-killed (journalctl -k CONSTRAINT_MEMCG 15:37:06, 15:38:59), no vLLM output at all; `python3 -c print` with it hung under --pids-limit 128 (worklog/parallel-clusters.md, the gui node)"}
   idle_gpu_power_w: {value: null, source: "hwmon power1_average is the whole APU package (CPU + GPU): 69.7 W at gpu_busy_percent 0 on 2026-11-27 — no GPU-only idle figure exists"}
+  links: {value: null, source: "no two-box server of it is recorded on this fleet: it runs as a one-host node its own host applies (deploy/standalone/up.sh node, lb/fleet.amd-node.example.yml), where nothing joins boxes"}
   peak_tflops: {}

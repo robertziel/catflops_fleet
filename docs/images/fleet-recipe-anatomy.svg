@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" role="img" aria-label="Anatomy of a recipe directory, lb/vllm_lb/library/recipes/&lt;model-id&gt;/: written by hand, recipe.yml (the one file the gateway launches from) and CHANGELOG.md; always generated, never edited, README.md, NOTICE (every checkpoint it fetches and its licence), LICENSE, .gitignore and tests/check.sh; generated when the recipe names an engine build, a Dockerfile layered on that build&#x27;s image; generated when a one-box target has tested settings, compose/, targets/&lt;t&gt;.env, .env.example and tests/smoke.sh for a standalone run. python -m vllm_lb.recipe_dirs new scaffolds one, render rewrites the generated files from recipe.yml and the library, and check runs the library check and refuses a missing, extra, stale or non-executable file, a symlink or a CHANGELOG without an entry">
+  <!-- The gateway's palette (lb/vllm_lb/static/gateway.css): page #0d1117, panels #161b22, the mark's silver, cyan and green. -->
+  <defs>
+    <style>
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+      .cap { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; letter-spacing: 1.6px; fill: #8b949e; }
+      .card { fill: #161b22; stroke: #30363d; stroke-width: 1.5; }
+      .opt { fill: #161b22; stroke: #4d5866; stroke-width: 1.5; stroke-dasharray: 6 5; }
+      .group { fill: none; stroke: #4d5866; stroke-width: 1.5; stroke-dasharray: 6 5; }
+      .title { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 19px; fill: #e6edf3; }
+      .ctitle { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 18px; fill: #e6edf3; }
+      .sub { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 15px; fill: #8b949e; }
+      .note { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; fill: #8b949e; }
+      .port { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; fill: #64EBDB; }
+      .route { fill: #1b2129; }
+      .rtext { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; fill: #B1B8C0; }
+      .verb { fill: #7BEE98; }
+      .edge { fill: none; stroke: #5a6572; stroke-width: 1.6; }
+      .hot { fill: none; stroke: #64EBDB; stroke-width: 2; }
+      .ctl { fill: none; stroke: #7BEE98; stroke-width: 1.6; stroke-dasharray: 7 5; }
+      .dash { fill: none; stroke: #5a6572; stroke-width: 1.5; stroke-dasharray: 6 5; }
+      .elabel { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; fill: #8b949e; }
+    </style>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#5a6572"/></marker>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#64EBDB"/></marker>
+    <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#7BEE98"/></marker>
+  </defs>
+
+  <rect width="1600" height="900" rx="16" fill="#0d1117"/>
+  <text x="40" y="50" class="cap">LB/VLLM_LB/LIBRARY/RECIPES/&lt;MODEL-ID&gt;/</text>
+  <rect x="40" y="65" width="820" height="805" rx="6" class="card"/>
+  <text x="60" y="105" class="cap" fill="#7BEE98">WRITTEN BY HAND</text>
+  <rect x="60" y="119" width="780" height="34" rx="3" class="route"/>
+  <text x="72" y="141" class="rtext">recipe.yml</text>
+  <text x="310" y="141" class="note">the launch and its targets: the one file the gateway reads</text>
+  <rect x="60" y="159" width="780" height="34" rx="3" class="route"/>
+  <text x="72" y="181" class="rtext">CHANGELOG.md</text>
+  <text x="310" y="181" class="note"># Changelog and at least one ## entry</text>
+  <text x="60" y="233" class="cap">GENERATED · NEVER EDITED</text>
+  <rect x="60" y="247" width="780" height="34" rx="3" class="route"/>
+  <text x="72" y="269" class="rtext">README.md</text>
+  <text x="310" y="269" class="note">what it serves, targets, run, build, sources, checks</text>
+  <rect x="60" y="287" width="780" height="34" rx="3" class="route"/>
+  <text x="72" y="309" class="rtext">NOTICE</text>
+  <text x="310" y="309" class="note">every checkpoint it fetches and its licence (models.json)</text>
+  <rect x="60" y="327" width="780" height="34" rx="3" class="route"/>
+  <text x="72" y="349" class="rtext">LICENSE</text>
+  <text x="310" y="349" class="note">the recipe files&#x27; own licence (the template&#x27;s)</text>
+  <rect x="60" y="367" width="780" height="34" rx="3" class="route"/>
+  <text x="72" y="389" class="rtext">.gitignore</text>
+  <text x="310" y="389" class="note">the box&#x27;s own .env</text>
+  <rect x="60" y="407" width="780" height="34" rx="3" class="route"/>
+  <text x="72" y="429" class="rtext">tests/check.sh</text>
+  <text x="310" y="429" class="note">recipe_dirs check, run from the gateway&#x27;s image</text>
+  <text x="60" y="481" class="cap">+ WHEN IT NAMES AN ENGINE BUILD</text>
+  <rect x="60" y="495" width="780" height="34" rx="3" class="route"/>
+  <text x="72" y="517" class="rtext">Dockerfile</text>
+  <text x="310" y="517" class="note">a COPY/LABEL layer FROM the build&#x27;s image: no weights</text>
+  <text x="60" y="569" class="cap">+ WHEN A ONE-BOX TARGET HAS TESTED SETTINGS</text>
+  <rect x="60" y="583" width="780" height="34" rx="3" class="route"/>
+  <text x="72" y="605" class="rtext">compose/</text>
+  <text x="310" y="605" class="note">the node&#x27;s compose files, copied from deploy/standalone</text>
+  <rect x="60" y="623" width="780" height="34" rx="3" class="route"/>
+  <text x="72" y="645" class="rtext">targets/&lt;t&gt;.env</text>
+  <text x="310" y="645" class="note">COMPOSE_FILE, the image, the target&#x27;s node lines</text>
+  <rect x="60" y="663" width="780" height="34" rx="3" class="route"/>
+  <text x="72" y="685" class="rtext">.env.example</text>
+  <text x="310" y="685" class="note">every per-box value: model drive, card, port, limits</text>
+  <rect x="60" y="703" width="780" height="34" rx="3" class="route"/>
+  <text x="72" y="725" class="rtext">tests/smoke.sh</text>
+  <text x="310" y="725" class="note">a running standalone answers /v1/models</text>
+  <text x="960" y="50" class="cap">python -m vllm_lb.recipe_dirs</text>
+  <rect x="960" y="65" width="600" height="150" rx="6" class="card"/>
+  <text x="978" y="95" class="title">new &lt;model-id&gt;</text>
+  <text x="978" y="121" class="note">a library model only; refused if the dir exists</text>
+  <text x="978" y="140" class="note">recipe.yml with every key, launch: {} (check refuses</text>
+  <text x="978" y="159" class="note">it until written), CHANGELOG&#x27;s first entry, render</text>
+  <rect x="960" y="255" width="600" height="130" rx="6" class="card"/>
+  <text x="978" y="285" class="title">render &lt;model-id&gt; | --all</text>
+  <text x="978" y="311" class="note">rewrites every generated file from recipe.yml</text>
+  <text x="978" y="330" class="note">and the library; removes a stale one</text>
+  <rect x="960" y="425" width="600" height="225" rx="6" class="card"/>
+  <text x="978" y="455" class="title">check [&lt;root&gt;]</text>
+  <text x="978" y="481" class="note">1 the library check of every recipe (below)</text>
+  <text x="978" y="500" class="note">2 each directory against the standard:</text>
+  <text x="978" y="519" class="note">  missing file → missing, render writes it</text>
+  <text x="978" y="538" class="note">  extra file → not a file of the standard set</text>
+  <text x="978" y="557" class="note">  generated file edited → differs from its render</text>
+  <text x="978" y="576" class="note">  script → not executable · a symlink → refused</text>
+  <text x="978" y="595" class="note">  CHANGELOG → # Changelog + one ## entry</text>
+  <rect x="960" y="690" width="600" height="180" rx="6" class="card"/>
+  <text x="978" y="720" class="title">the library it renders from</text>
+  <text x="978" y="746" class="note">library/models.json · measurements.json</text>
+  <text x="978" y="765" class="note">library/images/&lt;engine&gt;.yml · hardware/types</text>
+  <text x="978" y="784" class="note">deploy/standalone (compose) · recipe_template</text>
+  <text x="978" y="803" class="note"></text>
+  <text x="978" y="822" class="note">LB_RECIPES_ROOT: the shipped root, or a recipes</text>
+  <text x="978" y="841" class="note">repository mounted in, held to the same check</text>
+  <path d="M960 95H860" class="ctl" marker-end="url(#ag)"/>
+  <text x="872" y="87" class="elabel" fill="#7BEE98">scaffolds</text>
+  <path d="M860 136H900V300H960" class="edge" marker-end="url(#a)"/>
+  <text x="908" y="290" class="elabel">reads</text>
+  <path d="M960 350H920V420H860" class="ctl" marker-end="url(#ag)"/>
+  <text x="872" y="440" class="elabel" fill="#7BEE98">writes</text>
+  <path d="M960 540H860" class="dash" marker-end="url(#a)"/>
+  <text x="872" y="530" class="elabel">compares</text>
+  <path d="M1260 690V650" class="edge" marker-end="url(#a)"/>
+  <g transform="translate(60 785)">
+    <path d="M0 8H40" class="ctl"/><text x="52" y="13" class="note">writes files</text>
+    <path d="M0 38H40" class="edge"/><text x="52" y="43" class="note">reads</text>
+    <path d="M0 68H40" class="dash"/><text x="52" y="73" class="note">compares with the render</text>
+  </g>
+</svg>

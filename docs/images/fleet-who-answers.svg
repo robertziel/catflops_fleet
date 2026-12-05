@@ -1,0 +1,156 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1040" viewBox="0 0 1600 1040" role="img" aria-label="Who answers a request, in the order the gateway checks: 1 a model served now by a live attached server of the task goes to every server serving it on any load balancer (translated for a server with translate: [anthropic_messages], 400 protocol_not_served when none answers the path); 2 a live server running an unknown variant of it, or 3 an exact turn, is 400 model_not_served; 4 a name a load balancer claims walks that load balancer&#x27;s loose list; 5 a model the fleet knows but nobody serves is 400 model_not_served naming what would make it answer, never sent loose; 6 an unknown name or no model walks the task&#x27;s default load balancer&#x27;s loose list, or is 400 model_required without one. The loose walk takes the first entry with a ready server; the choice prefers the shallowest queue, and a connect failure before delivery penalises the backend and tries the next">
+  <!-- The gateway's palette (lb/vllm_lb/static/gateway.css): page #0d1117, panels #161b22, the mark's silver, cyan and green. -->
+  <defs>
+    <style>
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+      .cap { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; letter-spacing: 1.6px; fill: #8b949e; }
+      .card { fill: #161b22; stroke: #30363d; stroke-width: 1.5; }
+      .opt { fill: #161b22; stroke: #4d5866; stroke-width: 1.5; stroke-dasharray: 6 5; }
+      .group { fill: none; stroke: #4d5866; stroke-width: 1.5; stroke-dasharray: 6 5; }
+      .title { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 19px; fill: #e6edf3; }
+      .ctitle { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 18px; fill: #e6edf3; }
+      .sub { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 15px; fill: #8b949e; }
+      .note { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; fill: #8b949e; }
+      .port { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; fill: #64EBDB; }
+      .route { fill: #1b2129; }
+      .rtext { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; fill: #B1B8C0; }
+      .verb { fill: #7BEE98; }
+      .edge { fill: none; stroke: #5a6572; stroke-width: 1.6; }
+      .hot { fill: none; stroke: #64EBDB; stroke-width: 2; }
+      .ctl { fill: none; stroke: #7BEE98; stroke-width: 1.6; stroke-dasharray: 7 5; }
+      .dash { fill: none; stroke: #5a6572; stroke-width: 1.5; stroke-dasharray: 6 5; }
+      .elabel { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; fill: #8b949e; }
+    </style>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#5a6572"/></marker>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#64EBDB"/></marker>
+    <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#7BEE98"/></marker>
+  </defs>
+
+  <rect width="1600" height="1040" rx="16" fill="#0d1117"/>
+
+  <!-- THE REQUEST -->
+  <text x="40" y="40" class="cap">IN ORDER</text>
+  <rect x="40" y="55" width="520" height="64" rx="6" class="card"/>
+  <text x="58" y="85" class="ctitle">request</text>
+  <text x="58" y="111" class="note">task from the path · model from the body</text>
+  <path d="M290 119V150" class="edge" marker-end="url(#a)"/>
+
+  <!-- 1 served now -->
+  <rect x="40" y="150" width="520" height="64" rx="6" class="card"/>
+  <text x="58" y="180" class="ctitle">1 · served now?</text>
+  <text x="58" y="206" class="note">by a live server of the task, attached to an LB</text>
+  <rect x="640" y="150" width="460" height="170" rx="6" class="card"/>
+  <text x="658" y="180" class="title">NAMED</text>
+  <text x="658" y="206" class="note">every server serving it, on any load balancer</text>
+  <text x="658" y="225" class="note">answers the path&#x27;s protocol → may take it</text>
+  <text x="658" y="244" class="note">translate: [anthropic_messages] → /v1/messages</text>
+  <text x="658" y="263" class="note">sent as /v1/chat/completions, and back</text>
+  <text x="658" y="282" class="note">none answers → 400 protocol_not_served</text>
+  <text x="658" y="301" class="note">only one still launching it → wait for it</text>
+  <path d="M560 182.0H640" class="hot" marker-end="url(#ah)"/>
+  <text x="572" y="172.0" class="elabel">yes</text>
+
+  <!-- 2 unknown variant -->
+  <path d="M290 214V350" class="edge" marker-end="url(#a)"/>
+  <text x="300" y="280" class="elabel">no</text>
+  <rect x="40" y="350" width="520" height="64" rx="6" class="card"/>
+  <text x="58" y="380" class="ctitle">2 · unknown variant?</text>
+  <text x="58" y="406" class="note">a live server runs one of the named model</text>
+  <rect x="640" y="350" width="460" height="64" rx="6" class="card" stroke="#4d5866"/>
+  <text x="658" y="380" class="title" fill="#B1B8C0">400 model_not_served</text>
+  <text x="658" y="404" class="note">name its served name, or start it here</text>
+  <path d="M560 382.0H640" class="dash" marker-end="url(#a)"/>
+  <text x="572" y="372.0" class="elabel">yes</text>
+
+  <!-- 3 exact -->
+  <path d="M290 414V450" class="edge" marker-end="url(#a)"/>
+  <text x="300" y="438" class="elabel">no</text>
+  <rect x="40" y="450" width="520" height="64" rx="6" class="card"/>
+  <text x="58" y="480" class="ctitle">3 · exact turn?</text>
+  <text x="58" y="506" class="note">served as named or not at all</text>
+  <rect x="640" y="450" width="460" height="64" rx="6" class="card" stroke="#4d5866"/>
+  <text x="658" y="480" class="title" fill="#B1B8C0">400 model_not_served</text>
+  <text x="658" y="504" class="note">live: the models served now</text>
+  <path d="M560 482.0H640" class="dash" marker-end="url(#a)"/>
+  <text x="572" y="472.0" class="elabel">yes</text>
+
+  <!-- 4 claimed -->
+  <path d="M290 514V550" class="edge" marker-end="url(#a)"/>
+  <text x="300" y="538" class="elabel">no</text>
+  <rect x="40" y="550" width="520" height="64" rx="6" class="card"/>
+  <text x="58" y="580" class="ctitle">4 · claimed?</text>
+  <text x="58" y="606" class="note">by a load balancer&#x27;s names: exact, or prefix*</text>
+  <path d="M560 582.0H1180" class="hot" marker-end="url(#ah)"/>
+  <text x="572" y="572.0" class="elabel">yes · LOOSE on the claiming LB</text>
+
+  <!-- 5 known, unserved -->
+  <path d="M290 614V650" class="edge" marker-end="url(#a)"/>
+  <text x="300" y="638" class="elabel">no</text>
+  <rect x="40" y="650" width="520" height="64" rx="6" class="card"/>
+  <text x="58" y="680" class="ctitle">5 · known, served by nobody?</text>
+  <text x="58" y="706" class="note">a catalog model, a variant, a name a server runs</text>
+  <rect x="640" y="650" width="460" height="130" rx="6" class="card" stroke="#4d5866"/>
+  <text x="658" y="680" class="title" fill="#B1B8C0">400 model_not_served</text>
+  <text x="658" y="704" class="note">can run it → start it</text>
+  <text x="658" y="723" class="note">serves it, no load balancer → attach it</text>
+  <text x="658" y="742" class="note">no server can run it · no such variant</text>
+  <text x="658" y="761" class="note">never sent loose: a substitution</text>
+  <path d="M560 682.0H640" class="dash" marker-end="url(#a)"/>
+  <text x="572" y="672.0" class="elabel">yes</text>
+
+  <!-- 6 anything else -->
+  <path d="M290 714V820" class="edge" marker-end="url(#a)"/>
+  <text x="300" y="770" class="elabel">no</text>
+  <rect x="40" y="820" width="520" height="64" rx="6" class="card"/>
+  <text x="58" y="850" class="ctitle">6 · anything else</text>
+  <text x="58" y="876" class="note">an unknown name, or no model</text>
+  <rect x="640" y="820" width="460" height="64" rx="6" class="card"/>
+  <text x="658" y="850" class="ctitle">task&#x27;s default LB?</text>
+  <path d="M560 852.0H640" class="edge" marker-end="url(#a)"/>
+  <rect x="640" y="910" width="460" height="64" rx="6" class="card" stroke="#4d5866"/>
+  <text x="658" y="940" class="title" fill="#B1B8C0">400 model_required</text>
+  <text x="658" y="964" class="note">no default LB: name a live model</text>
+  <path d="M870 884V910" class="dash" marker-end="url(#a)"/>
+  <text x="880" y="902" class="elabel">no</text>
+  <path d="M1100 852.0H1180" class="hot" marker-end="url(#ah)"/>
+  <text x="1112" y="842.0" class="elabel">yes</text>
+
+  <!-- LOOSE and CHOOSE -->
+  <rect x="1180" y="520" width="380" height="400" rx="6" class="card"/>
+  <text x="1198" y="550" class="title">LOOSE on an LB</text>
+  <text x="1198" y="576" class="note">walk its loose list, in order</text>
+  <text x="1198" y="595" class="note">a server is skipped, and said, unless</text>
+  <text x="1198" y="614" class="note">it answers the protocol: natively or</text>
+  <text x="1198" y="633" class="note">by its translate opt-in</text>
+  <text x="1198" y="652" class="note">the first entry with a READY server</text>
+  <text x="1198" y="671" class="note">takes it, with every server of the</text>
+  <text x="1198" y="690" class="note">LB declaring the same model</text>
+  <text x="1198" y="709" class="note"></text>
+  <text x="1198" y="728" class="note">loose: refuse → 400 model_required</text>
+  <text x="1198" y="747" class="note">none ready → wait for the listed</text>
+  <text x="1198" y="766" class="note">servers, then 503 with the reason</text>
+  <text x="1198" y="785" class="note"></text>
+  <text x="1198" y="804" class="note">a server outside the list is</text>
+  <text x="1198" y="823" class="note">never used</text>
+  <rect x="1180" y="150" width="380" height="260" rx="6" class="card"/>
+  <text x="1198" y="180" class="title">choose</text>
+  <text x="1198" y="206" class="note">shallowest queue first</text>
+  <text x="1198" y="225" class="note">penalised servers only when</text>
+  <text x="1198" y="244" class="note">nothing else is left</text>
+  <text x="1198" y="263" class="note"></text>
+  <text x="1198" y="282" class="note">connect fails before delivery →</text>
+  <text x="1198" y="301" class="note">penalise (LB_PENALTY_S), next</text>
+  <text x="1198" y="320" class="note">3 × 5xx in a row → penalise</text>
+  <text x="1198" y="339" class="note">after the headers: streamed;</text>
+  <text x="1198" y="358" class="note">a failure ends the stream</text>
+  <path d="M1100 200H1180" class="hot" marker-end="url(#ah)"/>
+  <path d="M1370 520V410" class="hot" marker-end="url(#ah)"/>
+  <g transform="translate(1180 975)">
+    <path d="M0 8H40" class="hot"/><text x="52" y="13" class="note">may answer</text>
+    <path d="M0 38H40" class="dash"/><text x="52" y="43" class="note">refused</text>
+  </g>
+  <g transform="translate(40 990)">
+    <path d="M0 8H40" class="edge"/><text x="52" y="13" class="note">no: the next check</text>
+  </g>
+</svg>

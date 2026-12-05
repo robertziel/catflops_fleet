@@ -45,7 +45,7 @@ def served():
 
     def make() -> tuple[Proxy, Hub, FakeBackend]:
         fake = FakeBackend()
-        cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", fake.url),), listen_host="127.0.0.1",
+        cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", fake.url),), listen_host="127.0.0.1",
                      listen_port=0, connect_timeout_s=2.0, first_byte_timeout_s=20.0,
                      stall_timeout_s=10.0, admission_wait_s=0)
         hub = Hub(cfg)

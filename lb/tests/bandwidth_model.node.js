@@ -57,7 +57,7 @@ function sat(model, rate) {
   return { verdict: 'busy — no ceiling measured', because: 'x', headroom: null, sm_fill_pct: 96,
     sm_fill_means: 'x', compute: split({ rate: 126.4, peak: null, pct: null, why: null, peak_precision: null }),
     bandwidth: split({ rate, peak: 273, pct: Math.round(rate / 2.73 * 10) / 10, why: null }),
-    bandwidth_model: model, per_gpu: true, gpu_count: 2, cluster_tflops: 252.8, cluster_gbps: rate * 2,
+    bandwidth_model: model, per_gpu: true, gpu_count: 2, server_tflops: 252.8, server_gbps: rate * 2,
     window_s: 5, window_widened: null, rates_from: 'box-a', rates_means: 'means', boxes: [],
     sm_fill_gap_pts: null, history: {}, network: { rate: null, peak: null, pct: null, why: 'x' }, cores: null };
 }

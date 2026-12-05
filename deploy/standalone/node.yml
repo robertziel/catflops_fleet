@@ -11,31 +11,31 @@
 # ITS OWN COMPOSE PROJECT (EDGE_NODE_PROJECT, the server file's): two nodes on one box — a chat node and a speech one,
 # each its own server file and applier — are two projects; in one, `up -d node` of either would recreate the other.
 # A standalone server whose LB, gates and chat are docker-compose.yml's names that file's project (vllm-standalone).
-name: "${EDGE_NODE_PROJECT:?set in deploy/standalone/.env: the node's compose project}"
+name: "${EDGE_NODE_PROJECT:?set EDGE_NODE_PROJECT in the node's env file (an --env-file of this compose): the node's compose project}"
 services:
   node:
-    image: "${EDGE_NODE_IMAGE:?set in deploy/standalone/.env}"
-    container_name: "${EDGE_NODE_NAME:?set in deploy/standalone/.env}"
+    image: "${EDGE_NODE_IMAGE:?set EDGE_NODE_IMAGE in the node's env file (an --env-file of this compose)}"
+    container_name: "${EDGE_NODE_NAME:?set EDGE_NODE_NAME in the node's env file (an --env-file of this compose)}"
     restart: unless-stopped
     ipc: host
     # BOUNDED on a box others share (the LB, the broker): the box's `node_limits` in the fleet file, rendered
     # by node-env — memory with NO swap (memswap = mem), CPUs, processes. No default: unset, compose stops and names it.
     # (On an APU the GPU pool, GTT, is not charged to the memcg: `mem_limit` bounds the processes, the fleet's
-    # gpu_ram_max_gib the pool.)
-    mem_limit: "${EDGE_NODE_MEMORY:?set in deploy/standalone/.env (node-env renders it from the box's node_limits)}"
-    memswap_limit: "${EDGE_NODE_MEMORY:?set in deploy/standalone/.env (node-env renders it from the box's node_limits)}"
-    cpus: "${EDGE_NODE_CPUS:?set in deploy/standalone/.env (node-env renders it from the box's node_limits)}"
-    pids_limit: "${EDGE_NODE_PIDS_LIMIT:?set in deploy/standalone/.env (node-env renders it from the box's node_limits)}"
+    # memory_free the pool: the box's RAM less what it keeps free.)
+    mem_limit: "${EDGE_NODE_MEMORY:?set EDGE_NODE_MEMORY in the node's env file (an --env-file of this compose; node-env renders it from the box's node_limits)}"
+    memswap_limit: "${EDGE_NODE_MEMORY:?set EDGE_NODE_MEMORY in the node's env file (an --env-file of this compose; node-env renders it from the box's node_limits)}"
+    cpus: "${EDGE_NODE_CPUS:?set EDGE_NODE_CPUS in the node's env file (an --env-file of this compose; node-env renders it from the box's node_limits)}"
+    pids_limit: "${EDGE_NODE_PIDS_LIMIT:?set EDGE_NODE_PIDS_LIMIT in the node's env file (an --env-file of this compose; node-env renders it from the box's node_limits)}"
     ports:
-      - "${EDGE_NODE_PUBLISH:?set in deploy/standalone/.env}:8000"
+      - "${EDGE_NODE_PUBLISH:?set EDGE_NODE_PUBLISH in the node's env file (an --env-file of this compose)}:8000"
     volumes:
-      - "${EDGE_MODELS_DIR:?set in deploy/standalone/.env}:/models:ro"
+      - "${EDGE_MODELS_DIR:?set EDGE_MODELS_DIR in the node's env file (an --env-file of this compose)}:/models:ro"
       # tp-rank's MFU byte-size patch is NOT here: node-mfu.<EDGE_NODE_MFU_PATCH>.yml mounts and sets it only for a
       # checkpoint whose quant method needs it (node-env renders the value from the catalog row) — a PYTHONPATH of
       # ours replaces the image's own, and under ROCm the patch's sitecustomize recursed until OOM (2026-10-17).
     environment:
       # the engine's niceness (the box's node_limits.nice): below the LB when a cold compile takes every core
-      EDGE_NODE_NICE: "${EDGE_NODE_NICE:?set in deploy/standalone/.env (node-env renders it from the box's node_limits)}"
+      EDGE_NODE_NICE: "${EDGE_NODE_NICE:?set EDGE_NODE_NICE in the node's env file (an --env-file of this compose; node-env renders it from the box's node_limits)}"
     networks: [node]
     # THE SERVER IT RUNS — its entrypoint, command and the variables only it reads — is node-engine.<EDGE_NODE_ENGINE>.yml's.
     # HOW THE CONTAINER ATTACHES THE CARD is not here: it is the card type's `gpu_runtime` (lb/vllm_lb/hardware),
@@ -46,5 +46,5 @@ services:
 
 networks:
   node:
-    name: "${EDGE_NODE_NETWORK:?set in deploy/standalone/.env}"
+    name: "${EDGE_NODE_NETWORK:?set EDGE_NODE_NETWORK in the node's env file (an --env-file of this compose)}"
     external: true

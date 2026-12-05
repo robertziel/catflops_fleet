@@ -33,7 +33,7 @@
   <!-- DEPLOYMENT -->
   <rect x="40" y="80" width="370" height="200" rx="6" class="card"/>
   <text x="58" y="110" class="ctitle">Your fleet file</text>
-  <text x="190" y="110" class="note">lb/fleet.yml · gitignored</text>
+  <text x="190" y="110" class="note">lb/fleet/fleet.yml · gitignored</text>
   <rect x="58" y="126" width="334" height="26" rx="4" class="route"/>
   <text x="68" y="144" class="val">boxes.&lt;name&gt;.cards[]</text>
   <rect x="58" y="158" width="334" height="26" rx="4" class="route"/>
