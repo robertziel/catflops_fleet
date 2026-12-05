@@ -123,6 +123,9 @@ class Hub:
         #: on every tag write — in each snapshot (`extra["default_tags"]`), so every routing question reads the same.
         self.default_tags: dict[str, str] = {}
         self.default_tags_error = ""
+        #: THE RECORDED CONTEXT WINDOWS (lb_window.WindowRecords): (load balancer, model) -> Window, set by the proxy on
+        #: every record write — in each snapshot (`extra["window_records"]`), so every routing question reads the same.
+        self.window_records: dict = {}
         #: Per server: was its view last SEEN holding (observed, not off) — kept across a later `unknown`, cleared by
         #: `off` (`set_cluster`). An `unknown` that hides what was seen holding still holds (ClusterRun.holding).
         self.seen_holding: dict[str, bool] = {}
@@ -244,10 +247,16 @@ class Hub:
                        # their engines may run, so "a cluster is wanted" counts them (Snapshot.cluster_wanted).
                        "wanted_off_run": list(self.wanted_off_run),
                        "default_tags": dict(self.default_tags),
-                       "default_tags_error": self.default_tags_error},
+                       "default_tags_error": self.default_tags_error,
+                       "window_records": dict(self.window_records)},
             )
 
     # ── writes ─────────────────────────────────────────────────────────────
+
+    def set_window_records(self, records: dict) -> None:
+        """The recorded windows routing holds each (load balancer, model) to (lb_window.WindowRecords)."""
+        with self._lock:
+            self.window_records = dict(records)
 
     def set_default_tags(self, tags: dict[str, str], error: str = "") -> None:
         """The tagged default models now (default_model.DefaultTags.tags) and why the tag file could not be read
@@ -466,6 +475,15 @@ class Hub:
             b = self._by_url[url]
             prev_depth = b.waiting + max(b.running, b.inflight)
             new_at = fields.get("last_probe_at")
+            started = scrape.get("process_start_time") if isinstance(scrape, dict) else None
+            if isinstance(started, (int, float)) and not isinstance(started, bool):
+                # WHEN ITS ENGINE STARTED (Backend.engine_started_at), off its own /metrics: a fact of the process
+                fields["engine_started_at"] = float(started)
+            elif isinstance(scrape, dict) or fields.get("live") is False:
+                # a /metrics READ that states no process start, or the server down: the old process's start is
+                # nobody's now — never carried onto whatever answers next. A probe whose /metrics was not read
+                # (scrape None while live) keeps it: a missed scrape is not a new process.
+                fields["engine_started_at"] = None
             for k, v in fields.items():
                 setattr(b, k, v)
             if "max_model_len" in fields:                   # a /v1/models read: the window it STATED

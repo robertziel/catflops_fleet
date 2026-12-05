@@ -59,7 +59,7 @@ def stack():
                     _lease_other(hub)
         if other:
             o = hub.backend_for(other.url)
-            o.live, o.served_models, o.waiting = True, tuple(other.served), 1
+            o.live, o.served_models, o.waiting, o.max_model_len = True, tuple(other.served), 1, other.max_model_len
         proxy = Proxy(cfg, hub)
         proxy.start()
         created.append(proxy)

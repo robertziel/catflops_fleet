@@ -46,7 +46,7 @@ import time
 import urllib.parse
 
 from vllm_lb import inventory as inv
-from vllm_lb import placement, router
+from vllm_lb import lb_window, placement, router
 from vllm_lb.causes import kind_of
 
 
@@ -93,6 +93,10 @@ def document(proxy) -> dict:
         lit = any(p.lit for p in places)
         # a place a Start may go past (inform.py: a box other servers hold) is offered too, its `warning` said
         open_ = [p for p in places if p.lit and (not p.reason or p.overridable)]
+        # A PLACE THAT CANNOT HOLD THE WINDOW of the load balancer a drop joins (lb_window.py) is greyed with why —
+        # said in the run / scale modal before anyone presses it (the drop itself is refused 409 the same way)
+        unfit = _window_unfit(proxy, recipe, open_)
+        open_ = [p for p in open_ if id(p) not in unfit]
         fitting = [p for p in places if p.fits and p.target is not None and p.reason]
         # grey: a fitting place's reason; else the first place's true misfit (placement.why_not), else what it needs
         reason = "" if lit else (fitting[0].reason if fitting
@@ -103,8 +107,8 @@ def document(proxy) -> dict:
             "size_gib": _value(row.get("size_gib")), "lit": lit,
             "reason": reason, "kind": kind_of(reason), "targets": targets,
             "placements": [{**p.view(), "span": _span(recipe, p)} for p in open_],
-            "blocked": [{"target": p.target, "boxes": list(p.boxes), "span": _span(recipe, p), "reason": p.reason,
-                         "kind": p.kind}
+            "blocked": [{"target": p.target, "boxes": list(p.boxes), "span": _span(recipe, p),
+                         "reason": unfit.get(id(p), p.reason), "kind": lb_window.UNFIT if id(p) in unfit else p.kind}
                         for p in places if p not in open_]})
     return {"gateway": fleet.gateway,
             "groups": [{"name": g.name, "link": g.link, "root": g.name == fleet.root_group,
@@ -141,6 +145,42 @@ def _span(recipe, p) -> int | None:
     boxes | 1 box each" switch groups places by it. None for a place with no target (nothing to count)."""
     t = recipe.targets.get(p.target) if p.target is not None else None
     return None if t is None else t.boxes
+
+
+def _window_unfit(proxy, recipe, places) -> dict:
+    """{id(place): why} for each of `places` that cannot hold the established window of the load balancer a drop of
+    `recipe` joins — its task's default (what the board's "+" sends) — at its target (lb_window.recipe_problem, the
+    drop's own check); {} when that load balancer holds none. Remembered by every input: `_UNFIT`."""
+    if proxy.routes is None or not places:
+        return {}
+    task = proxy.servers_api._task(recipe)
+    lb = next((n for n, x in proxy.routes.load_balancers.items() if x.task == task and x.default), None)
+    a = proxy._assess_lb(lb, recipe.model) if lb is not None else None
+    if a is None or a.window is None:
+        return {}
+    fleet, out = proxy.run.cfg.fleet, {}
+    for p in places:
+        def judge(p=p):
+            try:
+                server = placement.candidate(fleet, f"{recipe.name}-new", recipe, recipe.targets[p.target],
+                                             list(p.boxes), fleet.box_groups[p.group], load_balancer=lb,
+                                             catalog=proxy.catalog)
+            except ValueError as exc:
+                return str(exc)                 # the drop is refused the same way: said here, never passed
+            return lb_window.recipe_problem(server, lb, a.window.tokens)
+        group = fleet.box_groups.get(p.group)
+        # keyed by everything judged — the recipe's and its catalog row's CONTENTS too (an edited recipe or row is a
+        # new verdict; a name alone would serve the old one)
+        why = _UNFIT.get(lb_window.Verdicts.key(recipe.model, p.target, tuple(p.boxes), a.window.tokens, lb, group,
+                                                [fleet.boxes.get(b) for b in p.boxes], recipe,
+                                                proxy.catalog.get(recipe.model) if proxy.catalog else None), judge)
+        if why:
+            out[id(p)] = why + f" (established by {a.window.server})"
+    return out
+
+
+#: why a drop cannot hold a window, by everything judged (recipe, target, boxes and their facts, window) — bounded
+_UNFIT = lb_window.Verdicts()
 
 
 def _places(proxy, rid: str, recipe) -> list:
@@ -193,6 +233,9 @@ def _servers(proxy) -> list[dict]:
     rows = _rows()
     backends = hub.backends()
     snap = hub.snapshot()
+    # the router's own table and candidates: each load balancer's established window is read from them (lb_window.py)
+    table, cands = router.table_of(run.cfg, proxy.catalog, snap.backends), router.candidates(snap, run.cfg, proxy.catalog)
+    memo: dict = {}                                     # one board read: each load balancer's pending, once
 
     def spoken(b) -> list[str] | None:
         """The API families a server answers (router.protocols_of) — what a load balancer's endpoint can relay to it;
@@ -218,7 +261,11 @@ def _servers(proxy) -> list[dict]:
                                     else getattr(routed.get(s.name), "ref", None))),
                     "task": getattr(routed.get(s.name), "task", None),
                     "memory_gib": _memory(view, s), "busy": _busy(head), "seats": view.get("max_depth"),
-                    "removing_at": api.removing_at(s.name), "protocols": spoken(head), **_may(api, s.name)})
+                    "removing_at": api.removing_at(s.name), "protocols": spoken(head),
+                    # ITS LOAD BALANCER'S ESTABLISHED WINDOW, who holds it, the one it serves (lb_window.py): a live
+                    # server off it is not routed to — `problem` says both numbers, the grid draws it in its cell
+                    "window": proxy._server_window(s.name, attached.get(s.name, s.load_balancer), snap, table, cands, memo),
+                    **_may(api, s.name)})
     for b in fleet.backends.values():
         live = next((x for x in backends if x.url == b.url), None)
         out.append({"name": b.name, "label": None, "recipe": None, "target": None, "control": "broker",
@@ -229,6 +276,7 @@ def _servers(proxy) -> list[dict]:
                     **_model(rows, getattr(routed.get(b.name), "ref", None)),
                     "task": getattr(routed.get(b.name), "task", None), "memory_gib": None, "busy": _busy(live),
                     "seats": run.cfg.vllm_max_depth, "removing_at": None, "protocols": spoken(live),
+                    "window": proxy._server_window(b.name, attached.get(b.name, b.load_balancer), snap, table, cands, memo),
                     **_may(api, b.name)})
     return out
 

@@ -3131,6 +3131,8 @@ function memoryProblem(boxes) {
  *  field shows: "running 8 · pending 16 after restart" once a restart is stored, "running 8" beside an edit
  *  not sent yet. `model` is the picker's, which the default follows; pending is the STORED switch's. */
 function fieldNote(c, key, model, on) {
+  // An attached server's context is its load balancer's (lb_window.py, `lockWindow`): that is the note, nothing else.
+  if (key === 'max_model_len' && lbWindowOf(c)) return esc(windowNote(lbWindowOf(c)));
   const bits = [];
   if (key === 'model_choice') {
     const own = modelDefaultNote(c, model);
@@ -3250,6 +3252,7 @@ function drawClusterSettings(c, s) {
     if (Number.isInteger(current)) ctx.value = String(current);
   }
   if (pristine(ctx) && Number.isInteger(current)) ctx.value = String(current);
+  lockWindow(c);
 
   renderKnobs(c, editable, model);
   [seqs, $('cluster-batched')].forEach((el) => el && syncCustom(el));
@@ -3347,6 +3350,35 @@ function observedSource(c, key, nodeValue) {
   if (ck.verdict === 'agrees') return { value: nodeValue, note: 'node = fleet', warn: '' };
   if (ck.verdict === 'mismatch') return { value: nodeValue, note: 'node', warn: `≠ fleet ${declaredText(key, ck.fleet)}` };
   return { value: ck.fleet, note: DECLARED_BY_FLEET, warn: '' };
+}
+
+/** THE (LOAD BALANCER, MODEL)'S WINDOW (lb_window.py): its recorded window for the model this server serves — a start
+ *  of this one runs exactly it — `c.window` ({load_balancer, model, context_length, established_by, serves, problem},
+ *  /lb/status) with a number; null when none is held for its model (its own applies), detached, or transcription. */
+const lbWindowOf = (c) => ((c || {}).window && isNum(c.window.context_length) ? c.window : null);
+/** Whose window it is: "load balancer chat's window · from inkling2". */
+const windowNote = (w) => `load balancer ${w.load_balancer}'s window${w.established_by ? ` · from ${w.established_by}` : ''}`;
+/** The context field of an attached server: read-only at its load balancer's window, the note naming whose it is, the
+ *  warning the routing refusal's own words when the server serves another. Its one option CARRIES the window, so a Start
+ *  sends exactly it. False when the server holds its own window (nothing locked). */
+function lockWindow(c) {
+  const w = lbWindowOf(c);
+  const el = $('cluster-context');
+  if (!w || !el) return false;
+  el.disabled = true;
+  delete el.dataset.dirty;
+  delete el.dataset.choices;
+  painted.delete(el);
+  paint(el, `<option value="${esc(String(w.context_length))}" selected>${esc(fmtInt(w.context_length))}</option>`);
+  el.value = String(w.context_length);
+  const custom = customOf(el);
+  if (custom) custom.hidden = true;
+  const n = $('cluster-context-note');
+  if (n) { paint(n, esc(windowNote(w))); n.hidden = false; }
+  const warn = $('cluster-context-warn');
+  if (warn && w.problem) paint(warn, esc(w.problem));
+  if (warn) warn.hidden = !w.problem;
+  return true;
 }
 
 /** A one-host node's field nobody moves here: its one value shown, locked, its note the source, its warning
@@ -3536,6 +3568,8 @@ function localFields(c) {
 }
 /** `key` as the operator has it on screen: the field's value once edited, else the wish's. */
 function localShown(c, key) {
+  // An attached server's window is its load balancer's (lb_window.py): shown, sent and priced at exactly it.
+  if (key === 'max_model_len' && lbWindowOf(c)) return lbWindowOf(c).context_length;
   // An LB that publishes no KV dtype choices takes no kv_cache_dtype: nothing to show, nothing sent.
   if (key === 'kv_cache_dtype' && !takesKnob(c, key)) return undefined;
   const f = LOCAL_FIELDS.find((x) => x.key === key);
@@ -3766,6 +3800,7 @@ function renderLocalSettings(c, s) {
     source, listening);
   editField('cluster-context', CONTEXT_PRESETS.filter((v) => v <= maxLen), localShown(c, 'max_model_len'), fmtInt,
     source + nodeSays('max_model_len', e.max_model_len), listening);
+  lockWindow(c);
   editField('cluster-util', UTIL_PRESETS, localShown(c, 'gpu_memory_utilization'), (v) => Number(v).toFixed(2),
     source + nodeSays('gpu_memory_utilization', e.gpu_memory_utilization), listening);
   // The prefill budget (vLLM's --max-num-batched-tokens): vLLM's own default, or a step no smaller than the seats
@@ -5700,6 +5735,8 @@ function gridCellHead(s, row, box, heads) {
   // that can only say "Not answering" while the server downloads, loads or failed (operator 2026-12-05)
   const srv = head && B && Array.isArray(B.servers) ? B.servers.find((x) => x.name === head.server) : null;
   if (srv && typeof bgServing === 'function' && !bgServing(srv)) return null;
+  // OFF ITS LOAD BALANCER'S WINDOW (lb_window.py): not routed to — the pill says why, never a card that looks in use
+  if (srv && typeof bgOffWindow === 'function' && bgOffWindow(srv)) return null;
   return head;
 }
 

@@ -742,3 +742,30 @@ def test_a_switch_refused_after_the_pricing_takes_back_what_the_post_started(gat
     g.off("flash-next")
     g.tick()
     assert "flash-next" not in g.fleet()["servers"], "gone once off"
+
+
+# ── the load balancer's window (lb_window.py): a scale that cannot hold it is refused before anything is written ─────
+
+DEEPSEEK = "deepseek-v4-flash-nvfp4"     # its 2x-gb10 target was run at 131,072 (recipe.yml targets.2x-gb10.settings)
+
+
+def test_a_drop_whose_target_was_never_run_at_the_established_window_is_refused_409_writing_nothing(gateway):
+    """chat's window for a model is what its live servers of that model report (lb_window.py): the pair, live serving
+    that model at 262,144."""
+    from vllm_lb import recipes
+    from vllm_lb.placement import image_of
+    g = gateway(HEADS)
+    pair = next(b for b in g.hub.backends() if b.cluster == "pair")
+    g.hub.update_backend(pair.url, live=True, served_models=(DEEPSEEK,), max_model_len=262144)
+    tag, item, _ = image_of(recipes.library()[DEEPSEEK], recipes.library()[DEEPSEEK].targets["2x-gb10"], pins(g.tmp_path))
+    for b in ("node-1", "node-2"):
+        stock(g.tmp_path, b, {tag: {"id": "sha256:" + "b" * 64, "bytes": 1}}, image=(tag, item))
+    before = g.fleet()
+    status, body = g.call("POST", "/lb/servers", {"recipe": DEEPSEEK, "group": "pair"})
+    assert status == 409, body
+    err = body["error"]
+    assert err["type"] == "context_window_unfit"
+    assert (err["load_balancer"], err["context_length"], err["established_by"]) == ("chat", 262144, "pair")
+    assert "cannot run load balancer chat's context window of 262,144 tokens" in err["message"]
+    assert f"recipe {DEEPSEEK} was run at 131,072 on 2x-gb10" in err["message"] and "what fits there: 131,072" in err["message"]
+    assert g.fleet() == before, "nothing written"

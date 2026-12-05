@@ -268,7 +268,7 @@ def test_the_503_and_the_status_agree_on_every_server_a_loose_request_goes_to(tw
         hub.update_backend(head.url, live=False)
         hub.set_cluster({**hub.cluster_views[name], "held": False, "state": "off", "detail": "stopped",
                          "desired": {"mode": "classic"}}, name)
-    hub.update_backend(b.url, live=True, served_models=("B",))            # gui answering, not held: live, not ready
+    hub.update_backend(b.url, live=True, served_models=("B",), max_model_len=131072)            # gui answering, not held: live, not ready
     code, body = post("a-name-nothing-knows")
     message = body["error"]["message"]
     assert code == 503 and "pair is off (stopped)" in message and "gui is off (stopped)" in message, message
@@ -286,7 +286,7 @@ def test_one_cluster_refuses_a_catalog_profile_it_is_not_serving_right_now(tmp_p
     from tests.routing import eligible
     cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, PAIR), "LB_SERVER_STATE": str(tmp_path / "c.json")})
     pair = Backend(kind=CLUSTER, url=cfg.cluster_url, live=True, served_models=("Qwen/Qwen3.8-27B-SGLang",),
-                   depth_known=True, cluster="pair")
+                   depth_known=True, cluster="pair", max_model_len=131072)
     snap = Snapshot(now=100.0, backends=[pair], leases=[], last_request_at=None, last_pressure_at=None, db_ok=True,
                     extra={"clusters": {"pair": {"configured": True, "held": True, "max_depth": 8}}})
     verdict = eligible(snap, cfg, model="Qwen/Qwen3.8-Flash-Next-SGLang")
@@ -321,7 +321,7 @@ def test_a_model_only_another_cluster_runs_is_refused_while_it_is_not_served(tmp
             return ()
     cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, PARALLEL), "LB_SERVER_STATE": str(tmp_path / "c.json")})
     pair = Backend(kind=CLUSTER, url="http://pair:8100", live=True, served_models=("A",), depth_known=True,
-                   cluster="pair")
+                   cluster="pair", max_model_len=131072)
     held = {"configured": True, "held": True, "max_depth": 8}
     snap = Snapshot(now=100.0, backends=[pair], leases=[], last_request_at=None, last_pressure_at=None, db_ok=True,
                     extra={"clusters": {"pair": held, "node": {**held, "held": False}}})
@@ -443,7 +443,7 @@ def _classic_live(tmp_path, **env):
                                    "LB_SERVER_STATE": str(tmp_path / "c.json"), **env}), broker_enabled=False)
     box = cfg.vllm_boxes[0]
     classic = Backend(kind=VLLM, url=box.url, live=True, served_models=("qwen3.8:latest",), depth_known=True,
-                      host_label=box.host_label)
+                      host_label=box.host_label, max_model_len=131072)
     snap = Snapshot(now=100.0, backends=[classic], leases=[], last_request_at=None, last_pressure_at=None, db_ok=True,
                     extra={"clusters": {}})
     return cfg, box, classic, snap
@@ -483,7 +483,7 @@ def test_a_library_rows_names_are_known_whatever_checkpoints_the_fleet_stages(tm
                                    "LB_SERVER_STATE": str(tmp_path / "c.json")}), broker_enabled=False)
     catalog = ModelCatalog.load(deployment=catalog_deployment(yaml.safe_load(text), "fleet.yml", types()))
     assert all((catalog.get(row) is None or catalog.get(row).in_store) and catalog.unstaged(row) for row in gone)
-    pair = Backend(kind=CLUSTER, url=cfg.cluster_url, live=True, served_models=("A",), depth_known=True, cluster="pair")
+    pair = Backend(kind=CLUSTER, url=cfg.cluster_url, live=True, served_models=("A",), depth_known=True, cluster="pair", max_model_len=131072)
     snap = Snapshot(now=100.0, backends=[pair], leases=[], last_request_at=None, last_pressure_at=None, db_ok=True,
                     extra={"clusters": {"pair": {"configured": True, "held": True, "max_depth": 8}}})
     for name, who in (("qwen3.8:latest", "node-1-classic"), ("qwen3.8-27b-nvfp4", "node-1-classic"),
@@ -554,7 +554,7 @@ def test_a_members_status_and_stream_show_the_server_their_grant_covers(two_live
     from vllm_lb.fleet import variant_refs
     proxy, hub, a, b, _ = two_live
     x = next(s for s in proxy.catalog.for_mode(CLUSTER_MODE) if not variant_refs(s))
-    hub.update_backend(a.url, live=True, served_models=(x.served_name,), max_model_len=4096, depth_known=True)
+    hub.update_backend(a.url, live=True, served_models=(x.served_name,), max_model_len=131072, depth_known=True)
     hub.set_cluster({**hub.cluster_views["pair"], "loaded_model": {"spec": x.id},
                      "effective": {"model_choice": x.id, "uncensored": False}}, "pair")
     for grant in (x.id, x.served_name):

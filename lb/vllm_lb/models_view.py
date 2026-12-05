@@ -6,7 +6,10 @@ Claude Code's context from `data[0]`, and the chat budgets an unnamed turn to th
 router's own rule (`choose`: held, its own cluster view, leases), never a second definition of what is running.
 Nothing a request would reach: no model is listed — never a stand-in (the fallback is retired). Live 2026-10-17: the
 list was the default route's alone, so a client discovering models never saw the gui node's MAI-UI.
-The window is the hub's resolved one (served_window.py) — for TensorFold, which lists none, the launch's.
+The window is the LOAD BALANCER'S ESTABLISHED one for a server attached to a load balancer with one (lb_window.py:
+what its longest-serving live server reports; every server it routes to serves exactly that, `max_model_len_source:
+load_balancer`); else the hub's resolved one (served_window.py) —
+for TensorFold, which lists none, the launch's.
 
 STANDARD SHAPES, extras additive only (operator 2026-12-05: "Ensure we follow openai and anthropic API standards"):
   * OpenAI `GET /v1/models` (API reference, Models → List): `{"object": "list", "data": [{"id", "object": "model",
@@ -31,9 +34,10 @@ from __future__ import annotations
 
 import datetime
 
+from vllm_lb import lb_window
 from vllm_lb.config import Config
 from vllm_lb.catalog import CHAT, TASKS
-from vllm_lb.load_balancers import ALIAS
+from vllm_lb.load_balancers import ALIAS, held_like
 from vllm_lb.router import candidates, choose, default_of, protocols_of, server_name, table_of, task_of
 from vllm_lb.state import CLUSTER, VLLM, Snapshot
 
@@ -70,6 +74,35 @@ def models_payload(snap: Snapshot, cfg: Config, catalog=None, lb: str | None = N
                     add((m,), reached)
     # WHAT AN UNNAMED REQUEST REACHES, per task: the served names of the backend `choose` gives it now.
     unnamed = {m for task in tasks if (b := choose(snap, cfg, task=task, lb=lb)) is not None for m in b.served_models}
+    held = {}                                    # server -> the (load balancer, model) window it is held to, read once
+    table, everyone = table_of(cfg, catalog, snap.backends), candidates(snap, cfg, catalog)
+    by_name = {c.server: c for c in everyone}
+
+    def _held(b):
+        n = server_name(b, cfg)
+        if n not in held:
+            s, c = servers.get(n), by_name.get(n)
+            ws = (held_like(table, s.load_balancer, everyone, c, snap.extra.get("window_records"))
+                  if s is not None and s.load_balancer is not None and c is not None else [])
+            held[n] = ws[0] if ws else None             # a server routed is on every one of them: they are equal
+        return held[n]
+
+    def window(b) -> tuple[int | None, str | None]:
+        """THE WINDOW A CLIENT SIZES ITSELF BY: its (load balancer, model)'s window (lb_window.py: its RECORD, else what
+        the longest-serving live server of that model there serves — routing holds every server of it to exactly that,
+        load_balancers.off_window, so it is the number every turn of the conversation gets, whichever replica takes
+        it); a server on none, or with none established, its own resolved one."""
+        w = _held(b)
+        return (w.tokens, lb_window.SOURCE) if w is not None else (b.max_model_len, b.window_source)
+
+    def read_from(b) -> dict:
+        """WHO the established window was READ from and how (served_window.py: its own listing, or its launch) — the
+        provenance a (load balancer, model)'s window keeps: {"max_model_len_read_from": {server, source}}, {} for none."""
+        w = _held(b)
+        if w is None:
+            return {}
+        src = next((x.window_source for x in snap.backends if server_name(x, cfg) == w.server), None)
+        return {"max_model_len_read_from": {"server": w.server, "source": src}}
     # EACH ENTRY'S TAG: is it the tagged default model of the load balancer its server is attached to (the tag may name
     # the ref, the listing shows the served name — `Candidate.serves` is the one name resolution)?
     tags = snap.extra.get("default_tags") or {}
@@ -81,11 +114,12 @@ def models_payload(snap: Snapshot, cfg: Config, catalog=None, lb: str | None = N
         c = cands.get(server_name(b, cfg))
         return tag is not None and (tag == i or (c is not None and c.serves(tag) and i in c.served))
     created = 0                      # the epoch: no release date is known here (module docstring)
-    data = [{"id": i, "object": "model", "created": created, "owned_by": OWNED_BY, "max_model_len": b.max_model_len,
-                  # WHERE the window came from (served_window.py: its own listing, or its launch) — and, when it is
-                  # null, WHY: a client refusing to start can say what the gateway could not determine.
-                  "max_model_len_source": b.window_source,
-                  **({"max_model_len_why": b.window_why} if b.max_model_len is None and b.window_why else {}),
+    data = [{"id": i, "object": "model", "created": created, "owned_by": OWNED_BY, "max_model_len": window(b)[0],
+                  # WHERE the window came from (the load balancer's; else served_window.py: its own listing, or its
+                  # launch) — and, when it is null, WHY: a client refusing to start can say what the gateway could
+                  # not determine.
+                  "max_model_len_source": window(b)[1], **read_from(b),
+                  **({"max_model_len_why": b.window_why} if window(b)[0] is None and b.window_why else {}),
                   "server": server_name(b, cfg),
                   "load_balancer": (lambda s: s.load_balancer if s is not None else None)(servers.get(server_name(b, cfg))),
                   "default": i in unnamed, "alias": False,

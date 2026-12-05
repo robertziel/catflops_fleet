@@ -647,7 +647,7 @@ def loose_gui(tmp_path):
                   broker_enabled=False)
     hub = Hub(cfg)
     for name, head, model in (("pair", a, "A"), ("gui", b, "B")):
-        hub.update_backend(head.url, live=True, served_models=(model,), max_model_len=4096, depth_known=True)
+        hub.update_backend(head.url, live=True, served_models=(model,), max_model_len=131072, depth_known=True)
         hub.set_cluster({**hub.cluster_views[name], **HELD, "state": "running"}, name)
     proxy = Proxy(cfg, hub, run=ClusterRun(cfg, hub, None))
     proxy.start()

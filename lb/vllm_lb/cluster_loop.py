@@ -128,8 +128,34 @@ def _started_at(raw) -> float | None:
     """When the box's rank container started, on the BOX's clock (UTC epoch seconds), or None — no rank, no status,
     or a time docker did not write."""
     r = raw.get("rank") if isinstance(raw, dict) else None
-    m = _STARTED_AT.fullmatch(r.get("started_at") or "") if isinstance(r, dict) and isinstance(
-        r.get("started_at"), str) else None
+    return docker_time(r.get("started_at") if isinstance(r, dict) else None)
+
+
+def node_started(engine_start, report: dict) -> tuple[float | None, str]:
+    """WHEN A ONE-BOX NODE'S ENGINE STARTED — (epoch s, "") or (None, why): its process's own start off /metrics
+    (`process_start_time_seconds`), else its engine container's docker StartedAt as the applier reports it
+    (node_applier.container_state; the live TensorFold and the 20-line /metrics expose no process start). The order a
+    (load balancer, model)'s incumbents hold its window by (load_balancers.order_key): a fact of the server, so
+    neither a missed probe nor this gateway's restart moves it. None says why — then it is ordered by name."""
+    if isinstance(engine_start, (int, float)) and not isinstance(engine_start, bool):
+        return float(engine_start), ""
+    if report.get("unreachable"):
+        return None, f"its box could not be asked ({report['unreachable']})"
+    container = report.get("container")
+    if not isinstance(container, dict):
+        return None, "the applier reported no engine container"
+    if container.get("status") != "running":
+        return None, f"its engine container is {container.get('status') or 'in no state docker named'}"
+    started = docker_time(container.get("started_at"))
+    if started is None:
+        return None, ("its engine's /metrics states no process_start_time_seconds and docker reported no StartedAt"
+                      + (f" ({container['started_at']!r} is not one)" if container.get("started_at") else ""))
+    return started, ""
+
+
+def docker_time(text) -> float | None:
+    """docker's `StartedAt` (RFC 3339, UTC, nanoseconds) as epoch seconds, or None for anything else."""
+    m = _STARTED_AT.fullmatch(text) if isinstance(text, str) else None
     if m is None:
         return None
     try:
@@ -480,7 +506,7 @@ class ClusterLoop:
         except ValueError as exc:
             problems.append(f"the stored wish: {exc}")
         measured = self.hub.throughput(head, now) if live else {}
-        started = (measured.get("engine_totals") or {}).get("started_at")
+        started, started_why = node_started((measured.get("engine_totals") or {}).get("started_at"), report)
         loaded = self.catalog.loaded_model(head.served_models, head.max_model_len) if live else None
         progress = read_startup(report["log"], now=now) if p.state == "starting" and report.get("log") else None
         loading = progress.view() if progress is not None else {}
@@ -490,6 +516,7 @@ class ClusterLoop:
             self.cfg, desired=desired, applier=topology.applier_view(report, p.state),
             fit=topology.local_fit(self.cfg, wish["launch"] if wish else {}),
             loading=loading, store_error="; ".join(problems),
+            up_since_why=started_why if p.state == "running" else "",
             state=p.state, detail=p.detail, held=p.held, since=self._since, live=live, error=error,
             up_since=started if p.state == "running" else None,
             loaded_model=loaded.view() if loaded is not None else None, catalog_error=self.catalog.error,

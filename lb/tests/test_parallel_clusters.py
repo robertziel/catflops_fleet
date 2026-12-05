@@ -490,7 +490,7 @@ def _snap(*backends, extra) -> Snapshot:
 
 
 def _cluster(url, cluster, model) -> Backend:
-    return Backend(kind=CLUSTER, url=url, live=True, served_models=(model,), depth_known=True, cluster=cluster)
+    return Backend(kind=CLUSTER, url=url, live=True, served_models=(model,), depth_known=True, cluster=cluster, max_model_len=131072)
 
 
 def test_a_request_naming_a_served_model_goes_to_the_cluster_serving_it(tmp_path):
@@ -748,7 +748,7 @@ def two_live(tmp_path):
                   broker_enabled=False)
     hub = Hub(cfg)
     for name, head, model in (("pair", a, "A"), ("gui", b, "B")):
-        hub.update_backend(head.url, live=True, served_models=(model,), max_model_len=4096, depth_known=True)
+        hub.update_backend(head.url, live=True, served_models=(model,), max_model_len=131072, depth_known=True)
         hub.set_cluster({**hub.cluster_views[name], **HELD, "state": "running"}, name)
     from vllm_lb.cluster_run import ClusterRun
     # A run, for its lock: every route change is saved to the fleet file under ClusterRun.lock (fleet_store.py).
@@ -803,7 +803,7 @@ def test_every_routing_decision_of_a_request_carries_the_model_it_names(two_live
     hub.update_backend(b.url, live=False)
     hub.set_cluster({**hub.cluster_views["gui"], "held": False, "state": "starting"}, "gui")
     threading_timer = __import__("threading").Timer(0.5, lambda: (
-        hub.update_backend(b.url, live=True, served_models=("B",)),
+        hub.update_backend(b.url, live=True, served_models=("B",), max_model_len=131072),
         hub.set_cluster({**hub.cluster_views["gui"], "held": True, "state": "running"}, "gui")))
     threading_timer.start()
     status, body = post("B")

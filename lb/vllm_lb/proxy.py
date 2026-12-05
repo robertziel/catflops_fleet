@@ -59,6 +59,8 @@ from vllm_lb.config import Config
 from vllm_lb.fleet import BLUEPRINTS_MOVED
 from vllm_lb.routes import RouteRefused, Routes
 from vllm_lb import endpoints
+from vllm_lb import lb_window
+from vllm_lb.load_balancers import Window
 from vllm_lb.fleet_store import FleetRefused, FleetStore
 from vllm_lb.servers_api import ServersApi
 from vllm_lb import board
@@ -187,6 +189,25 @@ _GATE_USER = GATE_USER_HEADER.lower()
 #: An id as `_TURN_IDS` writes one: lowercase hex. Anything else names no turn.
 _TURN_ID = re.compile(r"^[0-9a-f]{1,16}$")
 
+
+
+def recipes_library() -> dict:
+    """The recipe library (recipes.library) — what a fit verdict on a recipe server was judged against."""
+    from vllm_lb import recipes
+    return recipes.library()
+
+
+def _caught_up(desired: dict, just: tuple) -> bool:
+    """Does a server's view `desired` show the start `just` recorded ((model, window, field, value): its intent id or
+    generation reached)?"""
+    field, mark = just[2], just[3]
+    return isinstance(desired.get(field), int) and desired[field] >= mark
+
+
+def _model_key(name: str | None) -> str | None:
+    """The model a ref names, as the window groups servers (load_balancers.model_key)."""
+    from vllm_lb.load_balancers import model_key
+    return model_key(name) if name else None
 
 class _Pump:
     """Reads the BACKEND in a thread of its own, so the relay can tell silence from progress without
@@ -1114,6 +1135,13 @@ class Proxy:
 
     def __init__(self, cfg: Config, hub: Hub, searcher=None, hw=None, cluster_switch=None,
                  catalog: ModelCatalog | None = None, perf_recorder=None, run=None) -> None:
+        #: STARTS ONTO A LOAD BALANCER, one at a time (lb_window.py): each reads, judges and — onto an empty load
+        #: balancer — is judged against the windows of starts still on their way up (`_pending_by_model`).
+        self._window_lock = threading.RLock()
+        #: server -> (model, window, view field, value) of a start just written, until its view shows it (`_pending_by_model`)
+        self._just_started: dict = {}
+        #: why a server could not start at a window, by everything judged (`_unfit`, lb_window.Verdicts)
+        self._verdicts = lb_window.Verdicts()
         self.cfg = cfg
         self.hub = hub
         #: THE ROUTES (vllm_lb/routes.py): the fleet file's load balancers and attachments — the panel's changes are
@@ -1143,6 +1171,16 @@ class Proxy:
         #: THE TAGGED DEFAULT MODELS (default_model.py): read from the state directory at boot and handed to the hub —
         #: every routing question reads them from the snapshot; set and cleared from the panel (`default_model_request`).
         self.default_tags = default_model.DefaultTags(default_model.path_for(cfg))
+        # THE RECORDED CONTEXT WINDOWS (lb_window.WindowRecords): sticky per (load balancer, model), in every snapshot.
+        # An unreadable file is said and refuses every start onto a chat load balancer — never guessed back.
+        self.window_records = lb_window.WindowRecords(lb_window.records_path(cfg))
+        if self.window_records.error:
+            log.error("[windows] %s", self.window_records.error)
+        hub.set_window_records(self.window_records.records)
+        #: the keeper's grace memory (lb_window.reconcile `gone`): (lb, model) -> (passes, since) "nothing left" held
+        self._gone: dict = {}
+        #: the last records write that failed ("" = the last one went): said in /lb/status, retried every pass
+        self._records_write_error = ""
         hub.set_default_tags(self.default_tags.tags(), self.default_tags.error)
         #: How many requests each load balancer routed and refused in this run (`/lb/status.load_balancers`).
         self._lb_routed: collections.Counter = collections.Counter()
@@ -1985,6 +2023,9 @@ class Proxy:
         figures = self._server_figures(snap)
         routes = self.routes
         attached = routes.attachments if routes is not None else {}
+        # THE ROUTER'S OWN TABLE AND CANDIDATES — what each load balancer's established window is read from (lb_window.py)
+        table, cands = router.table_of(self.cfg, self.catalog, snap.backends), router.candidates(snap, self.cfg, self.catalog)
+        memo: dict = {}                                          # one request: each load balancer's pending, once
         loose = router.takes_loose(self.cfg, self.catalog)       # every server a request naming no model may go to
         defaults = self._default_view(snap)                      # each load balancer's default model, once
         # EACH DECLARED SERVER'S TASK (the fleet's own word): the board offers a server only the load
@@ -2099,7 +2140,9 @@ class Proxy:
                              # the API families its server answers (protocols.py); null = nothing states them
                              "protocols": self._protocols(snap, n),
                              # the load balancer it is attached to in this run; null = none (no request reaches it)
-                             "load_balancer": attached.get(n)}
+                             "load_balancer": attached.get(n),
+                             # ITS LOAD BALANCER'S ESTABLISHED WINDOW, who holds it, the one it serves (lb_window.py)
+                             "window": self._server_window(n, attached.get(n), snap, table, cands, memo)}
                          for n, v in (snap.extra.get("clusters") or {}).items()},
             # EVERY server the fleet DECLARES — in the run or not, and whether it may join now (cluster_run.py).
             "declared": [{**d, "load_balancer": attached.get(d["name"]), "default": d["name"] in loose,
@@ -2107,7 +2150,10 @@ class Proxy:
                          for d in (self.run.declared() if self.run is not None else [])],
             # THE GATEWAY'S ROUTES in this run (routes.py): each load balancer, the servers attached to it, what it
             # routed and refused — and whether they differ from the fleet file (the panel's "copy YAML").
-            "load_balancers": self._load_balancers_view(routes, defaults),
+            "load_balancers": self._load_balancers_view(routes, defaults, seen=(snap, table, cands), memo=memo),
+            # the recorded windows' file, unreadable: every start onto a chat load balancer is refused naming it
+            "window_records_error": self.window_records.error,
+            "window_records_write_error": self._records_write_error,
             # EACH LOAD BALANCER'S DEFAULT MODEL (default_model.py): the tag, and what a request naming no model reaches
             # now and why — a substitute is said here, never silent. Computed once per status (`defaults` above).
             "default_model": defaults,
@@ -2670,7 +2716,6 @@ class Proxy:
         while box setup has not passed over the box's fleet `ssh` — unreachable, a changed identity, no docker — since
         nothing could start it there. Its Stop is always written: the gateway applies it once the box answers."""
         from vllm_lb import node_control as nc
-        from vllm_lb.fleet import MOVABLE, validate_launch
         now = self.hub.clock()                         # the clock the loop and the report are read by
         cluster = topology.fleet_cluster(cfg)
         if cluster.recipe is not None:
@@ -2687,7 +2732,50 @@ class Proxy:
         if not isinstance(body.get("restart", False), bool):
             return h.send_json(400, {"error": {"type": "invalid_request", "message": "`restart` must be true or false"}})
         store = nc.IntentStore(cfg.cluster_state_path)
-        launch = self._local_launch(cfg, body)
+        if not body.get("enabled"):
+            # A STOP launches nothing: its wish keeps the settings as they were — never judged by a load balancer's
+            # window (lb_window.py), so a window that moved since its Start never blocks it.
+            return self._local_write(h, body, cfg, cluster, store, now, force, anyway, None)
+        with self._window_lock:
+            # EVERY START ONTO A LOAD BALANCER under one lock (lb_window.py): its window read, judged and — onto an
+            # empty one — held as pending, so two starts at once never pick two windows.
+            try:
+                current = store.read()
+            except ValueError as exc:
+                # AN UNREADABLE WISH IS NEVER READ AS NONE (no fallbacks): its window — its settings — would be the
+                # fleet's in its place. Refused naming the file; a Stop writes over it.
+                return h.send_json(409, {"error": {"type": "intent_unreadable", "message": (
+                    f"{cluster.name}'s stored wish cannot be read ({exc}): a Start is refused until it is — stop it "
+                    f"(a Stop writes a new wish) or fix {cfg.cluster_state_path}")}})
+            launch = self._local_launch(cfg, body)
+            model = launch.get("model") or getattr(getattr(cluster, "model", None), "ref", None)
+            a = self._assess(cluster, model)
+            own, whose = self._own_window(cluster, body, launch, current)
+            refused = lb_window.start_refusal(cluster.name, cluster.load_balancer, a, own, whose) if a.holds else None
+            if refused is not None:
+                return h.send_json(409, {"error": {"type": refused[0], "message": refused[1],
+                                                   **self._held_said(cluster, a.window),
+                                                   **({"unknown": [list(u) for u in a.unknown]} if a.unknown else {})}})
+            if a.window is not None:
+                if own is None and "max_model_len" in self._launch_reads(cluster, launch.get("model")):
+                    launch["max_model_len"] = a.window.tokens   # nothing of its own states one: it runs the window
+                # A START THAT CANNOT HOLD IT is refused BEFORE anything is written: the model's max, the recipe's tested
+                # max, the engine's fit at that window — each named, with what fits. No silent clamp.
+                why = lb_window.node_problem(cluster, launch, cluster.load_balancer, a.window.tokens)
+                if why:
+                    return h.send_json(409, {"error": {"type": lb_window.UNFIT, "message": why,
+                                                       "box": cluster.boxes[0].name,
+                                                       **self._held_said(cluster, a.window)}})
+            return self._local_write(h, body, cfg, cluster, store, now, force, anyway, launch,
+                                     written=lambda wish: self._started(cluster, model, launch.get("max_model_len"),
+                                                                        "id", wish["id"]))
+
+    def _local_write(self, h, body, cfg, cluster, store, now, force, anyway, launch, written=None) -> None:
+        """The rest of a node's switch, the window settled: its image, its validation, its box's memory, the wish written
+        — `written(wish)` called before the answer is sent (a start's pending window, held before anyone hears 200)."""
+        from vllm_lb.fleet import MOVABLE, validate_launch
+        if launch is None:
+            launch = self._local_launch(cfg, body)
         if cluster.recipe is not None and not body["enabled"] and "image" not in launch:
             # NEVER STARTED: every Start of a recipe server writes the image id into its wish, so a wish without one —
             # or none at all — means this gateway never asked its box for a node. Nothing to stop, nothing written
@@ -2703,14 +2791,16 @@ class Proxy:
         try:
             validate_launch(cluster, launch)
         except ValueError as exc:
-            return h.send_json(400, {"error": {"type": "invalid_launch", "message": str(exc),
-                                               "movable": list(MOVABLE)}})
+            return h.send_json(400, {"error": {"type": "invalid_launch", "message": str(exc), "movable": list(MOVABLE)}})
         why = self._start_memory(cluster, launch, cfg) if body["enabled"] else ""
         if why and not anyway:
             return h.send_json(*inform.overridable(409, "box_memory_short", why, [why]))
         if why:
             log.warning("cluster: %s started anyway (the operator's choice): %s", cluster.name, why)
+        from vllm_lb import node_control as nc
         wish = store.write(nc.UP if body["enabled"] else nc.DOWN, launch, now=now, force=force)
+        if written is not None:
+            written(wish)
         log.info("cluster: node wish #%d %s %s%s", wish["id"], wish["state"], wish["launch"],
                  " (force)" if force else "")
         return h.send_json(200, {"desired": wish, **({"warnings": [why]} if why else {})})
@@ -2749,6 +2839,330 @@ class Proxy:
             return f"box {box.name}: this gateway runs no box setup, so it starts nothing on a box"
         return self.box_setup.problem(box.name, box.ssh)
 
+    def _assess(self, cluster, model: str | None) -> "lb_window.Assessment":
+        """THE WINDOW A START OF `cluster` SERVING `model` MUST RUN (lb_window.py): its (load balancer, model)'s window as
+        the OTHER live servers of that model serve it — or as a start of it still on its way up holds it (`_pending`) —
+        with the live servers whose window cannot be known. Asked under `_window_lock`, by every start."""
+        if cluster is None or cluster.load_balancer is None:
+            return lb_window.Assessment(None)
+        return self._assess_lb(cluster.load_balancer, model)
+
+    def _assess_lb(self, lb: str, model: str | None) -> "lb_window.Assessment":
+        snap = self.hub.snapshot()
+        table, cands = router.table_of(self.cfg, self.catalog, snap.backends), router.candidates(snap, self.cfg, self.catalog)
+        return lb_window.assess(table, lb, cands, model, records=self.window_records.records,
+                                error=self.window_records.error,
+                                pending=self._pending_by_model(lb, snap, table, cands).get(_model_key(model), ())
+                                if model else ())
+
+    def _pending_by_model(self, lb: str, snap, table, cands) -> dict:
+        """EVERY START ON ITS WAY UP onto load balancer `lb`, by model -> its Windows (by server name): read from STORED
+        state, so a gateway restart keeps them — each attached server not live whose switch view wants it up and has not
+        ended (its stored up-wish: `desired.max_model_len`), each drop still provisioning (its job file's settings), and
+        a start just written whose view has not shown it yet (`_just_started`, until its next tick). A start onto a
+        (load balancer, model) is judged against these when nothing of that model is live: two never pick two windows."""
+        from vllm_lb.cluster_loop import TERMINAL
+        live = {c.server for c in cands if c.live}
+        views = snap.extra.get("clusters") or {}
+        out: dict = {}
+
+        def add(name, model, tokens, at):
+            if isinstance(tokens, int) and model:
+                out.setdefault(_model_key(model), {})[name] = (tokens, at if isinstance(at, (int, float)) else 0.0)
+
+        for name, srv in table.servers.items():
+            if srv.load_balancer != lb or name in live:
+                continue
+            view = views.get(name) or {}
+            desired = view.get("desired") or {}
+            if desired.get("mode") == "cluster" and view.get("state") not in ("off", *TERMINAL):
+                add(name, desired.get("model") or desired.get("model_choice"), desired.get("max_model_len"),
+                    view.get("since"))
+            job = self._provisioning(name)
+            if job is not None:
+                rid = job.get("recipe")                          # a recipe FOLDER: its model is the recipe's
+                add(name, getattr(recipes_library().get(rid), "model", None) or rid,
+                    (job.get("settings") or {}).get("max_model_len"), job.get("asked_at"))
+            just = self._just_started.get(name)
+            if just is not None and not _caught_up(desired, just):
+                add(name, just[0], just[1], just[4])              # written, its view not showing it yet
+        from vllm_lb.load_balancers import Window
+        # BY THEIR START (the oldest first), then name — the first of them is the one a window is held by
+        return {m: [Window(t, n, rank=(at, n), at=at) for n, (t, at) in sorted(by.items(), key=lambda x: (x[1][1], x[0]))]
+                for m, by in out.items()}
+
+    def _server_window(self, name: str, lb: str | None, snap, table, cands, memo: dict | None = None) -> dict | None:
+        """Server `name`'s window view (lb_window.server_view) — of the model it serves or is about to (`_model_of`),
+        with the recorded windows, the starts on their way up and why it could not start at the window (`_unfit`).
+        `memo`: one request's pending maps by load balancer (computed once per request, not once per server)."""
+        if lb is None:
+            return None
+        model = self._model_of(name, snap, cands, table)
+        memo = {} if memo is None else memo
+        if lb not in memo:
+            memo[lb] = self._pending_by_model(lb, snap, table, cands)
+        pending = memo[lb].get(_model_key(model), ()) if model else ()
+        view = lb_window.server_view(name, lb, table, cands, model, self._unfit, pending,
+                                     self.window_records.records, self.hub.clock(), self.window_records.error)
+        if view is not None and view.get("model_window") is not None:
+            # what the grid's "window" control is checked against (and the POST refuses above): the model's max
+            spec = self.catalog.get(view["model_window"]["model"]) if self.catalog is not None else None
+            view["model_window"]["max"] = spec.limits.max_model_len if spec is not None else None
+        if view is None:
+            return None
+        # ITS OWN WINDOW AGAINST THE ONE IT MUST RUN (MUST 2): a Start of it would be refused `context_window_fixed` —
+        # said before anyone presses it, in the refusal's own words
+        own, whose = self._own_of(name)
+        if whose.startswith("!"):                       # the wish unreadable: said, never replaced by the fleet's
+            return {**view, "own": None, "fixed": f"{whose[1:]}: a Start is refused until it is"}
+        a = lb_window.Assessment(Window(view["context_length"], view["established_by"]), holds=True,
+                                 pending=view["pending"]) if view["context_length"] is not None else None
+        refused = lb_window.start_refusal(name, lb, a, own, whose) if a is not None else None
+        return {**view, "own": own, "fixed": refused[1] if refused else "", "order": self._order_said(name, snap, cands)}
+
+    @staticmethod
+    def _order_said(name: str, snap, cands) -> str:
+        """HOW SERVER `name` RANKS for its window's incumbency (load_balancers.order_key): by its engine's start, or —
+        that unknown — by name, saying why (its view's `up_since_why`)."""
+        from datetime import datetime, timezone
+        c = next((x for x in cands if x.server == name), None)
+        if c is not None and c.since is not None:
+            return f"engine started {datetime.fromtimestamp(c.since, timezone.utc).strftime('%Y-%m-%d %H:%M:%S')} UTC"
+        why = ((snap.extra.get("clusters") or {}).get(name) or {}).get("up_since_why") or (
+            "not running" if c is None or not c.live else "nothing reports when its engine started")
+        return f"by name: start time unknown ({why})"
+
+    def _own_of(self, name: str) -> tuple[int | None, str]:
+        """The window server `name` would start at of its own, and who states it (`_own_window` with an empty body:
+        a node's stored wish, else its fleet launch; a pair's stored selection) — (None, "") when nothing states one."""
+        from vllm_lb import node_control as nc
+        fleet = (self.run.cfg if self.run is not None else self.cfg).fleet
+        cluster = fleet.servers.get(name) if fleet is not None else None
+        if cluster is None:
+            return None, ""
+        if cluster.launch is not None:
+            one = self.hub.cluster_cfgs.get(name)
+            try:
+                current = nc.IntentStore(one.cluster_state_path).read() if one is not None else None
+            except ValueError as exc:
+                return None, f"!its stored wish cannot be read ({exc})"
+            return self._own_window(cluster, {}, dict(current["launch"]) if current else {}, current)
+        switch = self.run.switches.get(name) if self.run is not None else None
+        d = switch.load() if switch is not None else None
+        if d is not None and d.generation > 0 and d.max_model_len is not None:
+            return d.max_model_len, f"its stored selection (generation {d.generation})"
+        return None, ""
+
+    def _provisioning(self, name: str) -> dict | None:
+        """Drop `name`'s provisioning job while it runs (its file — a restart keeps it), else None."""
+        if self.run is None or self.servers_api is None or name not in self.run.cfg.fleet.servers:
+            return None                                     # a broker's server, or one this run does not start
+        p = self.servers_api.provisioner
+        job = p.jobs.get(name)
+        state = job.state if job is not None and not job.cancelled.is_set() else p.read(name)
+        return state if state is not None and state.get("state") == "running" else None
+
+    def _model_of(self, name: str, snap, cands, table) -> str | None:
+        """THE MODEL server `name` serves, or is about to: what it lists live (`primary_model`), else its stored wish's,
+        else its fleet entry's — the (load balancer, model) whose window it is held to."""
+        from vllm_lb.load_balancers import primary_model
+        c = next((x for x in cands if x.server == name and x.live), None)
+        if c is not None and (m := primary_model(c)) is not None:
+            return m
+        desired = ((snap.extra.get("clusters") or {}).get(name) or {}).get("desired") or {}
+        ref = desired.get("model") or desired.get("model_choice") or getattr(table.servers.get(name), "ref", None)
+        return _model_key(ref) if ref else None
+
+    def _reconcile(self) -> None:
+        """THE RECORDS KEPT (lb_window.reconcile), under `_window_lock`: each chat (load balancer, model)'s first window
+        recorded, a record nothing of its model holds dropped once that held long enough (`_gone`, the grace memory) —
+        written whole when they changed, handed to the hub. Nothing while the records file is unreadable (it is never
+        written over). A WRITE THAT FAILS never fails its caller (a start already committed is not turned into a 500):
+        it is logged, said in /lb/status (`window_records_write_error`), and the next keeper pass writes again."""
+        if self.window_records.error:
+            return
+        with self._window_lock:
+            snap = self.hub.snapshot()
+            table = router.table_of(self.cfg, self.catalog, snap.backends)
+            cands = router.candidates(snap, self.cfg, self.catalog)
+            pending = {(lb, m): ws for lb, r in table.load_balancers.items()
+                       for m, ws in self._pending_by_model(lb, snap, table, cands).items()}
+            new = lb_window.reconcile(self.window_records.records, table, cands, pending, self.hub.clock(), self._gone)
+            self._write_records(new)
+
+    def _write_records(self, new: dict) -> bool:
+        """Write the records (under `_window_lock`); a failure is said, never raised. True when they changed."""
+        try:
+            changed = self.window_records.replace(new)
+        except OSError as exc:
+            self._records_write_error = f"{self.window_records.path} could not be written: {exc} — retried every pass"
+            log.error("[windows] %s", self._records_write_error)
+            return False
+        self._records_write_error = ""
+        if changed:
+            self.hub.set_window_records(new)
+            log.info("[windows] recorded: %s", ", ".join(f"{lb}/{m} {w.tokens:,} ({w.how}, {w.server})"
+                                                         for (lb, m), w in sorted(new.items())) or "none")
+        return changed
+
+    def keep_windows(self, stop: threading.Event) -> None:
+        """THE WINDOW KEEPER (`_reconcile`) every probe interval until `stop` — started by main beside the control
+        loop (tests drive `_reconcile` themselves, so nothing moves behind an assertion)."""
+        def run():
+            while not stop.wait(max(1.0, float(self.cfg.probe_interval_s))):
+                try:
+                    self._reconcile()
+                except Exception:                                # noqa: BLE001 — a keeper pass, never the gateway
+                    log.exception("[windows] the keeper pass failed")
+        threading.Thread(target=run, name="vllm-lb-windows", daemon=True).start()
+
+    def window_request(self, h: _Handler, name: str, *, clear: bool = False) -> None:
+        """POST /lb/load-balancers/<name>/window {"model": <id>, "context_length": <tokens>} — THE OPERATOR SETS the
+        (load balancer, model)'s window (lb_window.WindowRecords, `how: operator`: never dropped by the keeper); POST
+        .../window/clear {"model": <id>} removes that record (the keeper records what its servers serve next). The
+        explicit, labelled action of the grid ("window" on the model's row, "Set window to W"); an admin's
+        (roles.member_may: every /lb/ write). The model is CANONICAL (router._canonical: a served name is its catalog
+        row's id — never a second record). Refused: 404 no such load balancer; 409 one holding no window (not chat) or
+        an unreadable records file; 400 a model no server attached to it is CONFIGURED for (naming its models), a model
+        no catalog row states a maximum for, or a window above that maximum or not positive. The answer names who is
+        held out now (`held_out`: [{server, serves}]). One audit line names who, what, and what it replaced."""
+        from vllm_lb.load_balancers import CHAT, Window, model_key, models_of
+        raw = h.read_body()
+        try:
+            body = json.loads(raw or b"{}")
+        except ValueError:
+            body = None
+        body = body if isinstance(body, dict) else {}
+        model, tokens = body.get("model"), body.get("context_length")
+        if not isinstance(model, str) or not model.strip():
+            return h.send_json(400, {"error": {"type": "bad_request", "message": (
+                "the body is {\"model\": <a model id>, \"context_length\": <tokens>}" if not clear
+                else "the body is {\"model\": <a model id>}")}})
+        snap = self.hub.snapshot()
+        table = router.table_of(self.cfg, self.catalog, snap.backends)
+        lb = table.load_balancers.get(name)
+        if lb is None:
+            return h.send_json(404, {"error": {"type": "load_balancer_unknown", "message": (
+                f"{name!r} is no load balancer of this gateway: {', '.join(table.load_balancers) or 'it has none'}")}})
+        if lb.task != CHAT:
+            return h.send_json(409, {"error": {"type": "no_window", "message": (
+                f"load balancer {name} routes {lb.task}: it holds no context window")}})
+        if self.window_records.error:
+            return h.send_json(409, {"error": {"type": lb_window.RECORDS_UNREADABLE,
+                                               "message": self.window_records.error}})
+        canon = router._canonical((), (model,), self.catalog) or model_key(model)
+        attached = [s for s in table.servers.values() if s.load_balancer == name]
+        configured = sorted({model_key(m) for s in attached for m in (*s.can_run, *((s.ref,) if s.ref else ()))})
+        if canon not in configured:
+            return h.send_json(400, {"error": {"type": "model_unknown_here", "message": (
+                f"no server attached to load balancer {name} is configured for {model!r}; its models: "
+                f"{', '.join(configured) or 'none (attach a server first)'}")}})
+        who, key = self._asked_by(h), (name, canon)
+        if clear:
+            with self._window_lock:
+                records = dict(self.window_records.records)
+                was = records.pop(key, None)
+                self._write_records(records)
+            log.warning("[windows] %s/%s cleared by the operator (was %s); %s", name, canon,
+                        f"{was.tokens:,} ({was.how}, {was.server})" if was else "none", who)
+            return h.send_json(200, {"load_balancer": name, "model": canon, "context_length": None,
+                                     "was": was.tokens if was else None})
+        spec = self.catalog.get(canon) if self.catalog is not None else None
+        top = spec.limits.max_model_len if spec is not None else None
+        if isinstance(tokens, bool) or not isinstance(tokens, int) or tokens <= 0:
+            return h.send_json(400, {"error": {"type": "bad_request", "message": (
+                f"context_length is a positive number of tokens{f' (at most {top:,}, its max_model_len)' if top else ''}")}})
+        if top is None:
+            return h.send_json(400, {"error": {"type": "model_max_unknown", "message": (
+                f"no catalog row states {canon}'s maximum window: a window cannot be checked against it")}})
+        if tokens > top:
+            return h.send_json(400, {"error": {"type": "above_model_max", "message": (
+                f"{tokens:,} is above {canon}'s max_model_len, {top:,} (the model library)")}})
+        with self._window_lock:
+            records = dict(self.window_records.records)
+            was = records.get(key)
+            records[key] = Window(tokens, "operator", how="operator", at=self.hub.clock())
+            self._write_records(records)
+            if self._records_write_error:
+                return h.send_json(500, {"error": {"type": "window_records_unwritable",
+                                                   "message": self._records_write_error}})
+        cands = router.candidates(snap, self.cfg, self.catalog)
+        held_out = [{"server": c.server, "serves": c.window} for c in cands
+                    if c.live and not c.broker and c.server in {s.name for s in attached} and canon in models_of(c)
+                    and c.window != tokens]
+        log.warning("[windows] %s/%s set to %s by the operator (was %s); held out now: %s; %s", name, canon,
+                    f"{tokens:,}", f"{was.tokens:,} ({was.how}, {was.server})" if was else "none",
+                    ", ".join(x["server"] for x in held_out) or "none", who)
+        return h.send_json(200, {"load_balancer": name, "model": canon, "context_length": tokens,
+                                 "was": was.tokens if was else None, "held_out": held_out})
+
+    def _started(self, cluster, model, tokens, field: str, mark) -> None:
+        """A START JUST WRITTEN (every one, under `_window_lock`): held as on its way up until its view shows it — then
+        its stored up-wish says the same (`_pending_by_model`)."""
+        views = self.hub.snapshot().extra.get("clusters") or {}
+        for n, just in list(self._just_started.items()):          # pruned here, under the lock — read-only elsewhere
+            if _caught_up(((views.get(n) or {}).get("desired") or {}), just):
+                self._just_started.pop(n, None)
+        if cluster is not None and cluster.load_balancer is not None and isinstance(tokens, int) and model:
+            self._just_started[cluster.name] = (model, tokens, field, mark, self.hub.clock())
+            self._reconcile()                       # a start onto a model with nothing live records its window now
+
+    def _unfit(self, name: str, tokens: int) -> str:
+        """WHY SERVER `name` COULD NOT START AT WINDOW `tokens` ("" when it could) — the start's own fit check on WHAT
+        ITS NEXT START WOULD SEND: a node's stored wish as a Start moves it (`_local_launch` with an empty body: its
+        model, its engine, its figures — at that window), a pair's stored model (pair_problem). Asked by /lb/status and
+        the board, so a server that can never join is said before anyone presses Start. Remembered by every input
+        (`lb_window.Verdicts`): a changed server, wish or window is judged again."""
+        from vllm_lb import node_control as nc
+        fleet = self.run.cfg.fleet if self.run is not None else self.cfg.fleet
+        cluster = fleet.servers.get(name) if fleet is not None else None
+        if cluster is None or cluster.load_balancer is None:
+            return ""
+        if cluster.launch is not None:
+            one = self.hub.cluster_cfgs.get(name)
+            if one is None:
+                return ""
+            try:
+                nc.IntentStore(one.cluster_state_path).read()
+            except ValueError as exc:
+                return f"its stored wish cannot be read ({exc}): a Start is refused until it is"
+            launch = {**self._local_launch(one, {}), "max_model_len": tokens}
+            row = self.catalog.get(_model_key(launch.get("model"))) if launch.get("model") else None
+            recipe = recipes_library().get(cluster.recipe) if cluster.recipe else None
+            return self._verdicts.get(lb_window.Verdicts.key("node", name, tokens, cluster, launch, row, recipe),
+                                      lambda: lb_window.node_problem(cluster, launch, cluster.load_balancer, tokens))
+        switch = self.run.switches.get(name) if self.run is not None else None
+        choice = switch.load().model_choice if switch is not None else None
+        return self._verdicts.get(lb_window.Verdicts.key("pair", name, tokens, cluster, choice,
+                                                         self.catalog.get(choice) if choice else None,
+                                                         recipes_library().get(cluster.recipe) if cluster.recipe else None),
+                                  lambda: lb_window.pair_problem(name, cluster.boxes,
+                                                                 self.catalog.get(choice) if choice else None,
+                                                                 cluster.load_balancer, tokens, choice))
+
+    @staticmethod
+    def _held_said(cluster, held) -> dict:
+        """The keys a window refusal carries beside its message: who, where it is routed, the window and who holds it."""
+        if held is None:
+            return {"server": cluster.name, "load_balancer": cluster.load_balancer}
+        return {"server": cluster.name, "load_balancer": cluster.load_balancer, "context_length": held.tokens,
+                "established_by": held.server}
+
+    def _own_window(self, cluster, body: dict, launch: dict, current) -> tuple[int | None, str]:
+        """THE WINDOW A START OF NODE `cluster` WOULD RUN of its own, and who states it: the start's body, else its
+        stored wish, else its fleet launch (a recipe server's: its recipe target's) — (None, "") for an engine that
+        reads no window. Never overwritten: a load balancer's window is compared with it (lb_window.start_refusal)."""
+        if "max_model_len" not in self._launch_reads(cluster, launch.get("model")):
+            return None, ""
+        if body.get("max_model_len") is not None:
+            return body["max_model_len"], "the max_model_len this start names"
+        if current and (current.get("launch") or {}).get("max_model_len") is not None:
+            return current["launch"]["max_model_len"], f"its stored settings (intent #{current.get('id')})"
+        own = getattr(cluster.launch, "max_model_len", None)
+        whose = (f"recipe {cluster.recipe}'s target {cluster.target}" if cluster.recipe is not None
+                 else f"servers.{cluster.name}.launch.max_model_len in the fleet file")
+        return own, whose
+
     def _local_launch(self, cfg: Config, body: dict) -> dict:
         """The launch keys a local node's switch `body` writes: the stored wish's, moved by what the body names."""
         from vllm_lb import node_control as nc
@@ -2761,6 +3175,15 @@ class Proxy:
         launch = self._read_by(cfg, launch, asked.get("model"))
         launch.update(asked)
         return launch
+
+    @staticmethod
+    def _launch_reads(cluster, ref) -> frozenset:
+        """The launch keys the engine of `cluster`'s choice `ref` (else its boot launch's) reads."""
+        from vllm_lb.fleet import ENGINES
+        choice = next((m for m in cluster.choices if m.ref == ref), None) if ref is not None else None
+        engine = ENGINES.get(choice.spec.node_engine if choice is not None and choice.spec.node_engine
+                             else getattr(cluster.launch, "engine", None))
+        return engine.reads(cluster.task) if engine is not None else frozenset()
 
     @staticmethod
     def _read_by(cfg: Config, launch: dict, ref: str | None) -> dict:
@@ -3051,17 +3474,33 @@ class Proxy:
             return h.send_json(exc.status, {"error": {"type": exc.kind, "message": str(exc)}})
         return h.send_json(200, {"changed": changed})
 
-    def _load_balancers_view(self, routes: Routes | None = None, defaults: dict | None = None) -> list[dict]:
+    def _load_balancers_view(self, routes: Routes | None = None, defaults: dict | None = None, *,
+                             seen: tuple | None = None, memo: dict | None = None) -> list[dict]:
         """Each load balancer as the routes state it, with its ENDPOINT (endpoints.view): its port and, per network
-        LB_ENDPOINT_URLS names, the base URLs a client sets — or, with no port, why there is none."""
+        LB_ENDPOINT_URLS names, the base URLs a client sets — or, with no port, why there is none. `seen`: the
+        caller's (snapshot, table, candidates) and `memo` its pending maps — one status request reads them once."""
         routes = self.routes if routes is None else routes
         if routes is None:
             return []
         defaults = self._default_view() if defaults is None else defaults
+        if seen is None:
+            snap = self.hub.snapshot()
+            seen = (snap, router.table_of(self.cfg, self.catalog, snap.backends),
+                    router.candidates(snap, self.cfg, self.catalog))
+        snap, table, cands = seen
+        memo = {} if memo is None else memo
+        for name in routes.load_balancers:
+            if name not in memo:
+                memo[name] = self._pending_by_model(name, snap, table, cands)
         return [{**v, "endpoint": endpoints.view(routes.load_balancers[v["name"]], self.cfg.endpoint_urls,
                                                  self.cfg.endpoint_bind),
                  # its tagged default model and what an unnamed request reaches now (default_model.py)
-                 "default_model": defaults.get(v["name"])}
+                 "default_model": defaults.get(v["name"]),
+                 # ITS WINDOWS, ONE PER MODEL (lb_window.py): [{model, context_length, server, pending, why}]
+                 "windows": lb_window.lb_view(table, v["name"], cands,
+                                              memo[v["name"]],
+                                              self.window_records.records, self.hub.clock(),
+                                              self.window_records.error)}
                 for v in routes.view(self._lb_routed, self._lb_refused)]
 
     def endpoints_view(self) -> dict | None:
@@ -3087,6 +3526,8 @@ class Proxy:
         base, _, action = name.partition("/")
         if h.command == "POST" and base and action in ("default-model", "default-model/clear"):
             return self.default_model_request(h, base, clear=action.endswith("/clear"))
+        if h.command == "POST" and base and action in ("window", "window/clear"):
+            return self.window_request(h, base, clear=action == "window/clear")
 
         def one(of: str):
             return lambda r: {"load_balancer": next(v for v in self._load_balancers_view(r) if v["name"] == of)}
@@ -3328,6 +3769,45 @@ class Proxy:
         if switch is None or not cfg.cluster_configured:
             return h.send_json(409, {"error": {"type": "server_rejected",
                                                "message": "the server is not configured on this gateway"}})
+        if body.get("enabled") is not True:
+            return self._pair_settle(h, body, cfg, switch, settings, restart)   # a Stop launches nothing: no lock
+        with self._window_lock:
+            # EVERY START ONTO A LOAD BALANCER under one lock (lb_window.py): two starts never pick two windows
+            return self._pair_settle(h, body, cfg, switch, settings, restart)
+
+    def _pair_settle(self, h: _Handler, body: dict, cfg: Config, switch, settings: dict, restart: bool):
+        """A pair's switch, its window settled under `_window_lock` (lb_window.py) — then stored (DesiredStore.set)."""
+        declared = topology.fleet_cluster(cfg)
+        enabling = body.get("enabled") is True
+        choice = (settings.get("model_choice") or switch.load().model_choice) if enabling else None
+        a = self._assess(declared, choice) if enabling else lb_window.Assessment(None)
+        if a.holds:
+            # THE LOAD BALANCER'S ESTABLISHED WINDOW (lb_window.py): a pair starting onto it runs exactly that — its own
+            # value (this start's, else its stored selection's for the same model) is compared, never overwritten; none
+            # of its own: it runs the established one. A Start whose model cannot hold it is refused before anything is
+            # stored; nothing established while a live server's window cannot be known: refused naming why.
+            stored = switch.load()
+            if settings.get("max_model_len") is not None:
+                own, whose = settings["max_model_len"], "the max_model_len this start names"
+            elif choice == stored.model_choice and stored.max_model_len is not None and stored.generation > 0:
+                # (generation 0: nothing was ever stored — the profile's figure is nobody's choice of window)
+                own, whose = stored.max_model_len, f"its stored selection (generation {stored.generation})"
+            else:
+                own, whose = None, ""
+            refused = lb_window.start_refusal(declared.name, declared.load_balancer, a, own, whose)
+            if refused is not None:
+                return h.send_json(409, {"error": {"type": refused[0], "message": refused[1],
+                                                   **self._held_said(declared, a.window),
+                                                   **({"unknown": [list(u) for u in a.unknown]} if a.unknown else {})}})
+            if a.window is not None:
+                settings["max_model_len"] = a.window.tokens
+                why = lb_window.pair_problem(declared.name, declared.boxes,
+                                             self.catalog.get(choice) if choice else None,
+                                             declared.load_balancer, a.window.tokens, choice)
+                if why:
+                    return h.send_json(409, {"error": {"type": lb_window.UNFIT, "message": why,
+                                                       "box": "+".join(b.name for b in declared.boxes),
+                                                       **self._held_said(declared, a.window)}})
         # AUTO is sized by the Start that stores it, from what the cluster loop last published — the same figures
         # GET /lb/servers/<name>/estimate showed the operator — and refused, with the gate's reason, when they do not fit.
         view_of = lambda: self.hub.snapshot().cluster_views().get(cfg.cluster_name) or {}  # noqa: E731
@@ -3362,6 +3842,8 @@ class Proxy:
                  _or_default(desired.kv_cache_dtype), _or_default(desired.kv_offload_gib),
                  _or_default(desired.long_prefill_token_threshold),
                  self._asked_by(h))
+        if a.holds and body.get("enabled") is True:
+            self._started(declared, desired.model_choice, desired.max_model_len, "generation", desired.generation)
         return h.send_json(202, {"desired": asdict(desired)})
 
     def bench_run(self, h: _Handler, query: str) -> None:
