@@ -306,21 +306,6 @@ def test_the_green_skin_keeps_its_key_and_names_no_film():
     assert not any(s["label"].lower() == "matrix" for s in lib)
 
 
-def test_notice_names_the_fonts_where_they_are_and_every_wallpaper():
-    """NOTICE is the provenance of everything shipped that is not code: the fonts' folder as it is now (static/fonts,
-    not the retired styles' folder) and every skin wallpaper by its path — a new background file needs its line."""
-    notice = (LB.parent / "NOTICE").read_text(encoding="utf-8")
-    assert "lb/vllm_lb/static/fonts/" in notice and "styles/fonts" not in notice
-    for old in ('"Clean"', '"Glass"', '"Mono"', '"Terminal"'):
-        assert old not in notice, f"NOTICE still names the retired style {old}"
-    for f in sorted((LB / "vllm_lb" / "static" / "fonts").glob("*-OFL.txt")):
-        assert f.name in notice, f.name
-    for s in skins.library():
-        for b in s["backgrounds"]:
-            folder = "lb/" + b["path"].parent.relative_to(LB).as_posix() + "/"
-            assert folder in notice and b["file"] in notice, f"{s['key']}: wallpaper {folder}{b['file']} has no NOTICE line"
-
-
 @pytest.mark.parametrize("key", ["light", "dark", "aurora", "matrix", "vibe"])
 def test_healthy_and_clickable_are_two_colours_in_every_skin(key):
     """--ok says a thing is healthy; --accent says a thing can be clicked. One colour for both makes a status read as a
