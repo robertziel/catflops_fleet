@@ -1,17 +1,17 @@
 /* THE PALETTE AS SCRIPTS SEE IT (operator, 2026-10-30: "Add switch between styles"). A colour that is COMPUTED — a
  * figure on the load scale, a rate on the rate scale, a queue against its concurrency, an idle core's grey, a
- * figure's contrast against its card — is computed from the ACTIVE STYLE's tokens (gateway.css `:root`, re-valued by
- * styles/<key>.css under :root[data-style="<key>"]), read through getComputedStyle and cached until the style
- * changes (styles.js fires `fleet:style` on document). No script holds a colour: gateway.js and benchmarks.js used
+ * figure's contrast against its card — is computed from the ACTIVE SKIN's tokens (gateway.css `:root`, derived from
+ * the skin's colours in <style id="skins-css">, a light base re-valued by skins.css), read through getComputedStyle and
+ * cached until the skin changes (skin.js fires `fleet:skin` on document). No script holds a colour: gateway.js and benchmarks.js used
  * to carry two hand-kept copies of the same HSB arithmetic and its numbers; both now ask here.
  *
  * A SCALE TOKEN is a list of stops "<t> <colour>" (comma-separated, ascending t; gateway.css --scale-load etc.),
- * clamped at its ends and interpolated in the style's --scale-space:
+ * clamped at its ends and interpolated in the skin's --scale-space:
  *   hsb    hue, saturation, brightness and alpha each linear between the two stops — the Fleet app's scaleColor /
- *          rateColor arithmetic, exactly as gateway.js computed it before styles (a dark style's stops are hwb(),
+ *          rateColor arithmetic, exactly as gateway.js computed it before styles (a dark skin's stops are hwb(),
  *          HSB written without rounding);
  *   oklch  lightness, chroma and alpha linear, hue the shorter way round — what CSS color-mix(in oklch, …) does, the
- *          designer's choice for a light style, where a mix through HSB would muddy.
+ *          designer's choice for a light skin, where a mix through HSB would muddy.
  * The answer is always a number triple ({h, s, l, a}, CSS hsl/hsla via `css`): benchmarks.js measures a figure's
  * contrast from it, which a color-mix() string would not allow. A missing or malformed token THROWS, naming it: a
  * style that forgets a scale draws nothing in a stand-in colour (AGENTS.md: no fallbacks).
@@ -198,6 +198,6 @@ const palette = (() => {
   }
 
   function reset() { cache.clear(); }
-  document.addEventListener('fleet:style', reset);
+  document.addEventListener('fleet:skin', reset);
   return Object.freeze({ token, stops, space, hsl, css, rgb, luminance, reset });
 })();

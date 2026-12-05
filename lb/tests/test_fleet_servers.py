@@ -157,7 +157,6 @@ def test_a_classic_server_states_its_box_and_nothing_the_broker_decides():
 # ── the retired shape ────────────────────────────────────────────────────────
 
 OLD = """
-panel: {style: vibe}
 boxes:
   solo:
     hostname: solo-host

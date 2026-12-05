@@ -189,8 +189,9 @@ let checks = 0;
 }
 
 { // THE CSS: one family, the kinds in their hues from the page's tokens, readable on the dark ground.
-  assert.ok(/--tag-vllm:\s*\d+,\s*\d+,\s*\d+/.test(css) && /--tag-sglang:\s*\d+,\s*\d+,\s*\d+/.test(css) && /--tag-drafter:\s*\d+,\s*\d+,\s*\d+/.test(css),
-    'the three hues are tokens on :root');
+  // each engine's hue is a token on :root, read from one of the skin's vivid hues (vllm_lb/skins.py TOKENS)
+  assert.ok(/--tag-vllm:\s*var\(--vivid-[a-z]+-rgb\)/.test(css) && /--tag-sglang:\s*var\(--vivid-[a-z]+-rgb\)/.test(css)
+    && /--tag-drafter:\s*var\(--vivid-[a-z]+-rgb\)/.test(css), 'the three hues are tokens on :root');
   for (const rule of ['.tag.engine.vllm', '.tag.engine.sglang', '.tag.twin', '.tag.drafter', '.tag.rate', '.tag.rate.other', '.tag.gone', '.tag.running']) {
     assert.ok(css.includes(rule), `${rule} has no rule`);
   }

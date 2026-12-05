@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Skins and the Customize switch.** Every page's header has a Customize switch: on, a bar opens with a carousel of
+  skins (each card drawn from the skin's own colours, corners and wallpaper), shown live as you pick; Done saves ONE
+  revision of the gateway's Appearance (`POST /lb/appearance`, an admin's; `lb/state/appearance.json`, history kept),
+  so every browser and device shows it; Cancel / Esc put the old one back; a stale save is 409 with the newest. A skin
+  is a file in `lb/vllm_lb/library/skins/` (`label`, `base: light|dark`, `style: {font, radius, text, glass}`,
+  `tokens`), checked at boot by `vllm_lb/skins.py` — a bad file stops the boot naming it. Shipped: Aurora (**the
+  default**, with its wallpaper), Dark, Light, Terminal green, Vibe coded; plus Auto. Guide: `docs/guides/panel-skins.md`.
 - **A recipe is a directory, ready to be its own repository.** `library/recipes/<model-id>/recipe.yml` (moved, content
   unchanged) beside a standard file set: CHANGELOG.md by hand; README.md, NOTICE (every checkpoint with its sourced
   licence, models.json `sources.licenses`), LICENSE (Apache-2.0), .gitignore and tests/check.sh generated; a
@@ -133,6 +140,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `kv_available_tokens` are scrape keys `kv_used_tokens` / `kv_cached_tokens` / `kv_free_tokens`, with a history ring
   `kv_cached_pct` and a `throughput.kv_cache` block; vLLM and TensorFold publish no such count, so there it is
   "cached —" with the engine's reason (`kv_cache.cached_why`), never an estimate.
+
+### Removed
+- **The panel styles** (`static/styles/*.css`, `styles.js`, the "Style · …" menu, `vllm_lb/panel_styles.py`) and the
+  per-browser choice (`localStorage["lb.style"]`, forgotten at the first page). Vibe coded is close to the `vibe` skin (its grounds, inks, accent and engine hues; the colours the vocabulary now derives — parked, the cores, the third load balancer — follow the skin's hues); Clean →
+  Light, Glass → Aurora, Terminal → Terminal green; Mono (a typeface) returns as a font section of the Customize switch. The
+  fleet file's `panel: {style: …}` block is refused at boot naming the replacement — delete it; the setup wizard's
+  `panel.style` question is gone.
 
 ### Fixed
 - **The power panel reads every server, not one.** With several servers the gateway's one-server view names nobody,

@@ -71,7 +71,7 @@ def apu_sampler(tmp_path, *, network="host", containers=None, gpu=None, rdma=Non
 
 def collector(host: str, cards: tuple[str, ...], platform: str) -> HwCollector:
     listed = ", ".join(f"{{index: {i}, type: {k}, serves: false}}" for i, k in enumerate(cards))
-    fleet = parse_fleet(f"panel: {{style: vibe}}\ngateway: {{box: box}}\nmemory_free: {{ram_gib: 5, vram_gib: 0.5}}\nbox_groups: {{box: {{boxes: [box]}}}}\nboxes:\n  box: {{hostname: '{host}', platform: {platform}, cards: [{listed}]}}\n"
+    fleet = parse_fleet(f"gateway: {{box: box}}\nmemory_free: {{ram_gib: 5, vram_gib: 0.5}}\nbox_groups: {{box: {{boxes: [box]}}}}\nboxes:\n  box: {{hostname: '{host}', platform: {platform}, cards: [{listed}]}}\n"
                         "servers: {}\nload_balancers: {}\n", "fleet.yml")
     return HwCollector(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", hw_hosts=dict(fleet.hw_hosts), fleet=fleet,
                               hw_secret=SECRET))

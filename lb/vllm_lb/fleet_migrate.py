@@ -1,7 +1,7 @@
 """A FLEET FILE OF AN OLDER SHAPE, REWRITTEN — `python -m vllm_lb.fleet migrate <file>`
 (docs/design/load-balancers.md §4, Migration; docs/design/box-groups.md, Migration).
 
-THREE STEPS, the shape DETECTED (never a version number), run in order in one command (1, 2, then 3):
+FIVE STEPS, the shape DETECTED (never a version number), run in order in one command (1 to 5):
 
   1. only where the file states `clusters:` / `backends:` (before 2026-12-02): servers and load balancers (below)
   2. on its output, or on a file of the 2026-12-02 shape (servers that state `ranks`, no `box_groups:`): BOX GROUPS
@@ -15,6 +15,10 @@ THREE STEPS, the shape DETECTED (never a version number), run in order in one co
   3. on that output, or on a file already in box groups: RETIRED SERVER KEYS DROPPED (2026-12-03, `drop_retired`) —
      `run_at_boot` goes from every server (every launchable server is in the run; only a stored wish starts one), its
      trailing comment kept on a line of its own, each key dropped named on stderr.
+  4. every load balancer states its `port` (2026-12-04, `state_ports`): `port: none` where a file states none.
+  5. RETIRED TOP-LEVEL BLOCKS DROPPED (2026-12-05, `drop_top`): `panel:` (the panel's default style — the look is the
+     gateway's Appearance now, runtime state, fleet.RETIRED_FLEET_KEYS) goes, its lines and only its lines; the
+     operator's lines around it stay byte for byte; named on stderr.
 
 STEP 1:
 
@@ -81,7 +85,7 @@ class Rewritten:
     needs_protocols: tuple[str, ...]
     #: The values step 2 could not derive (`gateway.box`, `box_groups.<g>.roce`, …): a REQUIRED line marks each.
     required: tuple[str, ...] = ()
-    #: The keys step 3 dropped (`servers.<name>.run_at_boot`), each named on stderr.
+    #: The keys steps 3 and 5 dropped (`servers.<name>.run_at_boot`, `panel`), each named on stderr.
     dropped: tuple[str, ...] = ()
     #: The `load_balancers.<name>.port` keys step 4 stated as `none`, each named on stderr.
     ported: tuple[str, ...] = ()
@@ -150,11 +154,13 @@ def reemit(text: str, source: str) -> Rewritten:
     named (`required`), never written."""
     raw = yamlfile.parse(text, source)
     doc = _plan(text, source)[0] if _old(raw) else raw
-    if _grouped(doc) and not _retired_on(doc) and not _portless(doc):
+    if _grouped(doc) and not _retired_on(doc) and not _portless(doc) and not _top_retired(doc):
         _group_plan(doc, source)                         # refuses: already in box groups, nothing to migrate
     grouped = None if _grouped(doc) else _group_plan(doc, source)
     doc = copy.deepcopy(grouped.doc if grouped else doc)
-    dropped = tuple(_retired_on(doc))
+    dropped = tuple(_retired_on(doc)) + tuple(_top_retired(doc))
+    for k in DROPPED_TOP:
+        doc.pop(k, None)
     for c in doc["servers"].values():
         for k in DROPPED:
             if isinstance(c, dict):
@@ -277,14 +283,15 @@ def run(text: str, source: str) -> Rewritten:
     text = first.text if first else text
     now = yamlfile.parse(text, source)
     grouped = _grouped(now)
-    if grouped and not _retired_on(now) and not _portless(now):
+    if grouped and not _retired_on(now) and not _portless(now) and not _top_retired(now):
         rewrite_groups(text, source)                     # refuses: already in box groups, nothing to migrate
     second = None if grouped else rewrite_groups(text, source)
     text = second.text if second else text
     third, dropped = drop_retired(text, source)
     fourth, ported = state_ports(third, source)
-    return Rewritten(fourth, first.needs_protocols if first else _needs_protocols(
-        yamlfile.parse(fourth, source)["servers"]), second.required if second else (), dropped, ported)
+    fifth, gone = drop_top(fourth, source)
+    return Rewritten(fifth, first.needs_protocols if first else _needs_protocols(
+        yamlfile.parse(fifth, source)["servers"]), second.required if second else (), dropped + gone, ported)
 
 
 def _grouped(raw) -> bool:
@@ -349,6 +356,46 @@ def drop_retired(text: str, source: str) -> tuple[str, tuple[str, ...]]:
         for k in DROPPED:
             if isinstance(c, dict):
                 c.pop(k, None)
+    if yamlfile.parse(result, source) != want:
+        raise ValueError(cannot.format(why="the edited text does not read back as the migrated document"))
+    return result, tuple(dropped)
+
+
+# ── step 5: retired top-level blocks (2026-12-05) ────────────────────────────────────────────────────────────────
+
+#: The top-level keys step 5 drops: retired with nothing in the fleet file to move them to (fleet.RETIRED_FLEET_KEYS
+#: says why). `panel` held the panel's default style; the look is the gateway's Appearance (appearance.py) now.
+DROPPED_TOP = ("panel",)
+
+
+def _top_retired(raw) -> list[str]:
+    """Every DROPPED_TOP key `raw` states, in the file's order."""
+    return [k for k in (raw if isinstance(raw, dict) else ()) if k in DROPPED_TOP]
+
+
+def drop_top(text: str, source: str) -> tuple[str, tuple[str, ...]]:
+    """Step 5: `text` without each DROPPED_TOP block — its key line through the last line of its value (a comment
+    inside the block goes with it: it described the retired key), every other line the operator's, byte for byte —
+    then READ BACK: it must be the document with exactly those keys gone, or ValueError naming `migrate --plain`.
+    Returns the text and the keys dropped."""
+    raw = yamlfile.parse(text, source)
+    dropped = _top_retired(raw)
+    if not dropped:
+        return text, ()
+    cannot = (f"{source}: cannot be edited line by line keeping its comments ({{why}}); `python -m vllm_lb.fleet "
+              f"migrate {PLAIN} <file>` prints it re-emitted instead — every key and value, no comment")
+    lines = text.split("\n")
+    gone: set[int] = set()
+    for k, v in yaml.compose(text, Loader=yaml.SafeLoader).value:
+        if k.value not in DROPPED_TOP:
+            continue
+        if k.start_mark.column != 0:
+            raise ValueError(cannot.format(why=f"`{k.value}:` does not start its line"))
+        # a block value ends at the start of the next line (column 0); a flow or scalar value on its last line
+        last = v.end_mark.line - 1 if v.end_mark.column == 0 else v.end_mark.line
+        gone.update(range(k.start_mark.line, last + 1))
+    result = "\n".join(line for at, line in enumerate(lines) if at not in gone)
+    want = {k: v for k, v in raw.items() if k not in DROPPED_TOP}
     if yamlfile.parse(result, source) != want:
         raise ValueError(cannot.format(why="the edited text does not read back as the migrated document"))
     return result, tuple(dropped)

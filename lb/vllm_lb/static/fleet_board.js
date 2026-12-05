@@ -31,7 +31,7 @@
  * and a Retry — no last-known picture (no fallbacks, AGENTS.md). Nothing optimistic: a pill is drawn only from a
  * document, so a Start shows the moment the gateway has it.
  *
- * COLOUR ROLES: the panel's own tokens (gateway.css, every style re-values them): --accent is "you can act here" and
+ * COLOUR ROLES: the panel's own tokens (gateway.css, every skin re-values them): --accent is "you can act here" and
  * nothing else is blue; --ok serving; --warn in progress, a box above 85 %, "not used"; --bad failed / refused /
  * Remove; --lb-0..3 tell the load balancers apart (index = their order).
  *

@@ -78,9 +78,9 @@
 .fb-sv.fb-st-stopped text { fill: var(--ink-faint); }
 .fb-sv.fb-st-failed .fb-pl { stroke: var(--bad); }
 .fb-sv.fb-st-failed .fb-t-fig { fill: var(--bad); font-weight: 700; }
-.fb-sv.fb-st-busy .fb-pl { stroke: var(--warn); }
+.fb-sv.fb-st-busy .fb-pl { stroke: var(--working); }
 .fb-sv.fb-st-removing { opacity: .5; }
-.fb-sv .fb-prog { fill: var(--warn); opacity: .2; }
+.fb-sv .fb-prog { fill: var(--working); opacity: .2; }
 .fb-net .fb-unused { fill: var(--warn); }
 /* one of a model's replicas (servers of one model ref, fleet_board.js fbReplicas): a ×n chip on the pill's corner —
    neutral ink, not --accent: it says how many, it is not a place to act */
@@ -89,7 +89,7 @@
 .fb-ic-ok { fill: var(--ok); }
 .fb-ic-off { fill: none; stroke: var(--ink-faint); stroke-width: 1.5; }
 .fb-ic-bad { fill: var(--bad); }
-.fb-ic-spin { fill: none; stroke: var(--warn); stroke-width: 2; stroke-dasharray: 7 21; stroke-linecap: round;
+.fb-ic-spin { fill: none; stroke: var(--working); stroke-width: 2; stroke-dasharray: 7 21; stroke-linecap: round;
   transform-box: fill-box; transform-origin: center; animation: fb-spin 1s linear infinite; }
 .fb-ic-wait { fill: none; stroke: var(--warn); stroke-width: 1.5; stroke-dasharray: 2 2; }
 @keyframes fb-spin { to { transform: rotate(360deg); } }
@@ -160,7 +160,7 @@
 .fb-pk-group { padding: 8px 8px 2px; color: var(--ink-faint); font-size: var(--fb-fs-tiny); }
 .fb-pk-row { display: grid; grid-template-columns: 1fr auto; gap: 0 10px; width: 100%; text-align: left; border: 0;
   background: transparent; border-radius: var(--radius-band); padding: 6px 8px; cursor: pointer; min-height: 44px; }
-.fb-pk-row:hover { background: var(--panel-2); }
+.fb-pk-row:hover { background: var(--row-hover); }
 .fb-nm { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
 .fb-sz { color: var(--ink-dim); font-variant-numeric: tabular-nums; }
 .fb-why { grid-column: 1 / 3; color: var(--ok); font-size: var(--fb-fs-small); display: -webkit-box; -webkit-line-clamp: 2;
@@ -232,7 +232,7 @@
 .fb-dk-mk { flex: none; display: inline-block; width: 9px; height: 9px; }
 .fb-dk-ok { border-radius: 50%; background: var(--ok); }
 .fb-dk-bad { background: var(--bad); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
-.fb-dk-spin { border-radius: 50%; border: 2px dashed var(--warn); }
+.fb-dk-spin { border-radius: 50%; border: 2px dashed var(--working); }
 .fb-dock-fold { flex: none; position: relative; width: 28px; height: 28px; margin: 3px 3px 0 0; border: 0; background: transparent;
   border-radius: var(--radius-pill); cursor: pointer; color: var(--ink-faint); }
 .fb-dock-fold:hover { color: var(--ink); background: var(--panel-2); }

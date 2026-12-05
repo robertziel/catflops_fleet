@@ -15,71 +15,51 @@
 
 :root {
   /* ── THE TOKENS: every colour, typeface, type size, radius, rule and elevation the panel draws with, defined ONCE.
-     These values ARE the style "Vibe coded" (key `vibe`, styles/index.json): the default, the look the panel had
-     before styles existed (operator 2026-10-30: "Add switch between styles, current is 'Vibe coded'"). Another style
-     is a sheet under styles/ scoped to :root[data-style="<key>"] that re-values these names and, where a token cannot
-     say it, overrides a rule. Outside this block no stylesheet of the panel writes a colour, a font family, a type
-     size or a radius as a literal (tests/test_style_tokens.py). Scripts that COMPUTE a colour (the load, rate and
-     queue scales, an idle core, a figure's contrast) read these through palette.js — never a copy of their own. ── */
+     THE SKIN'S COLOURS ARE NOT HERE. A skin (vllm_lb/library/skins/, vllm_lb/skins.py TOKENS) sets the thirty-two
+     colours a look is made of — --bg, --panel(-2), --surface-3, --line(-strong), --ink(-dim, -faint), --track,
+     --row-rule, --row-hover, the frosted --mat-*, eight --vivid-* hues, --button-fill, --ok, --warn, --bad, --accent,
+     --working, --scrim (and the -rgb triple of each hex one) — and its style (--sans, the --radius-* scale,
+     --body-size, --mat-blur), all in the <style id="skins-css"> the gateway writes into every page's <head>, on
+     :root[data-skin…] (skin.js applies it before first paint). What follows is the rest of the panel's palette DERIVED
+     from those, plus what a DARK base needs that no skin sets (the figure scales, the mark, the shadows); a LIGHT base
+     re-values those in skins.css. Outside this block (and skins.css's) no stylesheet of the panel writes a colour, a
+     font family, a type size or a radius as a literal (tests/test_style_tokens.py). Scripts that COMPUTE a colour
+     (the load, rate and queue scales, an idle core, a figure's contrast) read these through palette.js. ── */
 
-  /* SURFACES AND INK */
-  --bg: #0d1117;
-  --panel: #161b22;
-  --panel-2: #1b2129;
-  --surface-3: var(--panel-2);   /* a hover / pressed surface: this style has no third surface */
-  --line: #2b313c;
-  --line-strong: var(--line);    /* a control's border, the "off" diode */
-  --ink: #e6edf3;
-  --neutral-rgb: 139, 148, 158;  /* the neutral hue a tag or a button tints its ground with */
-  --ink-dim: rgb(var(--neutral-rgb));
-  --ink-faint-rgb: 129, 138, 148;
-  --ink-faint: rgb(var(--ink-faint-rgb));   /* the faintest text still reads: 4.6:1 on --panel-2 (#6e7681 was 3.5:1) */
-  --muted: #8b93a1;              /* a graph's dashed target line */
-  --track: var(--line);          /* the unlit part of a ring or a fan */
-  --track-bar: #30363d;          /* a saturation bar's empty part */
-  --track-progress: #222831;     /* a progress bar's empty part */
+  /* SURFACES AND INK, beyond the skin's */
+  --neutral-rgb: var(--ink-dim-rgb);   /* the neutral hue a tag or a button tints its ground with */
+  --muted: var(--ink-faint);           /* a graph's dashed target line */
+  --track-bar: var(--surface-3);       /* a saturation bar's empty part */
+  --track-progress: var(--track);      /* a progress bar's empty part */
   --shade-rgb: 0, 0, 0;          /* shadows */
   --on-fill: rgba(var(--shade-rgb), .75);   /* the tick drawn over a filled (green) step */
-  --scrim: rgba(1, 4, 9, .72);   /* behind a modal dialog */
   --scrim-sheet: rgba(var(--shade-rgb), .5);   /* behind the phone's bottom sheet */
+  --on-button: #ffffff;          /* a label on --button-fill: every skin's fill keeps it ≥ 4.5:1 (tests/test_skins.py) */
 
-  /* MEANING. Each hue is an RGB triplet first, so a rule can tint a ground with the same hue it writes in
-     (rgba(var(--ok-rgb), .15)); the plain colour is that triplet — one place per value. */
-  --ok-rgb: 63, 185, 80;
-  --ok: rgb(var(--ok-rgb));
-  --ok-hi: #7ee787;              /* the bright green: a multiplying core, a held Start's pill */
-  --warn-rgb: 210, 153, 34;
-  --warn: rgb(var(--warn-rgb));
-  --bad-rgb: 248, 81, 73;
-  --bad: rgb(var(--bad-rgb));
-  --accent-rgb: 88, 166, 255;
-  --accent: rgb(var(--accent-rgb));
-  --park: #6ea8fe;               /* parked: deliberate, standing by — never the fault colour */
-  --park-rgb: var(--accent-rgb); /* a parked diode's halo: the accent's, as it always was here */
-  --step-current-rgb: 227, 179, 65;
-  --step-current: rgb(var(--step-current-rgb));   /* a step in progress: the startup strip, its spinner and bar */
-  --hold-pill-ok: var(--ok-hi);  /* the seconds-left pill on a held Start … */
-  --hold-pill-stop: #ffa198;     /* … a held Stop … */
-  --hold-pill-swarm: #79c0ff;    /* … a held swarm */
-  /* THE TAG HUES (`.tag`, below): RGB triplets, so a tag can tint its ground with the same hue it writes in.
-     vLLM is the accent blue; SGLang violet and the drafter teal are used by nothing else on the page, so each
-     reads as its kind at a glance. All three keep AA (≥ 4.5:1) as text over their 14 % tint on --panel. */
-  --tag-vllm: 88, 166, 255;     /* the accent's hue, as its own token: a style may part them */
-  --tag-sglang: 188, 140, 255;
-  --tag-tensorfold: 236, 132, 199;   /* TensorFold (2026-10-29): pink, used by nothing else; AA as the other two */
-  --tag-drafter: 57, 197, 187;
+  /* MEANING. --ok, --warn, --bad and --accent (and their -rgb triples, so a rule can tint a ground with the same hue it
+     writes in: rgba(var(--ok-rgb), .15)) are the skin's. */
+  --ok-hi: color-mix(in oklch, var(--ok), #ffffff 35%);   /* the bright green: a multiplying core, a held Start's pill */
+  --park: var(--vivid-blue);     /* parked: deliberate, standing by — never the fault colour */
+  --park-rgb: var(--vivid-blue-rgb);
+  --step-current: var(--vivid-yellow);   /* a step in progress: the startup strip, its spinner and bar */
+  --step-current-rgb: var(--vivid-yellow-rgb);
+  /* THE TAG HUES (`.tag`, below): RGB triplets, so a tag can tint its ground with the same hue it writes in — each
+     engine a vivid of the skin's: vLLM blue, SGLang violet, TensorFold pink, the drafter teal. */
+  --tag-vllm: var(--vivid-blue-rgb);
+  --tag-sglang: var(--vivid-purple-rgb);
+  --tag-tensorfold: var(--vivid-pink-rgb);
+  --tag-drafter: var(--vivid-teal-rgb);
   /* THE LOAD BALANCERS' HUES (the Fleet board, fleet_board.css): one per load balancer, by its order — its pill's
-     outline, its wire, its rails. The panel's own violet / teal / pink / ochre, read from the tags above, so every
-     style that re-values a tag re-values these: no style has to name them. */
+     outline, its wire, its rails. Read from the tags above and the skin's orange (ochre), so every skin re-values them. */
   --lb-0: rgb(var(--tag-sglang));
   --lb-1: rgb(var(--tag-drafter));
   --lb-2: rgb(var(--tag-tensorfold));
-  --lb-3: rgb(var(--step-current-rgb));
+  --lb-3: var(--vivid-orange);
   /* A CPU's cores (gateway.js `cpuChip`): multiplying, waiting on memory, other work; an idle core's RGB (gateway.js
      `coreColour` draws it at alpha .35 → .60 across 0–10 %). */
   --core-mul: var(--ok-hi);
-  --core-mem: #1f8fa8;
-  --core-other: #434d5c;
+  --core-mem: var(--vivid-teal);
+  --core-other: var(--line-strong);
   --core-idle: var(--neutral-rgb);
   /* THE GLYPHS AND GRAPHS: a GPU fan's blades; the fill under a graph's line (gateway.js `sparkline` writes it as the
      path's fill-opacity); a status diode's size; and whether a style GLOWS — 1 here: a rate at its target lights its
@@ -110,22 +90,20 @@
 
   /* THE MARK (index.html's catflops card-flop) and the wordmark beside it: silver, the low-load cyan and green. */
   --brand-mark: #B1B8C0;
-  --brand-mark-pkg: #1B2129;
+  --brand-mark-pkg: var(--panel-2);
   --brand-mark-line: #818A94;
   --brand-mark-idle: #8B949E;
-  --brand-mark-a: #78F9E5;
-  --brand-mark-b: #3FF27A;
+  --brand-mark-a: var(--vivid-teal);
+  --brand-mark-b: var(--vivid-green);
   --wm-cat: #CBD2D9;
   --wm-flops: #64EBDB;
   --wm-fleet: #7BEE98;
 
-  /* TYPE. Families, then the size scale, named by hundredths of a rem (--fs-76 is .76rem), so a style can rescale a
-     step without hunting for its rules. */
-  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  /* TYPE. Families, then the size scale, named by hundredths of a rem (--fs-76 is .76rem). --sans (the skin's `font`)
+     and --body-size (its `text`) are the skin's. */
   --sans-ui: system-ui, sans-serif;   /* the (i) tooltip's */
   --serif: Georgia, serif;            /* the italic (i) mark */
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
-  --body-size: 14px;
   --small: .7rem;         /* the smallest text on the page, 11.2px: below 11px a label is a smudge */
   /* A STACKED TILE HEAD (label over figure, `.t-head` in a narrow row) is as tall as its label's line and its
      figure's, whatever the style makes them (`auto`). A fixed 2.3rem squashed the label under the figure in every
@@ -138,20 +116,13 @@
   --fs-svg-tiny: 5.5px;   /* inside the GPU glyph's 64-unit drawing: the VRAM label */
   --fs-svg-figure: 10px;  /* inside the GPU glyph: its VRAM percentage */
 
-  /* SHAPE: the radius scale, a rule, three elevations. */
-  --radius-card: 14px;    /* a card, the connect dialog, a tile in edit mode */
-  --radius-menu: 12px;    /* the header menus */
-  --radius-band: 10px;    /* a band inside a card: the tile row, the ceilings, a hold button */
-  --radius-box: 8px;      /* an alert, a strip, a box inside a band */
-  --radius-ctl: 7px;      /* a control: a select, a segment, a route button */
-  --radius-ctl-sm: 6px;   /* a small control: an input, a header button */
-  --radius-badge: 5px;
-  --radius-chip: 4px;     /* a tag, a code chip, a progress bar */
+  /* SHAPE: the radius scale (--radius-card … --radius-chip are the skin's `radius`; the small parts of a drawing stay),
+     a rule, three elevations. */
   --radius-3: 3px; --radius-2: 2px; --radius-1: 1px;   /* the small parts of a drawing: a key square, a bar */
   --radius-pill: 999px;
   --radius-tally: .6rem;  /* the trail's "again" / "taken" counters */
   --rule: 1px solid var(--line);
-  --shadow-menu: 0 10px 30px rgba(var(--shade-rgb), .45);   /* the Layout and Style menus */
+  --shadow-menu: 0 10px 30px rgba(var(--shade-rgb), .45);   /* the Layout menu, the Customize bar */
   --shadow-pop: 0 12px 32px rgba(var(--shade-rgb), .45);    /* the model picker's list */
   --shadow-sheet: 0 -12px 40px rgba(var(--shade-rgb), .55); /* that list as a phone's bottom sheet */
 
@@ -205,50 +176,20 @@ body {
 .wm-fleet { color: var(--wm-fleet); }
 .brand .sub { font-size: var(--fs-74); color: var(--ink-faint); }
 
-/* THE HEADER'S CONTROLS (every page): the right-hand row, and its one small button — Layout (layout.js, index only),
-   Style (styles.js) and the page link (index → "Legacy view", legacy → "Back to fleet") — in one visual language. A
+/* THE HEADER'S CONTROLS (every page): the right-hand row, and its one small button — Layout (layout.js, index only)
+   and the page link (index → "Legacy view", legacy → "Back to fleet") — in one visual language. A
    phone's header keeps the chosen name, not the word before it. */
 .top-right { display: flex; align-items: center; gap: .9rem; min-width: 0; }
 .page-link { text-decoration: none; }
-.ly-open, .st-open, .page-link {
+.ly-open, .page-link {
   font: inherit; font-size: var(--fs-78); color: var(--ink-dim); background: none; cursor: pointer;
   border: var(--rule); border-radius: var(--radius-ctl-sm); padding: .2rem .55rem; white-space: nowrap;
 }
-.ly-open:hover, .ly-open[aria-expanded="true"], .st-open:hover, .st-open[aria-expanded="true"], .page-link:hover { color: var(--ink); border-color: var(--ink-faint); }
-.ly-open:focus-visible, .st-open:focus-visible, .page-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.ly-open b, .st-open b { font-weight: 600; color: var(--ink); }
+.ly-open:hover, .ly-open[aria-expanded="true"], .page-link:hover { color: var(--ink); border-color: var(--ink-faint); }
+.ly-open:focus-visible, .page-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ly-open b { font-weight: 600; color: var(--ink); }
 @media (max-width: 600px) { .ly-word, .pl-word { display: none; } }
 
-/* THE STYLE MENU (styles.js): a short list under its button, one radio item per style, the checked one marked as the
-   Layout menu marks its template; the line under it says where the choice is kept. */
-.st-slot { position: relative; flex: none; }
-.st-menu {
-  position: absolute; top: calc(100% + .35rem); right: 0; z-index: 6; min-width: 13rem; display: grid; gap: .15rem;
-  padding: .35rem; background: var(--panel); color: var(--ink); border: var(--rule); border-radius: var(--radius-menu);
-  box-shadow: var(--shadow-menu); font-size: var(--fs-82);
-}
-.st-item {
-  font: inherit; text-align: left; color: var(--ink); background: none; cursor: pointer; border: 0;
-  border-radius: var(--radius-ctl-sm); padding: .35rem .55rem;
-}
-.st-item:hover, .st-item:focus-visible { background: var(--surface-3); outline: none; }
-.st-item[aria-checked="true"] { font-weight: 600; box-shadow: inset 2px 0 0 var(--accent); }
-/* The deployment's default (the fleet's panel.style): inherits the item's colour, so a style's hover keeps it legible. */
-.st-tag { margin-left: .4rem; font-size: var(--small); font-weight: 400; color: inherit; opacity: .7; }
-.st-store, .st-dim { margin: .2rem .55rem .1rem; font-size: var(--small); color: var(--ink-faint); }
-
-/* THE STYLE'S NOTICES: the Layout notice's line (layout.css .ly-note), on every page. */
-.st-notice { margin: var(--gap) var(--gutter) 0; display: grid; gap: .3rem; }
-.st-note {
-  display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .6rem; padding: .4rem .7rem; font-size: var(--fs-78);
-  color: var(--ink-dim); background: var(--panel); border: var(--rule); border-left: 3px solid var(--warn); border-radius: var(--radius-box);
-}
-.st-act {
-  font: inherit; font-size: var(--fs-74); line-height: 1.2; color: var(--ink-dim); background: var(--panel-2); cursor: pointer;
-  border: var(--rule); border-radius: var(--radius-ctl-sm); padding: .2rem .5rem; min-height: 1.7rem;
-}
-.st-act:hover { color: var(--ink); border-color: var(--ink-faint); }
-.st-act:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .brand a { color: var(--accent); }
 .conn { display: flex; align-items: center; gap: .45rem; font-size: var(--fs-78); color: var(--ink-dim); min-width: 0; }
 .conn .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-faint); flex: none; }
@@ -1374,15 +1315,15 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; b
    most of an hour — and wears red; a test swarm reconfigures nothing and wears blue. */
 .cp-action, .swarm { display: grid; gap: .35rem; padding-top: .5rem; border-top: var(--rule); min-width: 0; }
 .hold {
-  --tint: var(--ok-rgb); --pill: var(--hold-pill-ok);
+  --tint: var(--ok-rgb); --pill-rgb: var(--ok-rgb);
   position: relative; overflow: hidden; display: flex; align-items: center; gap: .6rem; width: 100%;
   min-height: 44px; padding: .4rem .8rem .55rem; border: 1px solid rgba(var(--tint), .55); border-radius: var(--radius-band);
   background: rgba(var(--tint), .16); color: var(--ink); font: inherit; font-size: var(--fs-100); font-weight: 600;
   text-align: left; cursor: pointer;
   touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
-.hold.stop  { --tint: var(--bad-rgb); --pill: var(--hold-pill-stop); }
-.hold.swarm { --tint: var(--accent-rgb); --pill: var(--hold-pill-swarm); min-height: 44px; font-size: var(--fs-95); }
+.hold.stop  { --tint: var(--bad-rgb); --pill-rgb: var(--vivid-red-rgb); }
+.hold.swarm { --tint: var(--accent-rgb); --pill-rgb: var(--vivid-blue-rgb); min-height: 44px; font-size: var(--fs-95); }
 .hold:hover:not(:disabled) { background: rgba(var(--tint), .22); }
 .hold:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .hold.holding { box-shadow: 0 0 0 3px rgba(var(--tint), .25); }
@@ -1403,7 +1344,7 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; b
 .hold-label { position: relative; flex: 1 1 auto; min-width: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .hold-pill {
   position: relative; flex: none; font-size: var(--fs-78); font-weight: 500; line-height: 1.3; white-space: nowrap;
-  padding: .12rem .5rem; border-radius: var(--radius-pill); background: rgba(var(--tint), .18); color: var(--pill);
+  padding: .12rem .5rem; border-radius: var(--radius-pill); background: rgba(var(--pill-rgb), .3); color: var(--ink);   /* the hue is the skin's vivid tint; the words are ink, readable in every skin */
 }
 .hold.holding .hold-pill, .hold:disabled .hold-pill { display: none; }
 .hold-track {
@@ -1425,7 +1366,7 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; b
 .hold.swarm.live .hold-track i { transition: transform .4s linear; }
 @media (prefers-reduced-motion: reduce) { .hold.swarm.live .hold-track i { transition: none; } }
 
-.hold.kv-clear { --tint: var(--accent-rgb); --pill: var(--hold-pill-swarm); min-height: 44px; font-size: var(--fs-95); }
+.hold.kv-clear { --tint: var(--accent-rgb); --pill-rgb: var(--vivid-blue-rgb); min-height: 44px; font-size: var(--fs-95); }
 .hold.kv-clear[hidden] { display: none; }
 .kv-scope { margin: .35rem 0 .25rem; }
 .kv-scope[hidden] { display: none; }
@@ -1869,7 +1810,7 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; b
 .ac-save:disabled { color: var(--ink-faint); border-color: var(--line-strong); opacity: .55; cursor: default; }
 .ac-role:focus-visible, .ac-chip:focus-visible, .ac-save:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .ac-open { display: inline-flex; align-items: center; gap: .35rem; }
-/* two heads: a mark, drawn by a mask so it takes the button's colour in every style */
+/* two heads: a mark, drawn by a mask so it takes the button's colour in every skin */
 .ac-glyph {
   width: .95rem; height: .95rem; flex: none; background: currentColor;
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='6' cy='5' r='2.6'/%3E%3Cpath d='M1 14c0-3 2.2-5 5-5s5 2 5 5z'/%3E%3Ccircle cx='11.5' cy='5.5' r='2'/%3E%3Cpath d='M11.6 9.1c2 .2 3.4 2 3.4 4.4V14h-3.3c0-1.9-.6-3.6-1.7-4.6.5-.2 1-.3 1.6-.3z'/%3E%3C/svg%3E") center / contain no-repeat;
@@ -1927,5 +1868,5 @@ html[data-role="member"] .cl-act { display: none !important; }
   .lb-stale:not([hidden]) { display: block; }
   /* the style and layout buttons shrink too ("default · edited" after an arrangement), their words whole in the title */
   .top-right > * { min-width: 0; }
-  :is(.ly-open, .st-open, .page-link) { max-width: 36vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  :is(.ly-open, .page-link) { max-width: 36vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }

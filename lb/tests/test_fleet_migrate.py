@@ -27,7 +27,6 @@ def fill(text: str, gateway: str = "node-1") -> str:
     return re.sub(rf"^(\s+){REQUIRED_MARK}roce: .*$", r"\1roce: {hcas: [mlx_a, mlx_b], gid_index: 3}", text, flags=re.M)
 
 BOXES = """
-panel: {style: vibe}
 boxes:
   node-1:
     hostname: node-1-host
@@ -146,7 +145,6 @@ def test_a_model_the_library_does_not_know_is_refused_naming_it():
 # ── the operator's comments survive; what the loader will still refuse is said ───────────────────────
 
 COMMENTED = """# the lab's fleet: the pair, a GUI node, a classic server
-panel: {style: vibe}   # the default style
 boxes:
   node-1:
     hostname: node-1-host
@@ -402,6 +400,56 @@ def test_a_grouped_file_with_nothing_retired_is_still_nothing_to_migrate():
     from tests.fleet_files import PARALLEL
     with pytest.raises(ValueError, match="nothing to migrate"):
         run(PARALLEL, "fleet.yml")
+
+
+# ── step 5: retired top-level blocks (2026-12-05) ────────────────────────────────────────────────────────────────
+
+def _with_panel(flow: bool = False) -> str:
+    """A grouped file of before 2026-12-05: it still states the panel's default style — a block with comments, after
+    the boxes and before the servers (the history above and below it is the operator's), or one flow line."""
+    from tests.fleet_files import PARALLEL
+    block = ("panel: {style: glass}   # 2026-10-31\n" if flow
+             else "panel:                  # the look every browser opens in, 2026-10-31\n"
+                  "  # glass reads best on the wall screen\n  style: glass\n")
+    return PARALLEL.replace("servers:\n", "# the panel, then the servers\n" + block + "servers:\n", 1)
+
+
+@pytest.mark.parametrize("flow", [False, True])
+def test_step_five_drops_the_retired_panel_block_keeping_every_other_line(flow):
+    from tests.fleet_files import PARALLEL
+    out = run(_with_panel(flow), "fleet.yml")
+    assert "panel:" not in out.text and "style: glass" not in out.text and out.dropped == ("panel",)
+    assert "# the panel, then the servers\nservers:\n" in out.text, "the operator's other lines stay, byte for byte"
+    assert parse_fleet(out.text, "fleet.yml") == parse_fleet(PARALLEL, "fleet.yml"), "the same deployment"
+    assert out.required == () and out.needs_protocols == ()
+
+
+def test_step_five_names_the_block_dropped_on_stderr_and_exits_0(tmp_path, capsys):
+    old = tmp_path / "fleet.yml"
+    old.write_text(_with_panel())
+    assert main(["migrate", str(old)]) == 0
+    err = capsys.readouterr().err.strip().splitlines()
+    assert len(err) == 1 and err[0].startswith("fleet: dropped panel: retired (2026-12-05) — "), err
+    assert "Customize switch" in err[0] and "POST /lb/appearance" in err[0]
+
+
+def test_the_plain_form_drops_the_panel_block_too():
+    from tests.fleet_files import PARALLEL
+    from vllm_lb.fleet_migrate import reemit
+    out = reemit(_with_panel(), "fleet.yml")
+    assert out.dropped == ("panel",) and "panel" not in yaml_keys(out.text)
+    assert parse_fleet(out.text, "fleet.yml") == parse_fleet(PARALLEL, "fleet.yml")
+
+
+def yaml_keys(text: str) -> list:
+    """The top-level keys of a fleet document."""
+    import yaml
+    return list(yaml.safe_load(text))
+
+
+def test_the_boot_refusal_of_panel_names_the_migrate_command():
+    from vllm_lb.fleet import RETIRED_FLEET_KEYS
+    assert "python -m vllm_lb.fleet migrate" in RETIRED_FLEET_KEYS["panel"][0]
 
 
 # ── step 4: every load balancer states its port (2026-12-04) ──────────────────────────────────────────────

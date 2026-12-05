@@ -27,8 +27,6 @@ FW = "faster-whisper-large-v3-turbo"
 
 def fleet(bound: int = 20, *, card: str = "radeon8060s") -> str:
     return f"""
-panel:
-  style: vibe
 gateway: {{box: apu}}
 memory_free: {{ram_gib: 5, vram_gib: 0.5}}
 box_groups:
@@ -306,8 +304,6 @@ def observed(local_beside: bool = False) -> str:
         node_limits: {{memory_gib: 24, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}}, cards: [{{index: 0, type: radeon8060s, serves: true}}]}}""" \
         if local_beside else ""
     return f"""
-panel:
-  style: vibe
 gateway: {{box: box-a}}
 memory_free: {{ram_gib: 5, vram_gib: 0.5}}
 boxes:

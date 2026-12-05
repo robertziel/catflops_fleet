@@ -172,7 +172,7 @@ def test_deepseeks_b12x_kernels_are_its_gb10_override_alone():
 
 # ── where a checkpoint sits is the deployment's ─────────────────────────────────────────────────────
 
-NO_CHECKPOINTS = ("panel: {style: vibe}\ngateway: {box: solo}\nmemory_free: {ram_gib: 5, vram_gib: 0.5}\nbox_groups: {solo: {boxes: [solo]}}\nboxes:\n  solo: {hostname: s, platform: linux/amd64, cards: [{index: 0, type: rtx5090, "
+NO_CHECKPOINTS = ("gateway: {box: solo}\nmemory_free: {ram_gib: 5, vram_gib: 0.5}\nbox_groups: {solo: {boxes: [solo]}}\nboxes:\n  solo: {hostname: s, platform: linux/amd64, cards: [{index: 0, type: rtx5090, "
                   "serves: true}]}\nservers: {}\nload_balancers: {}\ncheckpoints: {}\n")
 
 

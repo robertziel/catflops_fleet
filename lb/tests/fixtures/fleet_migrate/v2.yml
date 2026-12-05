@@ -4,7 +4,6 @@
 
 # A fleet of the 2026-12-02 shape (servers + load balancers, every server stating ranks): the input of
 # `python -m vllm_lb.fleet migrate` step 2 (tests/test_fleet_migrate.py). v2.yml is what it prints.
-panel: {style: vibe}   # the default style
 boxes:
   node-1:
     hostname: node-1-host

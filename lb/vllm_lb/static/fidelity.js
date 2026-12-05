@@ -9,8 +9,8 @@
  * TP under the model — and, when the LB could not read some of those, "<n> unread" opening to its reasons. A failed /
  * interrupted / unreadable run is a row with no figure and ONE line — its status and the error's first clause
  * ("failed · returned no token logprobs", `fidErrLine`) — that opens (<details>, title) to the server's whole words:
- * a three-line sentence in the table read as prose (the UX audit). The checkboxes wear the style's tokens
- * (fidelity.css): the native white square glared on the dark styles. Ticking two finished runs (the older is A, the
+ * a three-line sentence in the table read as prose (the UX audit). The checkboxes wear the skin's tokens
+ * (fidelity.css): the native white square glared on the dark skins. Ticking two finished runs (the older is A, the
  * reference) asks the LB for the paired comparison and prints ΔNLL with its interval, and "same quality" when that
  * interval spans 0. A figure the LB could not read is "—".
  *

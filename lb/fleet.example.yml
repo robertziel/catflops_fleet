@@ -13,10 +13,6 @@
 # gateway's own box, which only sends hardware telemetry (a group of its own). lb/fleet.one-host.example.yml: one box with two cards and a one-host server.
 # Addresses are documentation ranges (RFC 5737); names are placeholders.
 
-panel:                              # the gateway panel (its web UI)
-  style: glass                      # the style it opens in for a browser that chose none — a key of
-                                    # vllm_lb/static/styles/index.json: vibe | clean | mono | glass | terminal. Each browser may
-                                    # still pick its own (the Style menu; kept in that browser only)
 
 health:                             # OPTIONAL — hardware health findings (vllm_lb/health.py) and their alerts (lb/.env
                                     # LB_ALERT_*). Absent: findings are off and the panel says so. Present: every key.

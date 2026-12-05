@@ -39,7 +39,9 @@ const ok = (cond, what) => { rows.push([!!cond, what]); console.log(`${cond ? 'P
 const browser = await chromium.launch();
 async function open(width, scheme) {
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: scheme });
-  await ctx.addInitScript(() => localStorage.setItem('lb.style', JSON.stringify({ key: 'glass', href: '/styles/glass.css' })));
+  // the Auto skin follows the context's colour scheme (the light or dark base), previewed — the gateway's saved skin is
+  // never changed by an audit
+  await ctx.addInitScript(() => document.addEventListener('DOMContentLoaded', () => window.fleetSkin.preview({ skin: 'auto' })));
   const page = await ctx.newPage();
   const errs = [];
   // the refused Start's 409 is the browser logging the gateway's expected refusal (asserted below), not a page error

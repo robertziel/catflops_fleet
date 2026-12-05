@@ -28,6 +28,7 @@ import collections
 import functools
 import http.client
 import itertools
+import hashlib
 import json
 import logging
 import math
@@ -42,7 +43,7 @@ import urllib.parse
 from dataclasses import asdict, dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from vllm_lb import (affinity, events, health, inform, messages_via_chat, multipart, panel_styles, prompt_count, protocols, roles, router,
+from vllm_lb import (affinity, appearance, events, health, inform, messages_via_chat, multipart, prompt_count, skins, protocols, roles, router,
                      status_delta, topology, websearch)
 from vllm_lb import cluster_exec
 from vllm_lb.bench import BenchStore
@@ -424,8 +425,8 @@ _CONTENT_TYPES = {
     ".svg": "image/svg+xml",
     ".ico": "image/x-icon",
     ".json": "application/json",
-    # A style's vendored fonts (static/styles/fonts/): a font sent as octet-stream under `nosniff` is a font the
-    # browser may refuse, and the style would draw in a fallback face the operator never chose.
+    # A skin's vendored fonts (static/fonts/): a font sent as octet-stream under `nosniff` is a font the browser may
+    # refuse, and the skin would draw in a fallback face the operator never chose.
     ".woff2": "font/woff2",
     ".txt": "text/plain; charset=utf-8",
 }
@@ -1086,6 +1087,24 @@ class _FleetSwap:
     opened: dict = field(default_factory=dict)
 
 
+
+#: How long a content-stamped file is kept: a year, and `immutable` — its URL can never name other bytes.
+FOREVER = "public, max-age=31536000, immutable"
+
+
+def _cache_control(body: bytes, raw_path: str) -> str:
+    """FOREVER when the request's `?v=` is the first 12 hex of the sha256 of `body` — the stamp the build writes on
+    every script, sheet and font (lb/Dockerfile) and skins.background_url on every wallpaper, so that URL names this
+    content and nothing else — and `no-cache` otherwise (no stamp, or an older build's): revalidated, never stale."""
+    stamp = urllib.parse.parse_qs(urllib.parse.urlsplit(raw_path).query).get("v")
+    return FOREVER if stamp == [hashlib.sha256(body).hexdigest()[:12]] else "no-cache"
+
+def _unreadable(exc: Exception) -> tuple[int, dict]:
+    """The answer to a page or an Appearance request while lb/state/appearance.json cannot be read: 500, naming the
+    file and why (appearance.Unreadable's message) — the operator fixes or removes the file; no look is substituted."""
+    return 500, {"error": {"type": "appearance_unreadable", "message": f"the gateway's Appearance cannot be read: {exc}"
+                           " — fix the file or delete it (no file = nobody chose: the default skin)"}}
+
 class Proxy:
     #: Choosing the CLASSIC model needs broker_parrot to launch from a named artifact (M7, pass 4's
     #: PHASE C). Until that engine change ships the page shows which model classic vLLM serves, but must
@@ -1117,6 +1136,10 @@ class Proxy:
         self.box_setup = None
         #: what the gateway knows of each box's power (box_power.py; main sets it with box setup) — None without
         self.box_power = None
+        #: THE PANEL'S LOOK (skins.py, appearance.py): the skin library, read once at boot — a skin file that does not
+        #: load stops the boot here, naming it — and the gateway's Appearance, a revision in lb/state every page carries.
+        self.skins = skins.library()
+        self.appearance = appearance.Appearance(appearance.path_for(cfg), self.skins)
         #: THE TAGGED DEFAULT MODELS (default_model.py): read from the state directory at boot and handed to the hub —
         #: every routing question reads them from the snapshot; set and cleared from the panel (`default_model_request`).
         self.default_tags = default_model.DefaultTags(default_model.path_for(cfg))
@@ -2223,7 +2246,7 @@ class Proxy:
             h.read_body()
             return h.send_json(403, {"error": {"type": "role_unknown", "message": str(exc)}})
         h.member = member
-        if member is not None and not roles.member_may(h.command, path, lambda p: static_file(p) is not None):
+        if member is not None and not roles.member_may(h.command, path, self._served_file):
             h.read_body()
             return h.send_json(403, {"error": {"type": "admin_only",
                                                "message": f"{h.command} {path} is an admin's, not a member's"}})
@@ -2329,6 +2352,22 @@ class Proxy:
             status, body = events.post_answer(h.headers.get("Content-Type"), h.headers.get("Content-Length"), h.read_body)
             h.close_connection = h.close_connection or status in (411, 413)    # an unread body ends the connection
             return h.send_json(status, body)
+        # THE PANEL'S LOOK (appearance.py): GET the Appearance with the skins of the moment; POST a new revision —
+        # the Customize switch's Done. Under /lb/, so a member is refused both (roles.member_may); a member's pages
+        # carry the Appearance stamped in, like everyone's.
+        if path == "/lb/appearance" and h.command in ("GET", "HEAD"):
+            try:
+                return h.send_json(200, self.appearance.view())
+            except appearance.Unreadable as exc:
+                return h.send_json(*_unreadable(exc))
+        if path == "/lb/appearance" and h.command == "POST":
+            return h.send_json(*self._save_appearance(h))
+        if path.startswith("/skins/") and h.command in ("GET", "HEAD"):
+            found = skins.background(self.skins, path)
+            if found is None:
+                return h.send_json(404, {"error": {"type": "not_found", "path": path}})
+            body = found[0].read_bytes()
+            return h.send_own(200, body, found[1], (("Cache-Control", _cache_control(body, h.path)),))
         if path in ("/sessions", "/sessions/") and h.command in ("GET", "HEAD"):
             path = "/sessions.html"
         if path in ("/benchmarks", "/benchmarks/") and h.command in ("GET", "HEAD"):
@@ -2368,11 +2407,15 @@ class Proxy:
                 if found is not None:
                     target, ctype = found
                     body = target.read_bytes()
-                    # THE DEPLOYMENT'S DEFAULT STYLE (panel_styles.py), stamped onto <html> so styles.js applies it
-                    # before first paint. An LB with no fleet file stamps nothing; the page says so.
-                    if target.suffix == ".html" and self.cfg.fleet is not None:
-                        body = panel_styles.stamp(body, self.cfg.fleet.panel_style)
-                    return h.send_own(200, body, ctype, (("Cache-Control", "no-cache"),))
+                    # THE GATEWAY'S APPEARANCE (appearance.py): the skins, the current revision and the skins' CSS
+                    # written into the page's <head>, so skin.js applies the look before first paint.
+                    if target.suffix == ".html":
+                        try:
+                            body = self.appearance.stamp(body, member=h.member is not None)
+                        except appearance.Unreadable as exc:     # a failure that says what: never the default look
+                            return h.send_json(*_unreadable(exc))
+                    cache = "no-cache" if target.suffix == ".html" else _cache_control(body, h.path)
+                    return h.send_own(200, body, ctype, (("Cache-Control", cache),))
                 # No file of that name. A browse-shaped GET is NOT an API call, so it ends here
                 # rather than being forwarded to an inference backend — which is also what stops a
                 # traversal attempt turning into a proxied request.
@@ -2408,6 +2451,29 @@ class Proxy:
             self._retire(turn, h)
 
     # ── the server-side web_search tool, performed here ────────────────────
+
+    def _served_file(self, path: str) -> bool:
+        """Is `path` a file this gateway serves as it is — a static file or a skin's wallpaper (roles.member_may: a
+        member reads both, as the page they are shown needs them)."""
+        return static_file(path) is not None or skins.background(self.skins, path) is not None
+
+    def _save_appearance(self, h: _Handler) -> tuple[int, dict]:
+        """POST /lb/appearance {base, doc} → 200 {revision, doc}; 409 when someone saved since `base` (the newest is in
+        the answer, for the page to show); 422 a document refused; 415 a body that is not JSON."""
+        body = h.read_body()
+        if not _is_json_type(h.headers.get("Content-Type")):
+            return 415, {"error": {"type": "json_required", "message": "POST /lb/appearance takes application/json"}}
+        parsed = _as_json(body, h.headers.get("Content-Type"))
+        if parsed is None or set(parsed) != {"base", "doc"}:
+            return 422, {"error": {"type": "appearance_refused", "message": "want {\"base\": <revision>, \"doc\": {skin}}"}}
+        try:
+            return 200, self.appearance.save(parsed["doc"], parsed["base"], self._asked_by(h))
+        except appearance.Unreadable as exc:
+            return _unreadable(exc)
+        except appearance.Conflict as exc:
+            return 409, {"error": {"type": "appearance_conflict", "message": str(exc)}, **self.appearance.current()}
+        except appearance.Refused as exc:
+            return 422, {"error": {"type": "appearance_refused", "message": str(exc)}}
 
     def models_request(self, h: _Handler, path: str, member) -> None:
         """GET /v1/models and GET /v1/models/{id} in the shape of the API the client speaks (models_view): Anthropic's

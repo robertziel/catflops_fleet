@@ -3,8 +3,6 @@
 # gateway spreads a request for that model across, least-loaded — and TWO chat load balancers, so a drop of a chat recipe
 # asks which one it answers on. `DEMO_FLEET=fleet.replicas.demo.yml lb/tests/demo/up.sh`.
 #
-panel:
-  style: vibe
 
 health:
   hold_s: 20

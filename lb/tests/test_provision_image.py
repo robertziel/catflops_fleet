@@ -325,7 +325,6 @@ class Stand:
 
 
 FLEET = """
-panel: {style: vibe}
 gateway: {box: gateway}
 memory_free: {ram_gib: 5, vram_gib: 0.5}
 boxes:

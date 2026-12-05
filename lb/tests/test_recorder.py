@@ -27,8 +27,6 @@ from vllm_lb.recorder import (BUCKET_S, FINE_S, FIGURES, TOP_CONTAINERS, WINDOW_
                               figures_of)
 
 FLEET = parse_fleet("""
-panel:
-  style: vibe
 gateway: {box: site-b}
 memory_free: {ram_gib: 5, vram_gib: 0.5}
 box_groups:

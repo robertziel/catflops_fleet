@@ -193,21 +193,21 @@ choices and KV dtypes) and the pair's first Start. A fleet file naming a bluepri
 
 ![Hardware: the fleet file names each card's type; each type names its accelerator (nvidia-sm121, nvidia-sm120, nvidia-sm86, amd-gfx1151: arch, runtime, platforms, precisions, quant formats); the type library (gb10, radeon8060s, rtx5090, rtx3090) holds every figure with its source; the loader picks UnifiedProfile or DiscreteProfile by the type's memory family, which decides how memory is read and drawn; hw.py, saturation.py, memory_estimate.py and fleet.py read the profile, never the type name](docs/images/hardware.svg)
 
-### Panel styles
+### Panel skins
 
 | key | label | look |
 |---|---|---|
-| `vibe` | Vibe coded | dark, the original |
-| `clean` | Clean | light, quiet |
-| `mono` | Mono | monospace, dark |
-| `glass` | Glass | translucent; follows the system light / dark |
-| `terminal` | Terminal | green-phosphor CRT terminal; one dark appearance |
+| `aurora` | Aurora | **the default**: deep blue, teal accent, frosted over a soft wallpaper |
+| `dark` | Dark | graphite, orange accent |
+| `light` | Light | warm paper, white cards |
+| `matrix` | Terminal green | near-black, phosphor green |
+| `vibe` | Vibe coded | close to the original: cool dark, blue accent, flat |
 
-- **Style menu** in the panel header: each browser picks its own, kept in its `localStorage` only.
-- **Deployment default**: `lb/fleet/fleet.yml` `panel: {style: <key>}` (required). It is shown to every browser that has
-  not picked one, applied before first paint, and tagged `default` in the menu.
-  The examples and the setup wizard ship `glass`.
-- Adding a style, the token list, the tests that gate it: [docs/guides/panel-styles.md](docs/guides/panel-styles.md).
+- **Customize** switch in every page's header: a carousel of skins, shown live as you pick; Done saves it for every
+  browser and device (the gateway's Appearance, `lb/state/appearance.json`; `POST /lb/appearance`, an admin's). Aurora
+  until someone chooses. Plus **Auto** (the light or dark base as the system is set).
+- A skin is a file in `lb/vllm_lb/library/skins/` — adding one, the token list, the tests that gate it:
+  [docs/guides/panel-skins.md](docs/guides/panel-skins.md).
 
 ## Servers, load balancers and networks
 
@@ -357,7 +357,7 @@ gitignored env file; the `.env.example` next to it is the list of what that serv
 |---|---|---|
 | `.env` (repo root) | `dashboard/.env` (a symlink, for compose interpolation); the `frpc` client of `power/` | `FRP_SERVER`, `FRP_TOKEN`, `VLLM_SERVERS`, `LB_URL`, `CHAT_MODEL` (the dashboard's) |
 | `lb/.env` | `lb/` | `SEARXNG_SECRET` and `LB_ALLOWED_HOSTS` (required), the `LB_SERVER_*` tuning knobs; with the broker on, `LB_BROKER_ENABLED=1`, `COMPOSE_FILE`, `LB_BROKER_CHECKOUT`, `LB_BROKER_NETWORK` and `PG_*` (the broker's Postgres) |
-| `lb/fleet/fleet.yml` | `lb/fleet/` (the directory mounted read-write, `LB_FLEET`; the gateway saves board changes to it, old files in `lb/fleet/backups/`; a hand edit is taken live by `POST /lb/fleet/reload` or the gateway's next write — a running server is re-described only once it is off) | WHAT the fleet is: boxes (hostname, label, ssh), every card (nvidia-smi index, hardware type from `lb/vllm_lb/hardware/types/`, serves), the box groups (the boxes connected together, the link stated once), the gateway's box, the servers (boxes, control), classic servers and the panel's default style (`panel.style`) — validated at start, refused naming the value (`lb/fleet.example.yml`) |
+| `lb/fleet/fleet.yml` | `lb/fleet/` (the directory mounted read-write, `LB_FLEET`; the gateway saves board changes to it, old files in `lb/fleet/backups/`; a hand edit is taken live by `POST /lb/fleet/reload` or the gateway's next write — a running server is re-described only once it is off) | WHAT the fleet is: boxes (hostname, label, ssh), every card (nvidia-smi index, hardware type from `lb/vllm_lb/hardware/types/`, serves), the box groups (the boxes connected together, the link stated once), the gateway's box, the servers (boxes, control), and classic servers — validated at start, refused naming the value (`lb/fleet.example.yml`) |
 | `power/.env` | `power/` | `POWER_ORIGINS`, `POWER_ALLOWED_HOSTS` (required), `POWER_BOXES`, `POWER_DRY_RUN` |
 | `deploy/*.example.*` | your edge proxy | copy each next to itself without `.example` (gitignored) and fill in your hosts; the `frpc` tunnels read `FRP_SERVER` / `FRP_TOKEN` from the root `.env` |
 
@@ -559,7 +559,7 @@ CI runs `deploy/ci/gates.sh <gate>` for each of `lb`, `lb-broker`, `power`, `usa
   `hardware/accelerators/` — the card-type and accelerator libraries (AGENTS.md "Hardware").
 - `docs/design/engines.md` — the five axes, resolution at Start, the estimate, open items;
   `docs/guides/bring-your-own-hardware.md` — a new card, architecture, engine or model;
-  `docs/guides/panel-styles.md` — the panel's styles, the fleet's default, adding a style.
+  `docs/guides/panel-skins.md` — the panel's skins, the Customize switch, the gateway's Appearance, adding a skin.
   `docs/guides/layout-templates.md` — the panel's layout templates, their format, vibe coding your own.
 - `deploy/standalone/` — a one-box fleet with a systemd applier; `deploy/images/<engine>/` — one Dockerfile per
   engine, a BASE pin per accelerator (`deploy/images/build.sh`), and their NOTICE files.

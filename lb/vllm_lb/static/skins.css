@@ -1,0 +1,88 @@
+/* THE SKINS' OWN RULES — what a skin's tokens (the <style id="skins-css"> the gateway writes into every page,
+   vllm_lb/skins.py) cannot say by themselves:
+
+   FONTS        the vendored faces a skin's `font` may name (fonts/, SIL OFL 1.1: fonts/*-OFL.txt): the panel fetches
+                nothing from a CDN. A face is downloaded only when a rule uses it.
+   THE LIGHT BASE  every skin on base light (<html data-skin="light">) re-values what gateway.css's token block holds for
+                a dark ground and no skin sets: the figure scales (confident inks that read on white, mixed in oklch),
+                the mark, the shadows, the benchmark page's own surfaces, no glow. A dark-base skin needs nothing here:
+                gateway.css's block IS the dark base's.
+   MATERIALS    the header is the skin's --mat-bar under --mat-blur (frosted when the skin's `glass` is on, `none`
+                when off), and the main cards are --mat-card, so a translucent material lets the wallpaper through.
+                Only the header blurs: a monitoring page redraws its cards every second, and a backdrop blur on each
+                of them is a cost the soft wallpapers do not need.
+   THE WALLPAPER  <html data-wallpaper> (skin.js: the skin's first backgrounds/ file) draws --wallpaper behind the page,
+                fixed, covering it.
+
+   Colours here are inside token blocks only (tests/test_style_tokens.py): a rule outside them reads tokens. */
+
+@font-face { font-family: "Inter"; src: url("fonts/Inter-400.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Inter"; src: url("fonts/Inter-500.woff2") format("woff2"); font-weight: 500; font-style: normal; font-display: swap; }
+@font-face { font-family: "Inter"; src: url("fonts/Inter-600.woff2") format("woff2"); font-weight: 600; font-style: normal; font-display: swap; }
+@font-face { font-family: "Fragment Mono"; src: url("fonts/FragmentMono-Regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono-400.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono-500.woff2") format("woff2"); font-weight: 500; font-style: normal; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono-600.woff2") format("woff2"); font-weight: 600; font-style: normal; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono-700.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
+
+:root[data-skin="light"] {
+  /* shadows and scrims of a cool ink, not black; a tick over a filled step is white */
+  --shade-rgb: 16, 24, 40;
+  --on-fill: #ffffff;
+  --scrim-sheet: rgba(16, 24, 40, .35);
+  --ok-hi: var(--ok);
+  --core-mul: #16a34a;
+  --core-mem: #0891b2;
+  --core-other: #d0d5dd;
+  --core-idle: 152, 162, 179;
+  /* a light skin's vivids are graphics, not text: a tag writes its engine in an ink that holds 4.5:1 on its own tint */
+  --tag-vllm: 29, 78, 216;
+  --tag-sglang: 109, 40, 217;
+  --tag-tensorfold: 190, 24, 93;
+  --tag-drafter: 13, 110, 103;
+  --park: #4f46e5;           /* standing by: indigo, never the fault's colour */
+  --park-rgb: 79, 70, 229;
+  --step-current: var(--warn);   /* a vivid yellow is 1.6:1 on white: a step in progress reads in the warn ink */
+  --step-current-rgb: var(--warn-rgb);
+
+  /* the figure scales: inks that hold 4.5:1 on white and on the band, mixed in oklch (a mix through HSB muddies) */
+  --scale-space: oklch;
+  --load-idle: #667085;  --load-ok: #15803d;  --load-warn: #b45309;  --load-bad: #c81e1e;
+  --rate-rest: #667085;  --rate-mid: #2563eb;  --rate-high: #1d4ed8;  --rate-target: #1d4ed8;
+  --glow: 0;             /* on white a halo is a smudge */
+  --area-opacity: .1;
+  --glyph-blade: #98a2b3;
+  --diode-size: 10px;
+
+  /* the performance and sessions pages' own surfaces (benchmarks.css) */
+  --chip-on: #e8efff;
+  --row-sel: #eef4ff;
+  --tip: #ffffff;
+  --grid: #eef0f3;
+  --axis: #d0d5dd;
+
+  /* the mark: a dark cat on a white card, its lit cores the accent blue and green */
+  --brand-mark: #344054; --brand-mark-line: #98a2b3; --brand-mark-idle: #d0d5dd;
+  --brand-mark-a: #2563eb; --brand-mark-b: #16a34a;
+  --wm-cat: #101828; --wm-flops: #2563eb; --wm-fleet: #475467;
+
+  --shadow-menu: 0 12px 24px -6px rgba(16, 24, 40, .14), 0 4px 8px -4px rgba(16, 24, 40, .06);
+  --shadow-pop: var(--shadow-menu);
+  --shadow-sheet: 0 -12px 32px rgba(16, 24, 40, .16);
+}
+
+/* ── materials ──────────────────────────────────────────────────────────────────────────────────── */
+.top {
+  background: var(--mat-bar);
+  -webkit-backdrop-filter: var(--mat-blur);
+  backdrop-filter: var(--mat-blur);
+}
+:is(.card, .cluster, .fb, .filters, .chart, .cmp-panel, .tablewrap, .s-tile) { background: var(--mat-card); }
+
+/* ── the wallpaper ──────────────────────────────────────────────────────────────────────────────── */
+:root[data-wallpaper] body {
+  background-image: var(--wallpaper);
+  background-size: cover;
+  background-position: center top;
+  background-attachment: fixed;
+}

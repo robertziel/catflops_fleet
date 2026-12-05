@@ -2,8 +2,6 @@
 # load balancer, as an operator writes a new deployment (R10) before dropping a recipe on the board. Each GB10 box is a
 # free drop target: `DEMO_FLEET=fleet.free.demo.yml lb/tests/demo/up.sh` lights the recipes on the pair.
 #
-panel:
-  style: vibe
 
 health:
   hold_s: 20

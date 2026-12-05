@@ -247,9 +247,7 @@ class QuestionLibrary(unittest.TestCase):
                        # the engines × accelerators redesign (docs/design/engines.md): where each checkpoint sits, the
                        # link a box group's boxes are joined by, a new card's accelerator, an unmeasured first Start
                        "models.staged", "checkpoint.path", "checkpoint.uncensored", "checkpoint.draft",
-                       "group.link", "hwtype.accelerator", "accel.new", "accel.arch", "cluster.first_start",
-                       # the gateway panel's default style (operator, 2026-10-31: "allow setup default in yml config")
-                       "panel.style"):
+                       "group.link", "hwtype.accelerator", "accel.new", "accel.arch", "cluster.first_start"):
             self.assertIn(needed, ids)
 
     def test_exposure_beyond_localhost_cannot_be_answered_without_an_auth_layer(self):
@@ -393,7 +391,7 @@ class Libraries(unittest.TestCase):
     def test_each_library_source_is_what_the_repo_holds(self):
         """Each source against the library as the LB's OWN code reads it — the renderer reads the files without
         PyYAML (python:3.12-slim), so this is the independent read."""
-        from vllm_lb import blueprints, catalog, engine_library, executors, fleet, panel_styles, protocols, recipes
+        from vllm_lb import blueprints, catalog, engine_library, executors, fleet, protocols, recipes
         from vllm_lb.hardware import FAMILIES, accelerators, facts, types
         kv = json.loads((REPO / "lb/vllm_lb/kv_cache_dtypes.json").read_text())["layouts"]
         models = catalog.library_models()
@@ -416,7 +414,6 @@ class Libraries(unittest.TestCase):
             "gpu_runtimes": list(facts.GPU_RUNTIMES),
             "memory_families": list(FAMILIES),
             "controls": list(fleet.CONTROLS),
-            "panel_styles": list(panel_styles.keys()),
             "links": [*executors.LINKS_ACROSS_HOSTS, *executors.LINKS_ONE_HOST],
             "tasks": list(catalog.TASKS),
             "protocols": list(protocols.PROTOCOLS),
@@ -488,6 +485,26 @@ class Rendering(unittest.TestCase):
             "url": "http://192.0.2.10:8000", "load_balancer": "chat", "control": "broker", "boxes": ["box-a"]})
         self.assertNotIn("clusters", fleet)
         self.assertNotIn("backends", fleet)
+
+    def test_an_answer_to_a_retired_question_is_refused_naming_its_retirement_not_as_unknown(self):
+        """An answer sheet written before a question was retired (`panel.style`, 2026-12-05: the panel's look is the
+        gateway's Appearance, chosen at run time) is refused naming WHY and since when — the sheet's author learns what
+        replaced it, not that the id was never a question. A typo stays "no such question"."""
+        r = _render(self._sheet(lambda d: d.__setitem__("panel.style", "glass")), self.tmp / "out", "--check")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("panel.style: a retired question (2026-12-05)", r.stderr)
+        self.assertIn("Customize switch", r.stderr)
+        self.assertIn("delete it from the sheet", r.stderr)
+        self.assertNotIn("panel.style: no such question", r.stderr)
+        r = _render(self._sheet(lambda d: d.__setitem__("panel.styel", "glass")), self.tmp / "out", "--check")
+        self.assertIn("panel.styel: no such question in questions.yml", r.stderr)
+
+    def test_a_retired_question_id_is_never_also_asked(self):
+        lib = _questions()
+        self.assertIn("panel.style", lib.retired)
+        self.assertFalse(set(lib.retired) & set(lib.by_id), "an id is retired or asked, never both")
+        for ident, spec in lib.retired.items():
+            self.assertEqual(set(spec), {"since", "why"}, ident)
 
     def test_a_loose_order_is_refuse_or_a_list_of_servers_and_lists_of_servers(self):
         for good in ("refuse", [], ["pair"], [["pair", "box-a-classic", "box-b-classic"]]):
@@ -675,7 +692,7 @@ class Rendering(unittest.TestCase):
         self.assertEqual(retired, {"blueprints", "clusters", "backends", "servers.<cluster>.blueprint",
                                    "servers.<cluster>.default", "servers.<cluster>.ranks", "servers.<cluster>.iface",
                                    "servers.<cluster>.link", "servers.<cluster>.ram_usable_fraction",
-                                   "servers.<cluster>.run_at_boot", "servers.<cluster>.parked", "presets"})
+                                   "servers.<cluster>.run_at_boot", "servers.<cluster>.parked", "presets", "panel"})
         hit = [k for f, k in lib.all_writes() if f == "lb/fleet/fleet.yml" and render.writes_retired(k, retired)]
         self.assertFalse(hit, f"a question writes a retired fleet key: {hit}")
         ids = [x.id for x in lib.questions]

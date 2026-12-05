@@ -4,8 +4,6 @@
 # documentation addresses (192.0.2.0/24, RFC 5737) and the image carries no key: the loop's status reads fail with the
 # reason the card shows, and a Start can only fail the same way — no host is ever reached.
 #
-panel:
-  style: vibe
 
 health:
   hold_s: 20

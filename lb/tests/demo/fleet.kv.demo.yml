@@ -14,8 +14,6 @@
 #   pending  box-c SERVER — its fake engine answers, then stops (engine.py); backend_down_s holds it pending for 1 h
 # The engines are lb/tests/demo/engine.py in demo-lb's network namespace (up.sh); telemetry is lb/tests/demo/sender.py.
 
-panel:
-  style: vibe
 
 health:
   hold_s: 20

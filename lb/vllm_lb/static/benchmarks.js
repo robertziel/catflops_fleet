@@ -97,7 +97,7 @@ function fmtAgo(ts) {
 // PRESENTATION ONLY: the colour is a function of the number already printed in the cell, and nothing is
 // computed, pooled or compared with it. A figure in a table is SMALL TEXT, which the gateway's graph lines and 19 px
 // headlines are not: `figureInk` lifts the lightness until the figure holds 4.6:1 on the lighter of this page's two
-// card surfaces (the style's --panel-2) — the floor gateway.css sets for its faintest text. The hue, which is what
+// card surfaces (the skin's --panel-2) — the floor gateway.css sets for its faintest text. The hue, which is what
 // the scale says, is never touched.
 const loadHSL = (t) => palette.hsl('--scale-load', t);
 const rateHSL = (t) => palette.hsl('--scale-rate', t);
@@ -3415,8 +3415,8 @@ window.addEventListener('resize', () => {
   }, 150);
 });
 
-// A STYLE SWITCH (styles.js) changes the tokens the figures' colours are computed from: redraw what was drawn.
-document.addEventListener('fleet:style', () => {
+// A SKIN CHANGE (skin.js: a pick in the Customize switch, a save, the system's light/dark under Auto) changes the tokens the figures' colours are computed from: redraw what was drawn.
+document.addEventListener('fleet:skin', () => {
   renderPerf();
   if (state.index && state.index.runs.length) { render(); renderDetail(); }
 });

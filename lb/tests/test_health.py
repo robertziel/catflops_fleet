@@ -31,8 +31,6 @@ HEALTH_YAML = """health:
 #: The boxes the evaluator is judged on: `solo` a GB10 (its type states its idle draw, 8.9 W), `big` an RTX 5090 (its
 #: type states none) — every figure through the fleet file and the hardware library, as the LB reads them.
 FLEET = parse_fleet("""
-panel:
-  style: vibe
 gateway: {box: big}
 memory_free: {ram_gib: 5, vram_gib: 0.5}
 box_groups:

@@ -1,5 +1,5 @@
-/* THE FIDELITY SECTION of /benchmarks (static/fidelity.js). Tokens only — the style's palette
-   (gateway.css and styles/*) carries light and dark; nothing here names a colour. The table reuses benchmarks.css's
+/* THE FIDELITY SECTION of /benchmarks (static/fidelity.js). Tokens only — the skin's palette
+   (gateway.css and the skin's tokens) carries light and dark; nothing here names a colour. The table reuses benchmarks.css's
    run table (`.tablewrap`, `table.runs-t`); this adds the head row, the two-line model cell and the comparison line. */
 .fid-head { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .8rem; margin: 0 0 .5rem; }
 .fid-head h2 { margin: 0; }
@@ -25,7 +25,7 @@ table.fid-t td:first-child, table.fid-t th:first-child { width: 1.6rem; padding-
 /* A failed run is one line — "failed · returned no token logprobs" — opening (tap / keyboard) to the whole error. */
 .fid-errd summary { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40rem; }
 .fid-err { margin: .2rem 0 0; color: var(--ink-dim); white-space: normal; overflow-wrap: anywhere; max-width: 40rem; }
-/* THE RUN CHECKBOX, drawn in the style's tokens: the native one is a white square that glared on every dark style
+/* THE RUN CHECKBOX, drawn in the skin's tokens: the native one is a white square that glared on every dark skin
    (the UX audit). The box is the panel's raised fill and strong line; ticked, the accent with a panel-coloured
    tick — each style (light or dark) values all three. */
 table.fid-t input[type="checkbox"] {

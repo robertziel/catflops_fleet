@@ -4,8 +4,6 @@
 # speech node sharing one unified-memory box (in the run from boot, off until a Start writes a wish). No host is
 # reached: ssh is ssh-stand-in, and no node applier listens, so a node's Start is refused in the applier's words.
 
-panel:
-  style: vibe
 
 boxes:
   box-a:

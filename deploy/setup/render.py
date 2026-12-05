@@ -190,9 +190,6 @@ SOURCES: dict[str, Callable[[Path], list]] = {
     "gpu_runtimes": lambda r: _const(r / "lb/vllm_lb/hardware/facts.py", "GPU_RUNTIMES"),
     "memory_families": lambda r: re.findall(r'"(\w+)": \w+Profile',
                                             (r / "lb/vllm_lb/hardware/profiles.py").read_text(encoding="utf-8")),
-    # The gateway panel's styles (fleet `panel.style`): the registry the panel's menu and the fleet loader read.
-    "panel_styles": lambda r: [s["key"] for s in json.loads(
-        (r / "lb/vllm_lb/static/styles/index.json").read_text(encoding="utf-8"))["styles"]],
     "controls": lambda r: re.findall(r'^    "(\w+)": Control\(', (r / "lb/vllm_lb/fleet.py").read_text(encoding="utf-8"),
                                      re.M),
     # The one task a load balancer routes (fleet `load_balancers.<name>.task`; catalog.py TASKS).
@@ -645,7 +642,7 @@ class Library:
 
     def __init__(self, doc: dict, repo: Path, source: str):
         self.repo, self.source_name = repo, source
-        for key in ("sections", "scopes", "files", "derived", "questions"):
+        for key in ("sections", "scopes", "files", "derived", "questions", "retired"):
             if key not in doc:
                 raise Refused(f"{source}: no {key}")
         self.sections = doc["sections"]
@@ -658,6 +655,13 @@ class Library:
         self.by_id = {q.id: q for q in self.questions}
         if len(self.by_id) != len(self.questions):
             raise Refused(f"{source}: a question id is used twice")
+        # RETIRED QUESTIONS: an id once asked, answered in sheets written before — refused naming why, never "unknown"
+        self.retired: dict[str, dict] = doc["retired"] or {}
+        for ident, spec in self.retired.items():
+            if ident in self.by_id:
+                raise Refused(f"{source}: {ident} is retired and asked: one or the other")
+            if not isinstance(spec, dict) or set(spec) != {"since", "why"}:
+                raise Refused(f"{source}: retired {ident} states exactly `since` and `why`")
         for scope, owner in self.scopes.items():
             if owner not in self.by_id or self.by_id[owner].kind not in ("list", "multi"):
                 raise Refused(f"{source}: scope {scope} is named by {owner}, which is no list question")
@@ -846,6 +850,10 @@ def evaluate(lib: Library, answers: dict) -> Sheet:
     errors: list[str] = []
     unknown = [k for k in answers if k not in lib.by_id]
     for k in unknown:
+        if k in lib.retired:
+            gone = lib.retired[k]
+            errors.append(f"{k}: a retired question ({gone['since']}): {gone['why']} — delete it from the sheet")
+            continue
         errors.append(f"{k}: no such question in questions.yml" + (" (a derived value: it is computed, never answered)"
                                                                    if k in {d.id for d in lib.derived} else ""))
     eff: dict = {}

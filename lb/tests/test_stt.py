@@ -31,8 +31,6 @@ from tests.wiring import WIRING
 VLLM_IMAGE = "vllm-audio@sha256:" + "3" * 64
 FW_IMAGE = "sha256:" + "4" * 64           # a local build, pinned by its image id
 STT = f"""
-panel:
-  style: vibe
 gateway: {{box: apu}}
 memory_free: {{ram_gib: 5, vram_gib: 0.5}}
 box_groups:

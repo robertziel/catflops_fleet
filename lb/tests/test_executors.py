@@ -18,8 +18,6 @@ from vllm_lb.fleet import parse_fleet
 
 #: One box, three cards: a 3090 that serves nothing and two 5090s one engine spans.
 TWO_5090 = """
-panel:
-  style: vibe
 gateway: {box: solo}
 memory_free: {ram_gib: 5, vram_gib: 0.5}
 box_groups:

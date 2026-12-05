@@ -57,8 +57,6 @@ def test_plan_names_every_fleet_box_its_engines_and_its_ssh_targets(tmp_path):
 
 
 ONE_SSH_BOX_NO_CLUSTER = """
-panel:
-  style: vibe
 gateway: {box: quiet}
 memory_free: {ram_gib: 5, vram_gib: 0.5}
 box_groups:

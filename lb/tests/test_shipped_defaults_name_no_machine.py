@@ -33,8 +33,6 @@ def test_the_operator_values_arrive_through_the_fleet_file(tmp_path):
     never a compose default, and no longer the environment (config.py RETIRED_KEYS)."""
     from tests.fleet_files import write
     c = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, """
-panel:
-  style: vibe
 gateway: {box: box-b}
 memory_free: {ram_gib: 5, vram_gib: 0.5}
 box_groups:

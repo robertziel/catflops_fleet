@@ -29,9 +29,7 @@ GIB = 2**30
 
 
 def fleet(image: str, choices=f"[{NVFP4}@uncensored, {INK}]", model=f"{NVFP4}@uncensored"):
-    return f"""panel:
-  style: vibe
-gateway: {{box: box-a}}
+    return f"""gateway: {{box: box-a}}
 memory_free: {{ram_gib: 5, vram_gib: 0.5}}
 box_groups:
   box-a: {{boxes: [box-a]}}

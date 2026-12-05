@@ -35,7 +35,7 @@
 /* Unload / Force unload: on a pill, and in one slim line under an engine card */
 .bg-acts { display: inline-flex; align-items: center; gap: .35rem; flex: none; }
 .bg-btn.bg-force { color: var(--bad); border-color: rgba(var(--bad-rgb), .45); }
-.bg-btn.bg-force:hover:not(:disabled) { color: #fff; background: var(--bad); border-color: var(--bad); }
+.bg-btn.bg-force:hover:not(:disabled) { color: var(--bg); background: var(--bad); border-color: var(--bad); }
 .bg-finishing { color: var(--warn); font-size: var(--small); font-weight: 600; }
 .bg-card-acts { display: flex; align-items: center; justify-content: space-between; gap: .5rem; min-width: 0;
   /* drawn as the card's own footer: pulled up against it (the cell's gap would part them) */
@@ -84,9 +84,9 @@
 
 /* the modal: what can run on this box */
 .bg-modal { width: min(560px, calc(100vw - 2rem)); max-height: min(80vh, 720px); padding: 0; border: 1px solid var(--line);
-  border-radius: var(--radius-box); background: var(--panel); color: var(--ink); box-shadow: 0 18px 48px rgba(0, 0, 0, .35); }
+  border-radius: var(--radius-box); background: var(--panel); color: var(--ink); box-shadow: 0 18px 48px rgba(var(--shade-rgb), .35); }
 .bg-modal[open] { display: flex; flex-direction: column; }
-.bg-modal::backdrop { background: rgba(0, 0, 0, .45); }
+.bg-modal::backdrop { background: var(--scrim); }
 .bg-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin: 0;
   padding: 1rem 1.1rem .5rem; }
 .bg-modal-head h2 { margin: 0; font-size: 1.05rem; }

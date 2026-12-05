@@ -66,7 +66,7 @@ def test_the_canonical_form_ignores_key_order_and_the_signature_itself():
 
 def test_the_gateway_requires_its_secret_while_the_listener_is_on(tmp_path):
     from tests.test_servers_api import _env
-    (tmp_path / "fleet.yml").write_text("panel: {style: vibe}\n")
+    (tmp_path / "fleet.yml").write_text("")
     env = {k: v for k, v in _env(tmp_path).items() if k not in ("LB_FLEET", "LB_HW_SECRET")}
     with pytest.raises(ValueError, match="LB_HW_SECRET"):
         Config.from_env({**env, "LB_HW_PORT": "48291"})

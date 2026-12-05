@@ -5,8 +5,6 @@
 # box-a's (`docker exec demo-lb-<id> ln -s /tmp/demo-drive /tmp/demo-homes/demo_192.0.2.11/models`), press Retry, and
 # the job goes on to the Start — which fails where every demo Start fails: no host stands behind the pair.
 #
-panel:
-  style: vibe
 
 health:
   hold_s: 20

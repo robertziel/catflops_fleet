@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-style-default="" data-style-default-href="">
+<html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -18,9 +18,16 @@
   <link rel="stylesheet" href="/observe.css">
   <link rel="stylesheet" href="/hwextra.css">
   <link rel="stylesheet" href="/recipe_runner.css">
-  <!-- THE STYLE (styles.js): this browser's stored style, else the deployment's default — before the body paints, as
-       on every page. -->
-  <script src="/styles.js"></script>
+  <link rel="stylesheet" href="/skins.css">
+  <link rel="stylesheet" href="/customize.css">
+  <!-- THE SKIN (skin.js, vllm_lb/skins.py, vllm_lb/appearance.py): the gateway writes the skins, its Appearance (which
+       skin every browser shows: a revision in lb/state, Aurora until someone chooses) and the skins' CSS into the three
+       empty slots below as it serves the page; skin.js, render-blocking here, puts the skin on <html> before the body
+       paints. The Customize switch in the header (customize.js) changes it. -->
+  <meta name="skins" content="">
+  <meta name="appearance" content="">
+  <style id="skins-css"></style>
+  <script src="/skin.js"></script>
 </head>
 <body class="legacy">
   <header class="top">
@@ -29,7 +36,9 @@
     </div>
     <div class="top-right">
       <a class="page-link" href="/">Back to fleet</a>
-      <div id="style-slot" class="st-slot"></div>
+      <!-- THE CUSTOMIZE SWITCH (customize.js): on, a bar under the header picks the panel's skin, live; Done saves it
+           for every browser. -->
+      <div id="customize-slot" class="cz-slot"></div>
       <div id="connection-status" class="conn">
         <span class="dot"></span>
         <span id="status-text">connecting&hellip;</span>
@@ -38,10 +47,14 @@
   </header>
 
   <!-- What stops the LB serving, in its own words (gateway.js `renderAlert`); why the page is stale on a phone; the
-       style's notices — as on the main page. -->
+       skin's notice — as on the main page. -->
   <div id="lb-alert" class="alert" role="alert" hidden></div>
   <div id="lb-stale" class="alert lb-stale" role="status" hidden></div>
-  <div id="style-notice" class="st-notice" role="status" hidden></div>
+  <!-- THE SKIN'S NOTICE (customize.js): a saved skin no file has any more, with the way to choose again — never a
+       silent substitute. The Customize bar opens here; a save's flash. -->
+  <div id="skin-notice" class="sk-notice" role="status" hidden></div>
+  <section id="cz-bar" class="cz-bar" aria-label="Customize" hidden></section>
+  <div id="cz-flash" class="cz-flash" role="status" hidden></div>
 
   <main class="layout ly-fixed" aria-label="the legacy view">
   <!-- THE SERVER TABS (clusters.js): a tab selects the server this page shows — its panel and its engine (the requests
@@ -247,5 +260,6 @@
   <script src="/observe.js"></script>
   <script src="/hwextra.js"></script>
   <script src="/access.js"></script>
+  <script src="/customize.js"></script>
 </body>
 </html>

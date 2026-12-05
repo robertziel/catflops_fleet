@@ -114,7 +114,6 @@ extras.usage_mcp: skip
 extras.crawl: false
 extras.dashboard: false
 
-panel.style: glass
 panel.fleet_backups_keep: 50
 models.recipes_root: /app/vllm_lb/library/recipes
 health.enabled: false

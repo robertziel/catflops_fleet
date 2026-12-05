@@ -80,8 +80,6 @@ def test_listener_is_up_and_status_explains_when_the_engine_is_missing(tmp_path)
     from tests.fleet_files import write
     port = held_port()
     fleet = write(tmp_path, """
-panel:
-  style: vibe
 gateway: {box: box-a}
 memory_free: {ram_gib: 5, vram_gib: 0.5}
 box_groups:

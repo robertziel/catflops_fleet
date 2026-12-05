@@ -61,7 +61,7 @@ def fleet(pool_gib=60, seats=8, bound=110, extra="", second=False, second_model=
       - {{index: 0, type: gb10, serves: true}}
 """
     groups = "box_groups:\n  box-a: {boxes: [box-a]}\n" + ("  box-b: {boxes: [box-b]}\n" if second else "")
-    return ("panel:\n  style: vibe\ngateway: {box: box-a}\n"
+    return ("gateway: {box: box-a}\n"
             + f"memory_free: {{ram_gib: {GB10_GIB - bound!r}, vram_gib: 0.5}}\n" + groups + "boxes:\n" + box("box-a")
             + (box("box-b") if second else "") + "servers:\n"
             + cluster("node-a", "box-a") + (cluster("node-b", "box-b", second_model) if second else "") + "load_balancers:\n  chat: {port: none, task: chat, default: true, names: [], loose: [node-a]}\n")
@@ -420,9 +420,7 @@ INK_UNC = INK + "@uncensored"
 def ink_fleet(pool_gib=37, seats=8, bound=114, uncensored=False, context=262144):
     pin = f"      kv_cache_memory: {pool_gib * GIB}\n" if pool_gib else ""
     model = INK_UNC if uncensored else INK
-    return f"""panel:
-  style: vibe
-gateway: {{box: box-a}}
+    return f"""gateway: {{box: box-a}}
 memory_free: {{ram_gib: {GB10_GIB - bound!r}, vram_gib: 0.5}}
 box_groups:
   box-a: {{boxes: [box-a]}}
