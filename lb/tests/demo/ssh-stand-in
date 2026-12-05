@@ -9,14 +9,15 @@ records the identity it is given in this container's /tmp (one file per target),
 Start passes the box gate as it does on a box that was set up, and fails only where the demo reaches no host.
 
 STORE QUESTIONS run HERE, in this container, under the box's own home (/tmp/demo-homes/<target>): the provisioner's
-presence probes (`if test -e …`, the stamps: `if test -f …`), its copy (`python3 -I - stage …`) and its verify in place
-(`python3 -I -c <reader> fetch --verify-only … --manifest -`: provision.py BOX_WITH_INPUT, the script then the manifest
-the gateway fetched on stdin), lb/cluster/fetch-checkpoint on stdin — what a
+presence probes and stamps (`ls -a -- <each ancestor> …; if test -e …` / `if test -f …`: inventory `_fresh`), its copy (`python3 -I -c <reader> receive …`: the
+script then the tar stream fetch-checkpoint `push` sends) and its verify in place (`python3 -I -c <reader> fetch
+--verify-only … --manifest -`: fetch-checkpoint's BOX_WITH_INPUT, the script then the manifest the gateway fetched on
+stdin) — what a
 box's shell would run, so a dropped recipe's model is downloaded from the demo hub (up.sh DEMO_HUB=1), copied into the
 head's store and checked from the other box with no host reached. A box whose store is the head's directory sees the
 copy; a box whose store is `~/…` has its own home and does not.
 
-THE STORE PROBE (vllm_lb/inventory.py: the stamps by `if test -f …` above, box-setup `stock`) sees an EMPTY box: no
+THE STORE PROBE (vllm_lb/inventory.py: the stamps above, box-setup `stock`) sees an EMPTY box: no
 image archive at its standard path, no image in its docker, every store dir 10 % full — so a recipe dropped on the demo pair is placed as a build on its head,
 and its provisioning job runs and fails where build.sh reaches no host (provision.py says it in build.sh's words).
 
@@ -30,7 +31,7 @@ import shlex
 import subprocess
 import sys
 
-STORE_COMMANDS = ("if test -e ", "if test -f ", "python3 -I - stage ", "python3 -I -c ")
+STORE_COMMANDS = ("ls -a -- ", "python3 -I -c ")
 if len(sys.argv) > 2 and sys.argv[-1].startswith(STORE_COMMANDS):
     home = "/tmp/demo-homes/" + re.sub(r"[^A-Za-z0-9_.-]", "_", sys.argv[-2])
     os.makedirs(home, exist_ok=True)

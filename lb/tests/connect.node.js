@@ -109,7 +109,8 @@ function load({ origin = 'https://gw.example.test', door = LB_DOOR,
   connect = { tunnel: '', basic: false, first_byte_timeout_s: 3600, stall_timeout_s: 1800 }, clipboard = 'ok', stored = {},
   keysApi = null } = {}) {
   const ids = new Map();
-  const byId = (id) => { if (!ids.has(id)) { const e = new El('div'); e.id = id; ids.set(id, e); } return ids.get(id); };
+  // `/`'s page: legacy's slim requests card (which gateway.js gives its head row at load) is not on it
+  const byId = (id) => { if (id === 'requests-live') return null; if (!ids.has(id)) { const e = new El('div'); e.id = id; ids.set(id, e); } return ids.get(id); };
   document = { getElementById: byId, createElement: (t) => new El(t), createElementNS: (ns, t) => new El(t),
     addEventListener() {}, querySelectorAll: () => [], querySelector: () => null, activeElement: null,
     body: { style: {}, classList: { toggle() {} } }, documentElement: { style: {}, classList: { toggle() {} } } };
@@ -153,7 +154,10 @@ const allText = (dlg) => textOf(dlg);
   // ── 0. the button is the SERVER card's (its pages row — connect is per server, 2026-10-17); nothing in the top bar
   const top = html.split('<header class="top">')[1].split('</header>')[0];
   ok(!/connect-open|href="\/benchmarks"|href="\/sessions"/.test(top), 'the top bar carries no server page or connect');
-  const card = html.split('id="cluster-links"')[1].split('</nav>')[0];
+  // the server card (and its pages row) is /legacy's since the split (operator 2026-12-05)
+  const legacy = fs.readFileSync(path.join(STATIC, 'legacy.html'), 'utf8');
+  ok(!legacy.split('<header class="top">')[1].split('</header>')[0].includes('cluster-connect'), "legacy's top bar carries no connect");
+  const card = legacy.split('id="cluster-links"')[1].split('</nav>')[0];
   ok(/<button[^>]*id="cluster-connect"[^>]*aria-haspopup="dialog"/.test(card), "the connect button is in the server card's row and says it opens a dialog");
   ok(/<dialog[^>]*id="connect"[^>]*aria-labelledby="connect-title"/.test(html), 'the dialog is a <dialog>, labelled');
   ok(/\.cn-box[^{]*\{[^}]*max-width/.test(css), 'the dialog has a width bound for a phone');

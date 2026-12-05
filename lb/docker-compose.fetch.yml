@@ -9,8 +9,8 @@
 #
 # What it adds, and why:
 #   * MODELS_DIR mounted at THE SAME PATH inside the gateway. The download lands where the deploy scripts download
-#     (never a new location), and the head box then copies it from that same path — the download disk is mounted on
-#     the boxes at that path, as deploy/stage-checkpoint.sh has always required. Required here, and only here.
+#     (never a new location). No box mounts it: the gateway streams the checkpoint's bytes to the head box over its
+#     own ssh (lb/cluster/fetch-checkpoint push → receive). Required here, and only here.
 #   * lb/secrets/ READ-ONLY at /run/secrets: where the Hugging Face token file lives (gitignored, never in an image,
 #     never in lb/.env). `create_host_path: false`: a missing lb/secrets/ fails `docker compose up` instead of
 #     becoming an empty root-owned directory — `mkdir -m 700 lb/secrets` first, even with no token in it.

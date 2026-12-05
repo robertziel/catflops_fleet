@@ -18,6 +18,9 @@
 .rr-head { margin: .2rem 0 .35rem; color: var(--muted); font-size: var(--fs-84); }
 .rr-empty { margin: .3rem 0; color: var(--muted); font-size: var(--fs-86); }
 .rr-bad { margin: .3rem 0; color: var(--bad); font-size: var(--fs-86); overflow-wrap: anywhere; }
+/* what the last write did (recipe_runner.js `rrSayLine`): the board's toast, where the page has no board */
+.rr-say { margin: .2rem 0; color: var(--ink-dim); font-size: var(--fs-86); overflow-wrap: anywhere; }
+.rr-say.rr-say-bad { color: var(--bad); }
 .rr-rows { list-style: none; margin: 0 0 .5rem; padding: 0; display: grid; gap: .25rem; }
 .rr-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .2rem .5rem; padding: .3rem .4rem;
   border: 1px solid var(--line); border-radius: var(--radius-box); background: var(--panel); }
@@ -102,8 +105,6 @@ button.rr-recipe:hover { background: var(--panel-2); }
 .rr-opt-shared { box-shadow: inset 3px 0 0 var(--warn); }
 .rr-line { margin: 0 0 .3rem; color: var(--ink-dim); font-size: var(--fs-84); overflow-wrap: anywhere; }
 .rr-go { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .3rem; }
-.rr-recipe-said { margin: 0 0 .4rem; }
-.rr-said-k { color: var(--muted); font-size: var(--fs-84); }
 
 @container (min-width: 760px) {
   .rr-steps { grid-template-columns: 1.1fr 1.1fr .8fr; align-items: start; }

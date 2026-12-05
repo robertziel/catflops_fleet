@@ -1,15 +1,11 @@
 {
-  "schema": 1,
+  "schema": 2,
   "name": "default",
   "label": "Default",
-  "what": "queued · activity · cluster · tabs on top; the server card in a side column; throughput, requests, saturation beside it",
+  "what": "queued · activity · fleet · tabs, one column (the server panel, throughput, requests and saturation are on /legacy)",
   "rows": [
     { "cols": [
       { "width": "1", "items": ["queued", "events", "cluster", "tabs"] }
-    ] },
-    { "cols": [
-      { "width": "side", "items": ["server"] },
-      { "width": "1", "items": ["engine", "requests", "saturation"] }
     ] }
   ],
   "hidden": []

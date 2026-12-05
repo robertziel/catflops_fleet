@@ -2,7 +2,7 @@
  *
  *   1. the hold the page arms on #cluster-toggle is CLUSTER_HOLD_MS, and that is 1000 ms;
  *   2. every title on the button says the same 1 s — read from CLUSTER_HOLD_MS, never a second literal;
- *   3. the pill printed on the button in index.html says "hold 1 s";
+ *   3. the pill printed on the button in the editor's markup (server_editor.js) says "hold 1 s";
  *   4. a held 1 s button says "Hold…" (no count that never moves); "too early" keeps "1 s" on one line.
  *
  *   node tests/cluster_hold.node.js
@@ -14,7 +14,8 @@ const path = require('path');
 
 const STATIC = path.join(__dirname, '..', 'vllm_lb', 'static');
 const src = fs.readFileSync(path.join(STATIC, 'gateway.js'), 'utf8');
-const html = fs.readFileSync(path.join(STATIC, 'index.html'), 'utf8');
+// The editor's markup is server_editor.js's (one definition for `/` and /legacy, operator 2026-12-05): pinned there.
+const html = fs.readFileSync(path.join(STATIC, 'server_editor.js'), 'utf8');
 
 // 1. one constant, 1000 ms, and the toggle's hold is armed with it
 const m = src.match(/^const CLUSTER_HOLD_MS = (\d+);$/m);

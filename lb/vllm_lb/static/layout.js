@@ -36,14 +36,14 @@
  */
 'use strict';
 
-const LY_SCHEMA = 1;
+const LY_SCHEMA = 2;
 const LY_KEY = 'lb.layout';
 const LY_WIDTHS = ['side', '1', '2', '3'];
 const LY_SIZES = ['full', 'half'];
 const LY_DIRS = ['up', 'down', 'left', 'right'];
 const LY_MAX_COLS = 3;
-/** schema → the function that lifts a state one schema up. Schema 1 is the first that shipped: the table is empty,
- *  and `lyMigrate` walks it one step at a time so a gap is a loud stop, never a guess. */
+/** schema → the function that lifts a state one schema up (filled below, once the pure half is defined). Schema 1 is
+ *  the first that shipped; `lyMigrate` walks the table one step at a time so a gap is a loud stop, never a guess. */
 const LY_MIGRATIONS = {};
 
 const lyClone = (v) => JSON.parse(JSON.stringify(v));
@@ -242,6 +242,23 @@ function lyPrune(layout) {
   return next;
 }
 
+/** SCHEMA 1 → 2 (operator, 2026-12-05: "anything below this part move to separate `/legacy` view"): the selected
+ *  server's card, its engine's throughput, its requests and its saturation are no longer this panel's — they are
+ *  legacy.html's, a fixed page outside the layout. A stored layout's tiles for them are taken out of its rows and its
+ *  hidden list, and the room they leave is pruned; every other tile stays where the operator put it. Without this
+ *  step every browser that ever chose a template would open on four "unknown element" tiles for parts that moved on
+ *  purpose. Anything that is not a layout is passed on for `lyNormalize` to refuse with its reason. */
+const LY_MOVED_TO_LEGACY = ['server', 'engine', 'requests', 'saturation'];
+LY_MIGRATIONS[1] = (s) => {
+  const gone = (it) => LY_MOVED_TO_LEGACY.includes(typeof it === 'string' ? it : (lyIsObj(it) ? it.id : null));
+  const L = s.layout;
+  if (!lyIsObj(L) || !Array.isArray(L.rows) || !L.rows.length || !L.rows.every((r) => lyIsObj(r) && Array.isArray(r.cols)
+    && r.cols.every((c) => lyIsObj(c) && Array.isArray(c.items)))) return Object.assign({}, s, { schema: 2 });
+  const rows = L.rows.map((r) => ({ cols: r.cols.map((c) => Object.assign({}, c, { items: c.items.filter((it) => !gone(it)) })) }));
+  const hidden = Array.isArray(L.hidden) ? L.hidden.filter((id) => !gone(id)) : L.hidden;
+  return Object.assign({}, s, { schema: 2, layout: lyPrune(Object.assign({}, L, { rows, hidden })) });
+};
+
 /** A stored or pasted state, lifted to this schema: `{schema, template, layout, edited}`. Refused with the reason
  *  when it is not a state, was saved by a newer panel, or has no migration from its schema. */
 function lyMigrate(stored, migrations) {
@@ -249,7 +266,7 @@ function lyMigrate(stored, migrations) {
   let s = stored;
   if (!lyIsObj(s)) lyFail('the stored layout is not an object');
   if (!Number.isInteger(s.schema)) lyFail('the stored layout has no schema');
-  if (s.schema > LY_SCHEMA) lyFail(`the stored layout is schema ${s.schema}; this panel reads 1`);
+  if (s.schema > LY_SCHEMA) lyFail(`the stored layout is schema ${s.schema}; this panel reads ${LY_SCHEMA}`);
   while (s.schema < LY_SCHEMA) {
     const lift = table[s.schema];
     if (typeof lift !== 'function') lyFail(`no migration from schema ${s.schema}`);
@@ -312,11 +329,22 @@ class LyStore {
   }
 }
 
+/** IS A TILE BLANK — its host hidden, or not displayed (`cs`: the window's getComputedStyle, or null where there is
+ *  none)? An unknown id's placeholder never is: it is there to be seen. Pure, so the node test pins it. */
+function lySlotBlank(slot, cs) {
+  const host = slot.firstElementChild && slot.firstElementChild.classList.contains('ly-bar') ? slot.children[1] : slot.firstElementChild;
+  if (!host) return true;
+  if (slot.classList.contains('ly-unknown')) return false;
+  if (host.hidden) return true;
+  const st = cs ? cs(host) : null;
+  return !!st && st.display === 'none';
+}
+
 const LY = {
   SCHEMA: LY_SCHEMA, KEY: LY_KEY, WIDTHS: LY_WIDTHS, SIZES: LY_SIZES, DIRS: LY_DIRS, MAX_COLS: LY_MAX_COLS, MIGRATIONS: LY_MIGRATIONS,
   normalize: lyNormalize, templateMeta: lyTemplateMeta, placedIds: lyPlacedIds, validate: lyValidate, locate: lyLocate,
   move: lyMove, place: lyPlace, hide: lyHide, show: lyShow, resize: lyResize, setWidth: lySetWidth, addCol: lyAddCol,
-  addRow: lyAddRow, prune: lyPrune, migrate: lyMigrate, exportText: lyExportText, importText: lyImportText, Store: LyStore,
+  addRow: lyAddRow, prune: lyPrune, migrate: lyMigrate, exportText: lyExportText, importText: lyImportText, Store: LyStore, slotBlank: lySlotBlank,
 };
 
 // ── the engine: the DOM ───────────────────────────────────────────────────────────────────────────
@@ -526,16 +554,16 @@ class LayoutEngine {
     this.refreshEmpty();
   }
 
-  /** A column whose every tile is blank right now (its host hidden by gateway.js, or empty) takes no room; a row
-   *  whose every column is blank neither — the old `.fleet.no-cluster` rule, for any column. Edit mode shows all. */
+  /** A tile whose host is blank right now (hidden by gateway.js — the queued leases while none waits) takes no room; a
+   *  column whose every tile is blank neither, nor a row whose every column is — the old `.fleet.no-cluster` rule, for
+   *  any column. Edit mode shows all. */
   refreshEmpty() {
+    const cs = this.win.getComputedStyle ? (el) => this.win.getComputedStyle(el) : null;
     const blank = (slot) => {
-      const host = slot.firstElementChild && slot.firstElementChild.classList.contains('ly-bar') ? slot.children[1] : slot.firstElementChild;
-      if (!host) return true;
-      if (slot.classList.contains('ly-unknown')) return false;
-      if (host.hidden) return true;
-      const cs = this.win.getComputedStyle ? this.win.getComputedStyle(host) : null;
-      return !!cs && cs.display === 'none';
+      const empty = lySlotBlank(slot, cs);
+      // a blank tile takes no room either (layout.css): the column's gap is not drawn around a 0-px slot
+      slot.classList.toggle('ly-empty', empty);
+      return empty;
     };
     this.root.querySelectorAll(':scope > .ly-row').forEach((rowEl) => {
       let rowBlank = true;

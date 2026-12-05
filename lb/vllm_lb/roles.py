@@ -66,7 +66,11 @@ MEMBER_POSTS = frozenset({"/v1/messages", "/v1/messages/count_tokens", "/v1/chat
 #: What a member reads besides the page's static files: the page itself, the narrowed status and their models.
 #: `/auth/session`: the page's door (connect.LB_SESSION), asked at every load — answered for a member as for anyone,
 #: so their own page makes no request it is refused. (A gate in front answers it first; this is the gateway's own.)
-MEMBER_READS = frozenset({"/", "/index.html", "/lb/status", "/lb/stream", "/v1/models", "/auth/session"})
+#: `/legacy`: the main page's legacy view (legacy.html, operator 2026-12-05) — what stood below the server tabs on `/`,
+#: read as `/` is.
+#: `/legacy/` too: proxy.py serves both spellings as legacy.html (nginx and the gate accept both), and this list is read
+#: against the RAW path — an exact name, matched before `plain_path` (whose empty-segment rule refuses a trailing slash).
+MEMBER_READS = frozenset({"/", "/index.html", "/legacy", "/legacy/", "/lb/status", "/lb/stream", "/v1/models", "/auth/session"})
 #: Pages that are an admin's even though they are static files (the run history: everyone's requests, every box).
 ADMIN_PAGES = ("/benchmarks", "/sessions")
 
@@ -83,11 +87,11 @@ def member_may(method: str, path: str, is_static) -> bool:
     """The LB's own second line (a proxy's own path check may come first), an ALLOWLIST on the raw path: a member
     reads MEMBER_READS and the page's static files (`is_static(path)`: a file the LB serves, proxy.static_file) except
     the admin's pages, and POSTs MEMBER_POSTS. Everything else is the admin's."""
+    if method in ("GET", "HEAD") and path in MEMBER_READS:
+        return True                                  # an exact listed name: nothing to normalise
     if not plain_path(path):
         return False
     if method in ("GET", "HEAD"):
-        if path in MEMBER_READS:
-            return True
         if path.startswith(("/lb/", "/v1/")) or any(path == p or path.startswith(p + ".") or path.startswith(p + "/")
                                                      for p in ADMIN_PAGES):
             return False

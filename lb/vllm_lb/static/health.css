@@ -45,7 +45,9 @@ button.hl-chip:hover, button.hl-chip:focus-visible { outline: 2px solid currentC
 .ev-chip[aria-pressed="true"] { color: var(--ink); border-color: var(--accent); background: rgba(var(--accent-rgb), .12); }
 .ev-chip:hover, .ev-chip:focus-visible { color: var(--ink); }
 .ev-list {
-  list-style: none; margin: 0; padding: 0; max-height: 22rem; overflow-y: auto; font-size: var(--fs-76);
+  /* no inner scroller (operator 2026-12-05: a wheel over a list must move the page): collapsed it is 3 rows, opened a
+     page of EVENTS_PAGE rows with "+N" for the next (health.js) — the list takes their height */
+  list-style: none; margin: 0; padding: 0; font-size: var(--fs-76);
   /* ONE grid for the whole list, each row a SUBGRID of it: the columns line up down the list AND each is as wide as its
      widest cell — an older day's "Nov 26 13:10" is wider than today's "08:11:42" and ran into the kind column when
      the time track was a fixed 4.6em (the Playwright audit). */

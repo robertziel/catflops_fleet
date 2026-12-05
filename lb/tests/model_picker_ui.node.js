@@ -21,7 +21,8 @@ const path = require('path');
 
 const STATIC = path.join(__dirname, '..', 'vllm_lb', 'static');
 const src = fs.readFileSync(path.join(STATIC, 'gateway.js'), 'utf8');
-const html = fs.readFileSync(path.join(STATIC, 'index.html'), 'utf8');
+// The editor's markup is server_editor.js's (one definition for `/` and /legacy, operator 2026-12-05): pinned there.
+const html = fs.readFileSync(path.join(STATIC, 'server_editor.js'), 'utf8');
 const css = fs.readFileSync(path.join(STATIC, 'gateway.css'), 'utf8');
 
 /* A DOM stub that can hold listeners, attributes, classes and focus — enough to drive the picker. */

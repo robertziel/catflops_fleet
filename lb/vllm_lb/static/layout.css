@@ -6,7 +6,8 @@
    `full` tile both (`.ly-slot` spans). A row's column widths are tokens, never CSS from a file: `side` is the
    server card's old column (gateway.css `.fleet`, minmax(360px, 440px)); `1` `2` `3` are fr-like weights. Below
    1000px — the old grid's breakpoint — every row stacks and every tile is full, as the page was on a phone.
-   A column whose tiles are all blank (`ly-empty`, layout.js `refreshEmpty`) takes no room, as `.fleet.no-cluster`
+   A tile whose host is blank (`ly-empty`, layout.js `refreshEmpty`: the queued leases while none waits) takes no room
+   — a 0-px slot would still draw its column's gap; a column whose tiles are all blank likewise, as `.fleet.no-cluster`
    once collapsed the side column; a blank row likewise. Edit mode shows every column, blank or not. */
 
 :root { --ly-side-min: 360px; --ly-side-max: 440px; --ly-break: 1000px; }
@@ -20,7 +21,10 @@
 .ly-col[data-width="side"] { flex: 0 1 var(--ly-side-max); min-width: var(--ly-side-min); }
 .ly-slot { grid-column: 1 / -1; min-width: 0; }
 .ly-slot[data-size="half"] { grid-column: span 1; }
-body:not(.ly-editing) .ly-col.ly-empty, body:not(.ly-editing) .ly-row.ly-empty { display: none; }
+body:not(.ly-editing) .ly-slot.ly-empty, body:not(.ly-editing) .ly-col.ly-empty, body:not(.ly-editing) .ly-row.ly-empty { display: none; }
+/* A FIXED PAGE (legacy.html: these classes in its markup, no layout.js to mark `ly-empty`): a column whose every tile
+   holds only hidden hosts takes no room — the server panel's side column before /lb/status names a server. */
+.layout.ly-fixed .ly-col:not(:has(> .ly-slot > :not([hidden]))) { display: none; }
 @media (max-width: 999px) {
   .ly-row { flex-direction: column; align-items: stretch; }
   .ly-col, .ly-col[data-width="side"] { flex: none; min-width: 0; }

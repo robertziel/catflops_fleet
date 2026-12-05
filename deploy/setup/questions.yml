@@ -1815,10 +1815,10 @@ questions:
     section: download
     when: "shape.kind != standalone"
     required: false
-    ask: "OPTIONAL — where checkpoints are DOWNLOADED to and kept on the gateway's host: deploy/stage-checkpoint.sh fetches here, and so does the gateway itself when a dropped recipe's model is on no box (lb/docker-compose.fetch.yml mounts it at the same path). Each box must read it at that same path. A big slow disk is fine. Leave unanswered and nothing is ever downloaded: a recipe whose model is on no box fails naming MODELS_DIR."
+    ask: "OPTIONAL — where checkpoints are DOWNLOADED to and kept on the gateway's host: deploy/stage-checkpoint.sh fetches here, and so does the gateway itself when a dropped recipe's model is on no box (lb/docker-compose.fetch.yml mounts it into the gateway at the same path). No box mounts it: the gateway streams a checkpoint's bytes to the box over ssh. A big slow disk is fine. Leave unanswered and nothing is ever downloaded: a recipe whose model is on no box fails naming MODELS_DIR."
     why: "the internet download never loads a serving box, and lands in one place only"
     kind: path
-    validate: "an absolute path with room for every download, mounted at the same path on every box"
+    validate: "an absolute path on the gateway's host with room for every download"
     probe: "df -h <dir>"
     writes: [lb/.env MODELS_DIR]
   - id: models.hf_token_file

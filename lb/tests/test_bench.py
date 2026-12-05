@@ -559,5 +559,8 @@ def test_the_gateway_page_links_to_the_benchmarks_page(served):
     """The operator was given a URL, but a page nobody can reach from the gateway is a page nobody
     opens twice."""
     proxy = served({})
+    # the performance link is the server panel's, which is /legacy's since 2026-12-05; `/` links /legacy
     status, _, body = call(proxy, "/")
+    assert status == 200 and b'href="/legacy"' in body
+    status, _, body = call(proxy, "/legacy")
     assert status == 200 and b'href="/benchmarks"' in body

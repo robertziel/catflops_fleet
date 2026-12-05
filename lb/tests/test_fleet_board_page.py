@@ -26,16 +26,40 @@ def test_the_boards_logic_under_node():
 
 
 def test_the_board_is_the_servers_tiles_entry_surface():
-    """In the tile the server tabs are (`data-ly="tabs"`), so every layout places it; hidden until it has drawn; every
-    part the module mounts into is there — the network is one SVG, the bar speaks politely, the details and the picker
-    are dialogs."""
+    """In its modal, opened from the dock — both the page's, outside every layout tile, so no layout moves or hides
+    them; hidden until it has drawn; every part the module mounts into is there — the network is one SVG, the bar speaks
+    politely, the details and the picker are dialogs."""
     html = (STATIC / "index.html").read_text()
-    # Operator (2026-12-04): "swap abstraction names, not abstraction itself" — the board keeps its own tile under the
-    # server tabs with its own title and head; only its name is Cluster (the section of every box above is the Fleet).
-    tile = html[html.index('<div id="server-tabs" data-ly="tabs"'):html.index('id="cluster-panel"')]
-    assert re.search(r'<section id="fleet-board" class="fb" aria-label="Cluster" hidden>', tile)
-    assert re.search(r'<header class="fb-head"><h2>Cluster</h2><span class="fb-sum" id="fb-sum"></span>', tile), \
+    # Re-pointed (operator 2026-12-05: "make it small size in left column (load balancer, port details one) but position
+    # fixed bottom left, allow click to open full size modal"): the board left its tile under the server tabs for a
+    # native modal dialog; the page keeps a fixed dock that opens it. Its title stays Cluster (operator 2026-12-04).
+    tile = html[html.index('<dialog id="fb-modal"'):html.index('</dialog>', html.index('<dialog id="fb-modal"'))]
+    main_end = html.index("</main>")
+    assert main_end < html.index('<dialog id="fb-modal"') and main_end < html.index('<aside id="fb-dock"'), \
+        "the dock and the modal are the page's, not a layout tile's"
+    tabs = html[html.index('<div id="server-tabs" data-ly="tabs"'):html.index('id="requests-kill-say"')]
+    assert 'id="fleet-board"' not in tabs, "the board is no longer drawn under the server tabs"
+    dock = html[html.index('<aside id="fb-dock"'):html.index("</aside>", html.index('<aside id="fb-dock"'))]
+    assert re.search(r'<button id="fb-dock-open"[^>]*aria-haspopup="dialog" aria-controls="fb-modal"', dock), \
+        "the dock is a button that opens the modal"
+    assert re.search(r'<button id="fb-dock-fold"[^>]*aria-controls="fb-dock-body" aria-expanded="true"', dock), \
+        "the fold is its own button, saying whether the dock is open"
+    assert 'id="fb-modal-close"' in tile, "the modal has a close button beside Esc and the backdrop"
+    # ONE NAME PER LANDMARK (review 2026-12-05: three landmarks were all "Cluster"): the dock is the Cluster summary, the
+    # modal is named by the board's own title, and the board inside it is no second named region
+    assert re.search(r'<aside id="fb-dock" class="fb-dock" aria-label="Cluster summary"', html)
+    assert re.search(r'<dialog id="fb-modal" class="fb-modal" aria-labelledby="fb-title">', html)
+    assert re.search(r'<section id="fleet-board" class="fb" hidden>', tile)
+    assert re.search(r'<header class="fb-head"><h2 id="fb-title">Cluster</h2><span class="fb-sum" id="fb-sum"></span>', tile), \
         "the board's own title, Cluster"
+    # the dock button's name is its label; its lines (load balancers, boxes) are read as its description
+    assert re.search(r'<button id="fb-dock-open"[^>]*aria-describedby="fb-dock-body"', dock), "the dock's lines are announced"
+    # what a grid write said (box_grid.js bgStart / bgAct → fbSay) shows in the dock while the board's modal is closed
+    assert re.search(r'<p id="fb-dock-say" class="fb-dock-say" role="status" aria-live="polite"></p>', dock)
+    css = (STATIC / "fleet_board.css").read_text()
+    assert re.search(r'\.fb-dock-say:empty\s*\{\s*display:\s*none', css), "nothing said: no line"
+    # no room for the open dock (fleet_board.js `fbDockFits`): drawn as the pill, its fold button gone, the stored choice kept
+    assert re.search(r'\.fb-dock\[data-room="none"\] \.fb-dock-fold\s*\{\s*display:\s*none', css)
     section = re.search(r'<details id="cluster-section".*?</details>', html, re.S).group(0)
     assert 'id="fleet-board"' not in section and "<h2>Fleet</h2>" in section, "the Fleet section holds the boxes' cards only"
     for needed in ('id="fb-sum"', 'id="fb-add"', 'id="fb-stage"', '<svg id="fb-net" class="fb-net" role="group" aria-label="Cluster network" tabindex="-1">', 'id="fb-bar" aria-live="polite"',
@@ -88,7 +112,12 @@ def test_the_board_reads_only_its_document_and_writes_only_api_routes():
     js = (STATIC / "fleet_board.js").read_text().split("'use strict'", 1)[1]
     urls = set(re.findall(r"'(/lb/[a-z/-]*)", js)) | set(re.findall(r"`(/lb/[a-z/-]*)", js))
     assert urls == {"/lb/board", "/lb/servers", "/lb/servers/", "/lb/load-balancers", "/lb/load-balancers/", "/lb/boxes/"}, urls
-    assert "/lb/status" not in js and "localStorage" not in js
+    # The board keeps no state of its own in the browser. The one key is the DOCK's fold (operator 2026-12-05: the dock
+    # collapsible to a pill, remembered like the page's other UI prefs) — `fbDockStore`, and nothing else touches it.
+    store = re.search(r"const fbDockStore = \{.*?\n\};\n", js, re.S)
+    assert store and "localStorage" in store.group(0) and "const FB_DOCK_KEY = 'lb.boardDock';" in js
+    rest = js.replace(store.group(0), "")
+    assert "/lb/status" not in js and "localStorage" not in rest
 
 
 def test_no_page_file_still_speaks_of_the_retired_launcher():

@@ -92,7 +92,8 @@ assert.strictEqual(of({ idle_clear_hours: 6 }).say, 'drops what went unused 6 h'
   await api.clearKv('pair', 'all');
   assert.strictEqual(api.kvClearSay().pair, 'HTTP 409 — requests run', 'the refusal in the LB\'s words');
   assert.strictEqual(api.kvClearOf(c({}), true, 10000, api.kvClearSay().pair).say, 'HTTP 409 — requests run');
-  const html = fs.readFileSync(path.join(__dirname, '..', 'vllm_lb', 'static', 'index.html'), 'utf8');
+  // the editor's markup: server_editor.js (one definition for `/` and /legacy)
+  const html = fs.readFileSync(path.join(__dirname, '..', 'vllm_lb', 'static', 'server_editor.js'), 'utf8');
   assert.ok(/id="kv-clear"[^>]*type="button"/.test(html) && /holdButton\(\$\('kv-clear'\), KV_CLEAR_HOLD_MS/.test(src), 'held, never clicked');
   // Every server's card goes through renderCluster's one call: an observed and a local node return early from the settings.
   const calls = src.match(/^ *renderKvClear\(.*$/gm);

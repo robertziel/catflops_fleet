@@ -65,14 +65,27 @@ function bgWhyNot(r, box) {
   return b ? b.reason || '' : '';
 }
 
-/** THE CELL of row `row` under `box`: {kind: 'server', server} | {kind: 'plus', recipe, place} | {kind: 'none', why}. */
+/** WHETHER ROW `row` RUNS ANYWHERE (operator 2026-12-05: "`Run here` replace with `scale` since it's in row that already
+ *  runs server?"): at least one of its servers — on any box the document names, not only the grid's columns — is up or
+ *  on its way up (serving, starting, waiting for its box, provisioning). Stopped, idle, failed, stalled or being removed
+ *  do not count: a "+" beside only those starts the model afresh, it scales nothing. Read from the document's phases
+ *  alone (the same names fleet_board.js draws by), nothing guessed. */
+function bgRowLive(B, row) {
+  // the pill's own "on or on its way" (fleet_board.js fbLive), never a list of what is not: an unknown phase or a box
+  // powered off does not make the row's "+" say Scale
+  const now = fbNow();
+  return fbServers(B).some((s) => bgKey(s) === row.key && fbLive(s, now));
+}
+
+/** THE CELL of row `row` under `box`: {kind: 'server', server} | {kind: 'plus', recipe, place, scale} | {kind: 'none', why}.
+ *  `scale`: the row already runs elsewhere (bgRowLive) — the "+" says Scale, else Run here. */
 function bgCell(B, row, box) {
   const s = bgServers(B).find((x) => x.boxes[0] === box && bgKey(x) === row.key);
   if (s) return { kind: 'server', server: s };
   const r = row.recipe ? fbRecipe(B, row.recipe) : null;
   if (!r) return { kind: 'none', why: 'a server written by hand: started from its own entry' };
   const place = bgPlace(r, box);
-  if (place && r.lit !== false) return { kind: 'plus', recipe: r, place };
+  if (place && r.lit !== false) return { kind: 'plus', recipe: r, place, scale: bgRowLive(B, row) };
   return { kind: 'none', why: bgWhyNot(r, box) || r.reason || `${r.name || r.id} has no place on ${box}` };
 }
 
@@ -151,7 +164,7 @@ function bgRowHead(B, row, boxes, backends) {
   const name = r ? r.name || r.id : (rs[0] && (rs[0].label || rs[0].name)) || name0;
   return { name, model: model === name ? '' : model,
     lbs, unrouted: rs.filter((s) => !s.load_balancer).length, up: serving.length, of: rs.length, figs,
-    scale: pick ? { recipe: pick.c.recipe, box: pick.box, place: pick.c.place } : null };
+    scale: pick ? { recipe: pick.c.recipe, box: pick.box, place: pick.c.place, live: pick.c.scale } : null };
 }
 
 // ── markup (pure) ────────────────────────────────────────────────────────────────────────────────
@@ -170,7 +183,8 @@ function bgHeadHtml(h, ri) {
   const figs = f ? `<span class="bg-head-figs" title="${bgE(`measured by the gateway on the ${f.live} serving ${f.live === 1 ? 'replica' : 'replicas'}${f.tps == null ? ' — tok/s not reported by every one of them, so no total' : ''}`)}">`
     + `<b>${f.inflight}</b>${f.seats ? `/${f.seats}` : ''} in flight${f.tps != null ? ` · <b>${f.tps}</b> tok/s` : ''}</span>` : '';
   const sc = h.scale;
-  const tip = sc ? (sc.place.warning ? `Run one more ${h.name} on ${sc.box} — waits for the box: ${sc.place.warning}` : `Run one more ${h.name} on ${sc.box}`) : '';
+  // the +1 says what it does as the row's "+" cell does (bgPlusTip): Scale while the row runs, else Run
+  const tip = sc ? bgPlusTip(h.name, sc.box, sc.place, sc.live) : '';
   const plus = sc ? `<button class="bg-btn bg-head-plus${sc.place.warning ? ' bg-waits' : ''}" type="button" data-bg="scale" data-v="${bgE(sc.recipe.id)}" data-box="${bgE(sc.box)}" title="${bgE(tip)}" aria-label="${bgE(tip)}">+1 <small>${bgE(sc.box)}</small></button>` : '';
   return `<div class="bg-head" data-row="${ri}"><b class="bg-head-name" title="${bgE(h.name)}">${bgE(h.name)}</b>`
     + (h.model ? `<span class="bg-head-model" title="${bgE(h.model)}">${bgE(h.model)}</span>` : '')
@@ -213,20 +227,11 @@ function bgServing(s) {
   return fbPhase(s, fbNow()).cls === 'serving';
 }
 
-/** HOW FAR a loading server is, from its phase's own figures: done / total in its unit (bytes as GB) and the bar's
- *  fraction — "" when the phase states no total (no bar is drawn from a guess). */
-function bgProgressHtml(s) {
-  const p = s.phase || {};
-  if (typeof p.done !== 'number' || typeof p.total !== 'number' || p.total <= 0) return '';
-  const f = Math.min(1, Math.max(0, p.done / p.total));
-  const gb = (v) => (v / 1e9).toFixed(1);
-  const said = p.unit === 'bytes' ? `${gb(p.done)} / ${gb(p.total)} GB` : `${p.done} / ${p.total}${p.unit ? ` ${p.unit}` : ''}`;
-  return `<div class="bg-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(f * 100)}" aria-label="${bgE(said)}">`
-    + `<i style="width:${(f * 100).toFixed(1)}%"></i></div><span class="bg-progress-said">${bgE(said)} · ${Math.round(f * 100)}%</span>`;
-}
-
-/** A server not answering yet: its name, its state in the board's words, Start — or Unload / Force unload. */
-function bgServerPill(B, s) {
+/** A server not answering and not loading (stopped, unknown, being removed — a loading one is `bgLoadingHtml`'s): its
+ *  name, its state in the board's words, Start — or Unload / Force unload; a reason it states whole under the line;
+ *  under it its setup line (`setup`, `bgSetupHtml`) when given. A counted phase is always a provisioning job, so the
+ *  loading module draws its bar (`bgLoadBar`): the pill has none. */
+function bgServerPill(B, s, setup) {
   const ph = fbPhase(s, fbNow());
   const can = s.can_stop !== false;
   const start = ph.cls === 'stopped' && !s.removing_at
@@ -235,9 +240,8 @@ function bgServerPill(B, s) {
     // with its reason drawn whole below, the line says the phase's word alone (not the reason twice)
     + `<b>${bgE(s.label || s.name)}</b><span class="bg-state" title="${bgE(ph.text)}">${bgE(ph.cls !== 'stopped' && (s.phase || {}).reason ? (s.phase.name || ph.word) : ph.text)}</span>`
     + start + bgStopActs(s)
-    // a server on its way up or down says how and how far, whole, under its line (the state cell is one clipped line)
     + (ph.cls !== 'stopped' && (s.phase || {}).reason ? `<p class="bg-why${ph.cls === 'failed' ? ' bg-bad' : ''}">${bgE(s.phase.reason)}</p>` : '')
-    + bgProgressHtml(s) + '</div>';
+    + '</div>' + (setup ? `<div class="bg-pill-setup">${setup}</div>` : '');
 }
 
 /* ── A SERVER ON ITS WAY UP (operator 2026-12-05: "improve loading model status, reuse left column in previous version
@@ -295,8 +299,8 @@ function bgFirst(B, s) {
 /** THE LOADING MODULE of server `s` (bgLoading true): its name, its state word and how long it has been in it; the bar
  *  when something counts; its sentence, or a failure's reason whole; the status view's steps (`extra.body`); what it
  *  needs first; Retry (failed or stalled — the board's own POST …/retry) and Unload / Force unload. `extra` (gateway.js
- *  `gridLoadingHtml`): {since, limit, body, steps} — the elapsed time, the limit the gateway states, the panel's
- *  markup, whether it carries the head's own steps; null when the status view has none. */
+ *  `gridLoadingHtml`): {since, limit, body, steps, setup} — the elapsed time, the limit the gateway states, the
+ *  panel's markup, whether it carries the head's own steps, the setup line; null when the status view has none. */
 function bgLoadingHtml(B, s, now, extra) {
   const ph = fbPhase(s, now);
   const p = s.phase || {};
@@ -319,21 +323,49 @@ function bgLoadingHtml(B, s, now, extra) {
     // a failure's reason right under the head: the one thing to read before acting on it
     + bgLoadBar(s) + said + why + (x.body || '')
     + (first ? `<p class="bg-load-first" title="what its place needs before it can run">${bgE(first)}</p>` : '')
+    + (x.setup || '')
     + `<div class="bg-load-acts">${retry}${bgStopActs(s)}</div></div>`;
 }
 
-/** Under an engine card in the grid: its name and Unload / Force unload, one slim line. */
-function bgCardActs(s) {
-  const acts = bgStopActs(s);
-  return acts ? `<div class="bg-card-acts"><span>${bgE(s.label || s.name)}</span>${acts}</div>` : '';
+/** THE SETUP, one compact line (operator 2026-12-05: "include setup, default but allow change all params like max
+ *  concurrency etc. as it used to work in previous version but adjusted to new layout"): each setting the server is
+ *  wished at — `items` from gateway.js `gridSetupItems`, in the panel's own words — and, where it is off the recipe's
+ *  tested default, that default beside it (marked; the hover says both); where a running engine runs with something
+ *  else, that too. Then "Settings", which brings the old editor — every field, its limits, its estimate, Apply &
+ *  restart / Start — into this cell (`bgSettingsToggle`). null items (no switch: a broker lane): ''. */
+function bgSetupHtml(name, items, open) {
+  if (!Array.isArray(items)) return '';
+  const one = (x) => {
+    const said = `${x.name} ${x.text}${x.dflt == null ? ' — the recipe states no default'
+      : x.differ ? ` — recipe default ${x.dflt}` : ' — the recipe\'s default'}${x.runs ? ` · runs ${x.runs}` : ''}`;
+    return `<span class="bg-set${x.differ ? ' bg-set-diff' : ''}" title="${bgE(said)}">${bgE(x.name)} <b>${bgE(x.text)}</b>`
+      + `${x.differ ? ` <s>recipe ${bgE(x.dflt)}</s>` : ''}${x.runs ? ` <i>runs ${bgE(x.runs)}</i>` : ''}</span>`;
+  };
+  return `<div class="bg-setup">${items.map(one).join('')}<button class="bg-btn bg-set-btn" type="button" data-bg="settings" `
+    + `data-v="${bgE(name)}" aria-expanded="${open ? 'true' : 'false'}" title="${bgE(`${open ? 'Close' : 'Change'} ${name}'s settings here`)}">Settings</button></div>`;
 }
 
-/** A "+" cell: start row's recipe on this box. A busy place says so on hover (it waits for the box). */
-function bgPlusHtml(r, place, box) {
-  const label = r.name || r.model || r.id;
-  const tip = place.warning ? `${label} on ${box} — waits for the box: ${place.warning}` : `Run ${label} on ${box}`;
+/** Under an engine card in the grid: its setup line (`setup`, `bgSetupHtml`), then its name and Unload / Force unload. */
+function bgCardActs(s, setup) {
+  const acts = bgStopActs(s);
+  return (setup ? `<div class="bg-card-setup">${setup}</div>` : '')
+    + (acts ? `<div class="bg-card-acts"><span>${bgE(s.label || s.name)}</span>${acts}</div>` : '');
+}
+
+/** What a "+" (or the row head's +1) says on hover: "Scale <model> onto <box>" when the row already runs (`scale`), else
+ *  "Run <model> on <box>"; a busy place adds that it waits for its box. */
+function bgPlusTip(label, box, place, scale) {
+  const what = scale ? `Scale ${label} onto ${box}` : `Run ${label} on ${box}`;
+  return place.warning ? `${what} — waits for the box: ${place.warning}` : what;
+}
+
+/** A "+" cell: start row's recipe on this box. `scale` (bgCell): the row runs elsewhere already, so the label is Scale —
+ *  one more replica of a model that is up; "Run here" only while nothing of the row runs. The start is the same POST
+ *  either way. A busy place says so on hover (it waits for the box). */
+function bgPlusHtml(r, place, box, scale) {
+  const tip = bgPlusTip(r.name || r.model || r.id, box, place, !!scale);
   return `<button class="bg-plus${place.warning ? ' bg-waits' : ''}" type="button" data-bg="scale" data-v="${bgE(r.id)}" data-box="${bgE(box)}" title="${bgE(tip)}" aria-label="${bgE(tip)}">`
-    + `${BG_PLUS}<span>Run here</span></button>`;
+    + `${BG_PLUS}<span>${scale ? 'Scale' : 'Run here'}</span></button>`;
 }
 
 /** The last row's tile: open the modal of what can run on this box. */
@@ -362,7 +394,109 @@ function bgModalHtml(B, box, q) {
 
 // ── the DOM half ─────────────────────────────────────────────────────────────────────────────────
 
-const bgState = { box: null, q: '', busy: false };
+//: `settings`: the server whose settings editor is open in its grid cell (`bgSettingsToggle`), or null — kept across
+//: repaints, like a queue's open state.
+const bgState = { box: null, q: '', busy: false, settings: null };
+
+/* ── THE SETTINGS EDITOR IN A CELL (operator 2026-12-05: "include setup, default but allow change all params like max
+ *  concurrency etc. as it used to work in previous version but adjusted to new layout") ─────────────────────────────
+ * The editor IS the old panel's: `#cluster-settings` (every field, its limits and notes, the estimate GET
+ * /lb/servers/<name>/estimate on edit, Apply & restart / Save for next start with its inline confirm, the defaults)
+ * and `#cluster-action` (Start / Stop held, the force line, the refusal), one definition in server_editor.js, at home
+ * in `#server-editor` — hidden on `/`, in the panel on /legacy — gateway.js draws and wires them by id for the
+ * SELECTED server. Opening Settings in a cell selects that server (clusters.js `selectTab`) and MOVES those two
+ * elements into the cell: the same nodes, their listeners and ids with them, so every rule, limit, body and endpoint
+ * is the one the panel always used — no second form. Closing (or selecting another server) puts them back where a line
+ * says where they went. One editor exists, so one cell holds it at a time. */
+let bgHome = null;                                   // {settings, action, away}: the editor's nodes and its home's marker
+
+function bgEditor() {
+  if (bgHome) return bgHome;
+  // THE EDITOR'S HOME is `#server-editor` (server_editor.js): on `/` a hidden one, the panel having moved to /legacy
+  // (operator 2026-12-05). The grid cannot offer Settings without it: a missing part is refused by name, never a cell
+  // whose Settings button quietly opens nothing.
+  const settings = document.getElementById('cluster-settings');
+  const action = document.getElementById('cluster-action');
+  const missing = [!settings && '#cluster-settings', !action && '#cluster-action'].filter(Boolean);
+  if (missing.length) throw new Error(`the grid's Settings has no editor to borrow: ${missing.join(' and ')} missing (server_editor.js fills #server-editor)`);
+  const away = document.createElement('p');
+  away.className = 'bg-settings-away';
+  away.hidden = true;
+  settings.parentNode.insertBefore(away, settings);
+  away.addEventListener('click', (e) => { const t = e.target.closest('[data-bg]'); if (t) bgAct(t.dataset.bg, t.dataset); });
+  bgHome = { settings, action, away };
+  return bgHome;
+}
+
+/** The cell holding server `name`'s card or module, and the host the editor goes in — created once, a sibling of
+ *  what the grid repaints (an engine's card; a loading module's body: gateway.js `paintCell`), so no poll removes it. */
+function bgHostFor(name) {
+  const grid = document.getElementById('lb-backends');
+  if (!grid) return null;
+  const q = (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(name) : String(name).replace(/"/g, '\\"');
+  const wrap = grid.querySelector(`.bg-engine[data-server="${q}"]`);
+  if (wrap) {
+    let host = wrap.querySelector(':scope > .bg-settings-host');
+    if (!host) {
+      host = document.createElement('div');
+      host.className = 'bg-settings-host';
+      wrap.insertBefore(host, wrap.children[1] || null);    // under the card, over its requests
+    }
+    return host;
+  }
+  const toggle = grid.querySelector(`.bg-cell [data-bg="settings"][data-v="${q}"]`);
+  const cell = toggle ? toggle.closest('.bg-cell') : null;
+  if (!cell) return null;
+  let host = cell.querySelector(':scope > .bg-settings-host');
+  if (!host) {
+    const body = document.createElement('div');
+    body.className = 'bg-cell-body';
+    // the cell's clip bar (`bgClipCell`) stays the cell's own, last: it is not the cell's painted content
+    const bar = cell.querySelector(':scope > .bg-more');
+    [...cell.childNodes].filter((n) => n !== bar).forEach((n) => body.appendChild(n));
+    cell.insertBefore(body, bar);
+    host = document.createElement('div');
+    host.className = 'bg-settings-host';
+    cell.insertBefore(host, bar);
+    if (typeof painted !== 'undefined') painted.delete(cell);  // the cell's html is its body's now
+  }
+  return host;
+}
+
+/** Put the editor where it belongs after a render (gateway.js `renderMachines` ends with this): in the open server's
+ *  cell while that server is the selected one, else home. Another server selected elsewhere closes it — the editor
+ *  edits the selected server, never one cell's while showing another's. Nothing moves when it already sits right (a
+ *  field being typed in keeps its focus across polls). */
+function bgSettingsMount() {
+  const h = bgEditor();
+  if (!h) return;
+  const name = bgState.settings;
+  const sel = typeof selectedCluster === 'string' ? selectedCluster : null;
+  if (name && sel !== name) bgState.settings = null;
+  const host = bgState.settings ? bgHostFor(bgState.settings) : null;
+  if (!host) {
+    if (h.settings.parentNode !== h.away.parentNode || h.away.nextSibling !== h.settings) h.away.after(h.settings, h.action);
+    h.away.hidden = true;
+  } else if (h.settings.parentNode !== host) {
+    host.append(h.settings, h.action);
+    h.settings.open = true;
+  }
+  // the hosts the editor left (another cell's, a closed one's) go, once it has moved out of them
+  document.querySelectorAll('#lb-backends .bg-settings-host').forEach((x) => { if (x !== host && !x.firstChild) x.remove(); });
+  if (!host) return;
+  h.away.hidden = false;
+  h.away.innerHTML = `Settings and Start / Stop of <b>${bgE(name)}</b> are open in its grid cell `
+    + `<button class="bg-btn" type="button" data-bg="settings" data-v="${bgE(name)}">Bring here</button>`;
+}
+
+/** Open (or close) server `name`'s settings in its cell: select it — the panel's editor then draws it — and move it. */
+function bgSettingsToggle(name) {
+  bgState.settings = bgState.settings === name ? null : name;
+  const sel = typeof selectedCluster === 'string' ? selectedCluster : null;
+  if (bgState.settings && sel !== name && typeof selectTab === 'function') selectTab(name);   // renders the status
+  else if (typeof renderStatus === 'function' && typeof lastStatus !== 'undefined' && lastStatus) renderStatus(lastStatus);
+  else bgSettingsMount();
+}
 
 function bgDialog() {
   let d = document.getElementById('bg-modal');
@@ -424,6 +558,7 @@ function bgAct(act, d) {
     return undefined;
   }
   if (act === 'run' || act === 'scale') return bgState.busy ? undefined : bgStart(d.v, d.box);
+  if (act === 'settings') return bgSettingsToggle(d.v);
   const srv = `/lb/servers/${encodeURIComponent(d.v)}`;
   if (act === 'start') return fbSend('POST', srv, { enabled: true }, `${d.v} starting`);
   // the board's own retry (fleet_board.js `fbAct` 'retry': POST /lb/servers/<name>/retry) — one write, not a second copy
@@ -440,4 +575,166 @@ function bgAct(act, d) {
     const t = e.target.closest('[data-bg]');
     if (t && !t.disabled) bgAct(t.dataset.bg, t.dataset);
   });
+})();
+
+// ── THE CLIPPED CELL (operator 2026-12-05: "scroll on grid prevents general scroll, not good UX") ──────────────────
+// A model cell is one fixed height (box_grid.css `--bg-cell-h`: the square matrix the operator asked to keep) and was
+// its own scroll container — a wheel over a cell scrolled the cell, and cells cover most of the page. Now a cell is
+// never a scroll container: what is taller is clipped under a fade carrying "Show all · +N px", and that button grows
+// THIS cell in place (its row grows; the other rows keep their squares). Chosen over "scrollable only while focused"
+// because any inner scroller, however brief, takes the wheel from the page again, and over a dialog because the
+// operator wants none (hover titles, clicks that act). Closed by "Show less" or Esc inside the cell — NOT by blur: a
+// cell collapsing the moment the operator clicks elsewhere would move the page under the pointer. A Tab onto a
+// control under the edge opens the cell (a keyboard never lands on something it cannot see), and a click inside a cell
+// that grows it (the queue's "Show all", Settings) opens it with that growth.
+// The open state is the cell element's own class: cells are kept across polls (gateway.js `renderMachines` rebuilds
+// them only when the model rows change), and a rebuilt cell starts closed, as a new row should.
+
+/** The cells that are capped (box_grid.css): the model rows' cells and the multi-box row's. */
+const BG_CLIP_SEL = '.machine-slot > .bg-cell[data-row], .machine-slot > .span-engines';
+const BG_MORE_CHEV = '<svg class="bg-more-chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 6l5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+/** Is content `contentH` px tall clipped by a cap of `capH`, and by how much? A pixel of rounding is not "more". */
+function bgClipFacts(contentH, capH) {
+  const more = Math.round(contentH - capH);
+  return more > 1 ? { clipped: true, more } : { clipped: false, more: 0 };
+}
+
+/** The bar's words for those facts, open or not: the label, the hidden height as the figure, aria-expanded, the hover. */
+function bgMoreWords(f, open) {
+  return open
+    ? { label: 'Show less', fig: '', expanded: 'true', title: 'back to the row\'s height (Esc inside the cell)' }
+    : { label: 'Show all', fig: `+${f.more} px`, expanded: 'false', title: `${f.more} px of this cell are under its edge: show them here` };
+}
+
+/** The bar, built once per cell; `bgClipCell` changes its words in place (a focused button is never rebuilt). */
+function bgMoreHtml() {
+  return `<button type="button" class="bg-more-btn" data-bg-more aria-expanded="false"><span class="bg-more-l"></span>`
+    + `<span class="bg-more-f"></span>${BG_MORE_CHEV}</button>`;
+}
+
+/** Open or close one cell. */
+function bgCellOpen(cell, open) {
+  cell.classList.toggle('bg-open', !!open);
+}
+
+/** How tall a cell's content is, its bar left out: the lowest bottom of its pieces, measured from the cell's top (the
+ *  cell is positioned, box_grid.css, so it is their offsetParent). */
+function bgContentH(cell) {
+  let h = 0;
+  for (const k of cell.children) if (!k.classList.contains('bg-more')) h = Math.max(h, k.offsetTop + k.offsetHeight);
+  return h;
+}
+
+/** ONE CELL, made to match its content: clipped or not, its bar present only while clipped (an empty cell stays
+ *  `:empty`, which the grid's rules read), the bar's words, a fitting cell closed. A cell grown by the operator's own
+ *  click (`dataset.bgGrow`: its content height before the click) opens with it. */
+function bgClipCell(cell, capH) {
+  const contentH = bgContentH(cell);
+  const f = bgClipFacts(contentH, capH);
+  const grew = cell.dataset.bgGrow !== undefined ? contentH > Number(cell.dataset.bgGrow) + 1 : false;
+  delete cell.dataset.bgGrow;
+  let bar = cell.querySelector(':scope > .bg-more');
+  cell.classList.toggle('bg-clipped', f.clipped);
+  if (!f.clipped) {
+    bgCellOpen(cell, false);
+    if (bar) cell.removeChild(bar);
+    return f;
+  }
+  if (grew) bgCellOpen(cell, true);
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.classList.add('bg-more');
+    bar.innerHTML = bgMoreHtml();
+  }
+  if (cell.children[cell.children.length - 1] !== bar) cell.appendChild(bar);   // last: after whatever a paint added
+  const open = cell.classList.contains('bg-open');
+  const w = bgMoreWords(f, open);
+  const btn = bar.querySelector('.bg-more-btn');
+  const lab = bar.querySelector('.bg-more-l');
+  const fig = bar.querySelector('.bg-more-f');
+  if (lab.textContent !== w.label) lab.textContent = w.label;
+  if (fig.textContent !== w.fig) fig.textContent = w.fig;
+  if (btn.getAttribute('aria-expanded') !== w.expanded) btn.setAttribute('aria-expanded', w.expanded);
+  if (btn.getAttribute('title') !== w.title) btn.setAttribute('title', w.title);
+  if (!open && cell.scrollTop) cell.scrollTop = 0;     // a hidden overflow a focus or a find scrolled: shown from its top
+  return f;
+}
+
+/** The cap every cell has: the `--bg-cell-h` token (box_grid.css). Missing, the grid's rules did not load — said, not
+ *  guessed. */
+function bgCap(cell) {
+  const v = parseFloat(getComputedStyle(cell).getPropertyValue('--bg-cell-h'));
+  if (!(v > 0)) throw new Error('box_grid.css --bg-cell-h is not set: the grid cells have no height to clip to');
+  return v;
+}
+
+/** Every capped cell of the grid, matched to its content. */
+function bgClipSync() {
+  const grid = document.getElementById('lb-backends');
+  if (!grid) return;
+  grid.querySelectorAll(BG_CLIP_SEL).forEach((cell) => {
+    bgClipCell(cell, bgCap(cell));
+    if (bgClipRO) for (const k of cell.children) bgClipRO.observe(k);
+  });
+}
+
+/** One sync per frame, whatever asked: a repaint (MutationObserver), a piece that changed size (ResizeObserver: a
+ *  queue opened, a row arrived, a detail unfolded), the window. */
+let bgClipQueued = false;
+function bgClipSchedule() {
+  if (bgClipQueued) return;
+  bgClipQueued = true;
+  requestAnimationFrame(() => { bgClipQueued = false; bgClipSync(); });
+}
+const bgClipRO = typeof ResizeObserver === 'function' ? new ResizeObserver(() => bgClipSchedule()) : null;
+
+(() => {
+  const host = typeof document !== 'undefined' && document.getElementById ? document.getElementById('lb-backends') : null;
+  if (!host || !host.addEventListener) return;
+  const cellOf = (el) => (el && el.closest ? el.closest(BG_CLIP_SEL) : null);
+  // capture: measured BEFORE the click's own handler (the queue's toggle, Settings) grows the cell
+  host.addEventListener('click', (e) => {
+    const more = e.target.closest('[data-bg-more]');
+    const cell = cellOf(e.target);
+    if (!cell) return;
+    if (more) {
+      const open = !cell.classList.contains('bg-open');
+      bgCellOpen(cell, open);
+      bgClipCell(cell, bgCap(cell));
+      // closed from below: the button keeps its place on screen rather than the page jumping past the cell
+      if (!open && more.scrollIntoView) more.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (e.target.closest('button, summary, [role="button"]') && !cell.classList.contains('bg-open')) {
+      cell.dataset.bgGrow = String(bgContentH(cell));
+      bgClipSchedule();
+    }
+  }, true);
+  // a Tab onto a control under the edge (or the fade) opens its cell: the keyboard never lands on what it cannot see
+  host.addEventListener('focusin', (e) => {
+    const cell = cellOf(e.target);
+    if (!cell || !cell.classList.contains('bg-clipped') || cell.classList.contains('bg-open') || e.target.closest('.bg-more')) return;
+    const fade = cell.querySelector(':scope > .bg-more');
+    const edge = fade ? fade.getBoundingClientRect().top : cell.getBoundingClientRect().bottom;
+    if (e.target.getBoundingClientRect().bottom > edge + 1 || cell.scrollTop) {
+      bgCellOpen(cell, true);
+      bgClipCell(cell, bgCap(cell));
+      cell.scrollTop = 0;
+      if (e.target.scrollIntoView) e.target.scrollIntoView({ block: 'nearest' });
+    }
+  });
+  // Esc inside an open cell closes it, its button keeping the focus — unless a control inside took the key (the
+  // settings editor, a held kill ×, a picker)
+  host.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    const cell = cellOf(e.target);
+    if (!cell || !cell.classList.contains('bg-open') || e.target.closest('.bg-settings-host') || e.target.cancelHold) return;
+    bgCellOpen(cell, false);
+    bgClipCell(cell, bgCap(cell));
+    const btn = cell.querySelector(':scope > .bg-more .bg-more-btn');
+    if (btn) { btn.focus(); if (btn.scrollIntoView) btn.scrollIntoView({ block: 'nearest' }); }
+  });
+  if (typeof MutationObserver === 'function') new MutationObserver(() => bgClipSchedule()).observe(host, { childList: true, subtree: true });
+  window.addEventListener('resize', () => bgClipSchedule());
 })();

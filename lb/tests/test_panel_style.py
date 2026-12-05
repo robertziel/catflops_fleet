@@ -27,7 +27,7 @@ from vllm_lb.proxy import Proxy
 
 LB = pathlib.Path(__file__).resolve().parent.parent
 STATIC = LB / "vllm_lb" / "static"
-PAGES = ("index.html", "benchmarks.html", "sessions.html")
+PAGES = ("index.html", "benchmarks.html", "sessions.html", "legacy.html")
 KEYS = [s["key"] for s in json.loads((STATIC / "styles" / "index.json").read_text())["styles"]]
 
 
@@ -122,7 +122,7 @@ def serve(fleet):
     return p, b
 
 
-@pytest.mark.parametrize("path", ["/", "/index.html", "/benchmarks", "/sessions"])
+@pytest.mark.parametrize("path", ["/", "/index.html", "/benchmarks", "/sessions", "/legacy"])
 def test_the_lb_serves_every_page_with_the_fleets_default(path):
     p, b = serve(parse_fleet(with_style(PAIR, "glass"), "fleet.yml"))
     try:

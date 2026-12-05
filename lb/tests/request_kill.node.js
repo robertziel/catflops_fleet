@@ -99,7 +99,7 @@ const settle = async () => { while (pending.length) pending.shift()(); for (let 
 const api = new Function('document', 'window', 'fetch', 'location', 'setInterval', 'setTimeout', 'clearTimeout',
   'getComputedStyle', 'ResizeObserver', 'localStorage', 'navigator', 'requestAnimationFrame', 'cancelAnimationFrame',
   'performance', 'Date',
-  `${src}\n;return { renderRequests, requestRow, recentRow, REQUEST_STATES,
+  `${src}\n;return { renderRequests, requestRow, recentRow, REQUEST_STATES, LIVE_HEAD,
      KILL_HOLD_MS: typeof KILL_HOLD_MS === 'undefined' ? null : KILL_HOLD_MS };`)(
   document, window, fetch, { search: '', href: '' }, () => 0, () => 0, () => 0, () => ({}), undefined,
   window.localStorage, { userAgent: 'node' }, requestAnimationFrame, cancelAnimationFrame, performance, FakeDate);
@@ -135,7 +135,8 @@ api.renderRequests(status([ROW, { ...ROW, id: '2b', state: 'queued' }]));
 }
 // No new column: the live head keeps its columns, and the CSS keeps the × inside the pinned state cell.
 {
-  const head = html.match(/<div id="requests-live"[\s\S]*?<div class="rq-row rq-head"[^>]*>([\s\S]*?)<\/div>/)[1];
+  // the live head row: gateway.js `LIVE_HEAD` (the one definition since the slim card moved to /legacy)
+  const head = api.LIVE_HEAD.match(/<div class="rq-row rq-head"[^>]*>([\s\S]*?)<\/div>/)[1];
   assert.strictEqual(head.match(/<span/g).length, 12, 'twelve columns, as before');
   assert.ok(/\.hold\.kill\s*\{[^}]*width:\s*1\.5rem/.test(css), 'a 24 px square, not a full-width hold');
   assert.ok(/\.rq-cells[^{]*\{[^}]*display:\s*contents/.test(css), 'the painted cells stay the table\'s own');

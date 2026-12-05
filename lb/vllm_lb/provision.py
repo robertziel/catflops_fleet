@@ -18,10 +18,12 @@ with; the variant the target serves):
   3. DOWNLOADED where the deploy scripts download (deploy/models-env.sh's MODELS_DIR, mounted into the gateway at the
      same path), in the standard layout: lb/cluster/fetch-checkpoint `fetch`, run in the gateway's container, phase
      "downloading N%" — the internet download never loads a serving box;
-  4. STAGED onto the head's store: fetch-checkpoint `stage` run ON the head (its bytes on ssh's stdin; it reads the
-     download disk at the same path, as deploy/stage-checkpoint.sh always has), phase "copying to <head> N%";
+  4. STAGED onto the head's store: fetch-checkpoint `push` run in the gateway streams the download's BYTES over the
+     gateway's ssh to `receive` on the head (the script, then a tar; the box checks every file and renames the copy
+     into place) — no box mounts the download disk — phase "copying to <head> N%";
   5. every OTHER box of the server is asked for the same standard path in ITS store: present (it sees the head's drive)
-     → nothing to do; absent → the job fails naming the box and the checkpoint — never a silent second copy; a stamp
+     → nothing to do (the question opens every ancestor directory first, so a shared mount's lookup cache cannot
+     answer "absent" for a copy the head stamped seconds ago — inventory `_fresh`); absent → the job fails naming the box and the checkpoint — never a silent second copy; a stamp
      there naming something else fails naming the box, the path and the difference.
 
 THE JOB is resumable and survives a restart: its state is lb/state/servers/<n>/provision.json (`state` running |
@@ -288,12 +290,29 @@ class Job:
         return last
 
 
-#: How the box runs fetch-checkpoint when stdin carries more than the script (the verify's manifest): a decimal length
-#: line, that many bytes of script, then the input the script reads as `-`. `python3 -I -` would take ALL of stdin as
-#: the script; this reads its own bytes off the front and leaves the rest. Nothing is installed on the box.
-BOX_WITH_INPUT = "python3 -I -c " + shlex.quote(
-    "import sys; n = int(sys.stdin.buffer.readline()); src = sys.stdin.buffer.read(n); "
-    "sys.argv[0] = 'fetch-checkpoint'; exec(compile(src, 'fetch-checkpoint', 'exec'), {'__name__': '__main__'})")
+def box_with_input(script: Path) -> str:
+    """How the box runs fetch-checkpoint when stdin carries more than the script (a verify's manifest): the script's
+    own `BOX_WITH_INPUT` — a length line, that many bytes of script, then the input the verb reads; nothing is
+    installed on the box. ONE definition, in the script (its `push` sends it too). Read from the script's SOURCE (the
+    assignment's literal, `ast`), never by running the script in the gateway, and only when a job needs it: a broken
+    script fails that job naming why (StepFailed), not the gateway's import."""
+    import ast
+    try:
+        tree = ast.parse(Path(script).read_text(encoding="utf-8"), str(script))
+    except OSError as exc:
+        raise StepFailed(f"{script} cannot be read: {exc}") from None
+    except SyntaxError as exc:
+        raise StepFailed(f"{script} does not parse (SyntaxError line {exc.lineno}: {exc.msg})") from None
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and [getattr(t, "id", None) for t in node.targets] == ["BOX_WITH_INPUT"]:
+            try:
+                value = ast.literal_eval(node.value)
+            except ValueError:
+                raise StepFailed(f"{script}: BOX_WITH_INPUT is not a literal string") from None
+            if isinstance(value, str):
+                return value
+            raise StepFailed(f"{script}: BOX_WITH_INPUT is not a literal string")
+    raise StepFailed(f"{script} defines no BOX_WITH_INPUT: the box bootstrap a verify is sent with")
 
 
 def _hub_env(cfg) -> dict:
@@ -425,7 +444,7 @@ class ModelStep:
 
         THE MANIFEST IS THE GATEWAY'S (REVIEW r4794806609). The gateway asks the hub for the pinned repo@revision's
         manifest itself (fetch-checkpoint `manifest`, with ITS token over ITS network, as a download is), and hands it
-        to the box's `fetch --verify-only --manifest -` on stdin after the script's own bytes (BOX_WITH_INPUT). The
+        to the box's `fetch --verify-only --manifest -` on stdin after the script's own bytes (`box_with_input`). The
         box never reads a manifest found in the folder it judges — another revision brought in with its own would be
         stamped as this one — and never reaches the hub: it holds no token and may have no route there."""
         b = job.p.fleet().boxes[head]
@@ -437,7 +456,7 @@ class ModelStep:
                 item.source.revision, "--endpoint", endpoint] + (["--gated"] if item.source.gated else [])
         job.say("verifying", f"verifying {item.said} on {head} 0%", force=True)
         manifest = job.stream(argv, stdin=None, env=_hub_env(cfg), phase=lambda d, t: None)["manifest"]
-        command = (BOX_WITH_INPUT + " fetch --verify-only --repo " + shlex.quote(item.source.repo) + " --revision "
+        command = (box_with_input(job.p.script) + " fetch --verify-only --repo " + shlex.quote(item.source.repo) + " --revision "
                    + shlex.quote(item.source.revision) + " --dest " + on_box(path) + " --manifest -")
         script = job.p.script.read_bytes()
         job.stream(job.p.remote.argv(b.ssh, command),
@@ -468,14 +487,24 @@ class ModelStep:
         return dest
 
     def _stage(self, job: Job, head: str, src: str, dest: str, item: Item) -> None:
-        """fetch-checkpoint `stage` run on the head over ssh (its bytes on stdin), phase "copying to <head> N%"."""
+        """The download at `src` (in the gateway) carried onto the head's store at `dest`: fetch-checkpoint `push` run
+        HERE, dialling the head over the gateway's own ssh words (`Remote.dial`) and streaming the BYTES on ssh's stdin
+        — the script, then a tar of the folder — to `receive` on the box, which checks every file against the
+        manifest and renames the copy into place. Phase "copying <item> to <head> N%" with done/total bytes, from the
+        box's own progress lines (relayed by `push`).
+
+        WHY NOT A PATH ON THE BOX: the box reading MODELS_DIR at the gateway's path needed the download disk mounted
+        on every box at that path — a hidden requirement that failed live (2026-12-05: "... on <box> has no
+        .verified: fetch it first (and check the download disk is mounted here at that path)"). The bytes go over the
+        ssh the gateway already holds; no box shares a disk with it."""
         b = job.p.fleet().boxes[head]
         if not b.ssh:
             raise StepFailed(f"box {head} names no ssh: the gateway cannot copy the checkpoint onto it "
                              f"(boxes.{head}.ssh)")
-        command = "python3 -I - stage --src " + on_box(src) + " --dest " + on_box(dest)
+        argv = [sys.executable, "-I", str(job.p.script), "push", "--src", src, "--dest", dest, "--repo",
+                item.source.repo, "--revision", item.source.revision, "--", *job.p.remote.dial(b.ssh)]
         job.say("copying", f"copying {item.said} to {head} 0%", force=True)
-        job.stream(job.p.remote.argv(b.ssh, command), stdin=job.p.script.read_bytes(), env=None,
+        job.stream(argv, stdin=None, env=None,
                    phase=lambda d, t: job.say("copying", f"copying {item.said} to {head} {_pct(d, t)}%", d, t,
                                               "bytes"))
 

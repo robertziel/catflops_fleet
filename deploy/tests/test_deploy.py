@@ -288,9 +288,11 @@ class StageModelSearch(unittest.TestCase):
         env_file.write_text('OTHER=1\nMODELS_DIR="/from-the-file/models"\nMODELS_SEARCH_DIRS=/y\n')
         r = run_script(self.STAGE, ["stage", *self.MODEL, "head-box", "/store"], {"MODELS_ENV_FILE": str(env_file)},
                        ssh=ssh)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("/from-the-file/models/hub/models--RedHatAI--GLM-5.3-Flash-NVFP4/snapshots/",
-                      " ".join(ssh.calls()))
+        # the download is read from where the file says (nothing is there, so push refuses it before dialling)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("/from-the-file/models/hub/models--RedHatAI--GLM-5.3-Flash-NVFP4/snapshots/", r.stdout)
+        self.assertIn("has no .verified: fetch it first", r.stdout)
+        self.assertEqual(ssh.calls(), [])
 
 
 class StageCheckpoint(unittest.TestCase):
@@ -323,16 +325,36 @@ class StageCheckpoint(unittest.TestCase):
         self.assertEqual(json.loads(r.stdout.splitlines()[-1])["state"], "fetched")
         self.assertEqual(set(hub.repos_fetched), {src["repo"]})
 
-    def test_stage_copies_from_the_download_into_the_boxs_store_at_the_same_layout(self):
+    def test_stage_streams_the_download_into_the_boxs_store_at_the_same_layout(self):
+        """`stage` is fetch-checkpoint `push` over this host's ssh: the box is sent the bytes (its command names only
+        `receive --dest <its store>`, never the download's path) and its copy lands whole at the standard layout."""
+        sys.path.insert(0, str(REPO / "lb" / "tests" / "demo"))
+        from fake_hub import FakeHub
+        src = self.source("glm-5.3-flash-nvfp4", "weights")
+        hub = FakeHub(src["repo"], src["revision"])
+        self.addCleanup(hub.close)
         tmp = scratch(self)
-        ssh = FakeSsh(tmp)
-        r = run_script(self.SCRIPT, ["stage", "glm-5.3-flash-nvfp4", "weights", "head-box", "/store"],
-                       {**self.ENV, "MODELS_DIR": "/dl"}, ssh=ssh)
+        dl, store = tmp / "dl", tmp / "store"
+        r = run_script(self.SCRIPT, ["fetch", "glm-5.3-flash-nvfp4", "weights"],
+                       {**self.ENV, "MODELS_DIR": str(dl), "HF_ENDPOINT": hub.url})
         self.assertEqual(r.returncode, 0, r.stderr)
-        rev = self.source("glm-5.3-flash-nvfp4", "weights")["revision"]
-        (call,) = ssh.calls()
-        self.assertIn("head-box", call)
-        self.assertIn(f"stage --src /dl/{self.REL}{rev} --dest /store/{self.REL}{rev}", call)
+        ssh = FakeSsh(tmp)
+        (ssh.bin / "ssh").write_text(               # an ssh that runs the box's command here: what sshd would do
+            "#!/bin/bash\n"
+            f"printf '%s\\n' \"${{@: -1}}\" >> '{ssh.log}'\n"
+            "exec bash -c \"${@: -1}\"\n")
+        r = run_script(self.SCRIPT, ["stage", "glm-5.3-flash-nvfp4", "weights", "head-box", str(store)],
+                       {**self.ENV, "MODELS_DIR": str(dl)}, ssh=ssh)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rel = f"{self.REL}{src['revision']}"
+        self.assertEqual(json.loads(r.stdout.splitlines()[-1])["state"], "received")
+        held, call = ssh.calls()
+        self.assertIn(f"held --dest {store}/{rel}", held)
+        self.assertIn(f"receive --dest {store}/{rel}", call)
+        for c in (held, call):
+            self.assertNotIn(str(dl), c, "the box is never pointed at the download")
+        for path, data in hub.files.items():
+            self.assertEqual((store / rel / path).read_bytes(), data)
 
     def test_a_home_relative_store_is_left_for_the_box_to_expand(self):
         tmp = scratch(self)

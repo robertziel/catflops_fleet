@@ -1550,7 +1550,8 @@ function gridLoadingHtml(s, srv, B) {
   const p = srv.phase || {};
   const c = ((s || {}).servers || {})[srv.name] || null;
   const same = !!c && c.configured && !fbIsJob(p) && String(c.state) === p.name;
-  if (!same) return bgLoadingHtml(B, srv, fbNow(), null);
+  const setup = gridSetupHtml(s, srv, B);
+  if (!same) return bgLoadingHtml(B, srv, fbNow(), { setup });
   const since = isNum(c.since) && isNum(s.now) ? fmtAge(s.now - c.since) : null;
   // THE LIMIT the gateway states for this wait: the RAM wait's own deadline (`freeing`), a node's finishing limit
   // (its box's `hold.deadline_s`) — never one this page picks
@@ -1566,7 +1567,37 @@ function gridLoadingHtml(s, srv, B) {
   const applier = a && a.bad ? `<div class="bg-load-applier bad">${a.html}${a.tail}</div>` : '';
   const body = detail + stepStrip(track) + stepFacts(c, track, w) + rescueNote(c) + startupTrail(w) + applier;
   return bgLoadingHtml(B, bad && c.detail ? Object.assign({}, srv, { phase: Object.assign({}, p, { reason: c.detail }) }) : srv,
-    fbNow(), { since, limit, body, steps: !!w });
+    fbNow(), { since, limit, body, steps: !!w, setup });
+}
+
+/** THE SETUP of server `srv` as the grid's line lists it (box_grid.js `bgSetupHtml`): each field the panel edits for its
+ *  topology (`LOCAL_FIELDS` for a node the LB requests, `CLUSTER_FIELDS` otherwise; the model is its badge's) that the
+ *  wish or the recipe names — {key, name, text, dflt, differ, runs}: the wish's value and the recipe target's tested
+ *  one in the panel's words (`localText`), whether they differ, and what a running engine runs with where that is
+ *  something else. null with no view or no wish (a broker lane: nothing here edits it). */
+function gridSetupItems(s, srv, B) {
+  const c = ((s || {}).servers || {})[(srv || {}).name];
+  if (!c || !c.configured || !c.desired) return null;
+  const fields = (localNode(c) ? LOCAL_FIELDS : CLUSTER_FIELDS).filter((f) => f.key !== 'model' && f.key !== 'model_choice');
+  const r = srv.recipe && B ? fbRecipe(B, srv.recipe) : null;
+  const rec = (r && srv.target && ((r.targets || {})[srv.target] || {}).settings) || null;
+  const d = c.desired;
+  const e = c.effective || {};
+  const has = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, k);
+  const text = (key, v) => (v == null && !(key in LOCAL_UNSET) ? 'default' : localText(key, v));
+  const val = (o, k) => (o[k] == null ? null : o[k]);
+  return fields.filter((f) => has(d, f.key) || has(rec, f.key)).map((f) => {
+    const now = val(d, f.key);
+    const ran = isNum(e[f.key]) || (typeof e[f.key] === 'string' && e[f.key]) ? e[f.key] : null;
+    return { key: f.key, name: f.name, text: text(f.key, now), dflt: has(rec, f.key) ? text(f.key, val(rec, f.key)) : null,
+      differ: has(rec, f.key) && now !== val(rec, f.key), runs: ran != null && ran !== now ? text(f.key, ran) : null };
+  });
+}
+
+/** The setup line with its Settings toggle (open: this server's editor is in its cell, box_grid.js `bgState.settings`). */
+function gridSetupHtml(s, srv, B) {
+  if (typeof bgSetupHtml !== 'function') return '';
+  return bgSetupHtml(srv.name, gridSetupItems(s, srv, B), typeof bgState !== 'undefined' && bgState.settings === srv.name);
 }
 
 // ── the sequence: where a start (or a stop) is, as a strip of steps ───────────
@@ -3395,6 +3426,7 @@ function renderObservedSettings(c, s) {
     note.hidden = !msg;
   }
   renderNodeFacts(c);
+  syncSegments();                        // its locked selects, mirrored: never the last server's boxes
 }
 
 /** A one-host node's two lines under its settings: what it says it runs with that has no field — `= fleet` where its
@@ -3811,6 +3843,9 @@ function renderLocalSettings(c, s) {
   const force = $('cluster-force');
   force.hidden = c.state !== 'finishing';
   force.disabled = clusterBusy;
+  // the preset boxes mirror the selects just refilled: without this, a node picked after the pair kept the pair's
+  // boxes and checked value over the node's own select (2026-12-05)
+  syncSegments();
 }
 
 /** WHO ON THE HOST APPLIES THE PANEL'S INTENT and what it last did — in its own words when it failed (the command's
@@ -5100,20 +5135,49 @@ function clusterFigures(c) {
 /** A KV dtype as a chip says it: bfloat16 → BF16, fp8_e4m3 → FP8 E4M3, nvfp4 → NVFP4; vLLM's `auto` as itself. */
 const kvDtypeName = (d) => ({ bfloat16: 'BF16', float16: 'FP16', auto: 'auto' }[d] || d.toUpperCase().replace(/_/g, ' '));
 
+/** AN UNSENT EDIT BELONGS TO THE SERVER IT WAS MADE ON. The editor is one set of fields for the selected server (and,
+ *  opened from the grid, it travels between cells: box_grid.js `bgSettingsMount`); seats picked for one server and then
+ *  another selected left the field `dirty`, so the second server's change list — and its Apply — carried the first's
+ *  edit (found by the 2026-12-05 audit). Drawing it for another server drops what was not sent: every field's `dirty`,
+ *  the pending estimate, the inline confirm. true when something was forgotten; the first draw forgets nothing. */
+let settingsDrawnFor = null;
+function forgetEditsOnSwitch(c) {
+  const name = (c || {}).name || '';
+  if (settingsDrawnFor === name) return false;
+  const was = settingsDrawnFor;
+  settingsDrawnFor = name;
+  if (was === null) return false;
+  CLUSTER_FIELDS.concat(LOCAL_FIELDS).forEach((f) => { const el = $(f.id); if (el) delete el.dataset.dirty; });
+  document.querySelectorAll('[id^="cluster-set-"]').forEach((el) => { delete el.dataset.dirty; });
+  localEstimate = null;
+  closeConfirm();
+  return true;
+}
+
+/** THE SELECTED SERVER: its editor on every page, its panel where the page has one.
+ *
+ *  THE EDITOR (`#server-editor`, server_editor.js — the settings, the recommendation line, the one primary action) is on
+ *  BOTH pages: on `/` in a hidden home the grid's per-cell Settings borrows (box_grid.js `bgEditor`), on /legacy in the
+ *  panel. It is drawn for the selected server on every status, so a cell that opens it finds it current. A page with
+ *  no editor home is refused, by name: a grid Settings that silently opened nothing would be found later.
+ *  THE PANEL (`#cluster-panel`: its head, state, start trail, model line, mismatch, saturation and per-rank planner rows)
+ *  is /legacy's alone (operator 2026-12-05: "anything below this part move to separate `/legacy` view"); `/` has none of
+ *  its parts, and each part's render takes the page's word for it (`if (!el) return`), as the layout's hidden tiles do. */
 function renderCluster(s) {
   const c = theCluster(s) || {};
+  if (!$('server-editor')) throw new Error('this page has no #server-editor: the server editor has no home here');
   const panel = $('cluster-panel');
-  if (!panel) return;
   // Not configured is not "off": this LB has no cluster to offer, so there is nothing to draw.
-  // Hidden, the card's column collapses by the layout's own rule (layout.js `refreshEmpty`), wherever it stands.
-  panel.hidden = !c.configured;
+  // Hidden, the card's column collapses (legacy.html's fixed columns, layout.css `.ly-fixed`).
+  if (panel) panel.hidden = !c.configured;
   if (!c.configured) return;
-  panel.className = `cluster ${clusterTone(c.state)}`;
+  if (panel) panel.className = `cluster ${clusterTone(c.state)}`;
+  forgetEditsOnSwitch(c);                 // another server's unsent edits never ride on this one's Apply
   renderClusterHead(c, s);
   // The start's clock FIRST: the headline inside #cluster-state and the trail outside it both read
   // this one value, so they can never show the same step in two different states.
   startupNow = watchStartup(c, s);
-  paint($('cluster-state'), clusterStateRow(c, s));
+  if (panel) paint($('cluster-state'), clusterStateRow(c, s));
   renderSince(c, s);
   renderStartup(c);
   renderClusterModel(c, s);
@@ -5124,7 +5188,7 @@ function renderCluster(s) {
   // planner rows are the pair's. Its one action line says why there is no Start/Stop.
   const observed = observedOnly(c);
   const local = localNode(c);
-  $('cluster-boxes-more').hidden = observed || local;
+  if (panel) $('cluster-boxes-more').hidden = observed || local;
   if (!local) LOCAL_LINES.forEach((id) => { const el = $(id); if (el) el.hidden = true; });
   renderApplier(c);
   renderKvClear(c, s);
@@ -5143,7 +5207,7 @@ function renderCluster(s) {
   $('cluster-settings').hidden = false;
   renderClusterSettings(c, s);           // … and, through its actions, the one primary button
   renderClusterEstimate(c);
-  paint($('cluster-boxes'), Object.entries(c.boxes || {})
+  if (panel) paint($('cluster-boxes'), Object.entries(c.boxes || {})
     .map(([box, o]) => clusterBoxRow(s, box, o || {})).join(''));
 }
 
@@ -5632,7 +5696,7 @@ function gridCellHead(s, row, box, heads) {
     return srv && typeof bgKey === 'function' ? bgKey(srv) : `s:${name}`;
   };
   const head = heads.find((b) => { const on = boxesOfHead(s, b); return on.length === 1 && on[0] === box && keyOf(b.server) === row.key; }) || null;
-  // NOT SERVING YET: the board's status (its phase, progress, reason — box_grid.js `bgServerPill`), not an engine card
+  // NOT SERVING YET: the loading module (`gridLoadingHtml` / box_grid.js `bgLoadingHtml`) or the pill, not an engine card
   // that can only say "Not answering" while the server downloads, loads or failed (operator 2026-12-05)
   const srv = head && B && Array.isArray(B.servers) ? B.servers.find((x) => x.name === head.server) : null;
   if (srv && typeof bgServing === 'function' && !bgServing(srv)) return null;
@@ -5645,8 +5709,8 @@ function gridCellHtml(s, row, box) {
   const B = typeof fbState !== 'undefined' ? fbState.B : null;
   if (!B || typeof bgCell !== 'function') return '';
   const cell = bgCell(B, row, box);
-  if (cell.kind === 'server') return gridLoadingHtml(s, cell.server, B) || bgServerPill(B, cell.server);
-  if (cell.kind === 'plus') return bgPlusHtml(cell.recipe, cell.place, box);
+  if (cell.kind === 'server') return gridLoadingHtml(s, cell.server, B) || bgServerPill(B, cell.server, gridSetupHtml(s, cell.server, B));
+  if (cell.kind === 'plus') return bgPlusHtml(cell.recipe, cell.place, box, cell.scale);
   return `<div class="bg-none" title="${esc(cell.why)}"></div>`;
 }
 
@@ -5685,7 +5749,7 @@ function paintEngines(el, s, heads) {
   const B = typeof fbState !== 'undefined' ? fbState.B : null;
   const acts = (h) => {
     const srv = B && Array.isArray(B.servers) ? B.servers.find((x) => x.name === h.server) : null;
-    return srv && typeof bgCardActs === 'function' ? bgCardActs(srv) : '';
+    return srv && typeof bgCardActs === 'function' ? bgCardActs(srv, gridSetupHtml(s, srv, B)) : '';
   };
   // a head not answering while its server loads (or failed loading): the loading module in the card's place — the
   // engine card takes over once the head answers
@@ -5699,7 +5763,10 @@ function paintEngines(el, s, heads) {
 /** A grid cell that holds no engine: its html, and no engine wrapper left behind. */
 function paintCell(el, html) {
   if (el.dataset.engines !== undefined) { delete el.dataset.engines; painted.delete(el); }
-  paint(el, html);
+  // a cell holding the settings editor (box_grid.js `bgHostFor`) paints its body, never over the editor
+  const host = el.querySelector ? el.querySelector(':scope > .bg-settings-host') : null;
+  const body = host ? el.querySelector(':scope > .bg-cell-body') : null;
+  if (body) paint(body, html); else paint(el, html);
 }
 
 function renderMachines(s) {
@@ -5784,6 +5851,7 @@ function renderMachines(s) {
   have.forEach((el) => el.remove());
   gridHeads = placed;
   if (typeof bgModalPaint === 'function') bgModalPaint();
+  if (typeof bgSettingsMount === 'function') bgSettingsMount();   // the settings editor, in its open cell or home
 }
 
 /** One box's card and its recorder strip, inside its slot. */
@@ -6126,6 +6194,12 @@ function finishedCells(r) {
     : `<span class="rq-stop rq-last" title="stop reason · HTTP ${esc(r.status)}">${esc(r.stop_reason || '—')}</span>` };
 }
 
+/** THE LIVE TABLE'S HEAD ROW — the ONE definition of the columns every live request table carries: each grid cell's
+ *  queue (`rqCellHtml`) and, on /legacy, the slim "Held & other requests" card (given it at load). It stood as markup
+ *  in that card until the card moved to /legacy (operator 2026-12-05): the grid on `/` copied it from there. One cell
+ *  per column of `requestRow`; the head's titles say what each column measures. */
+const LIVE_HEAD = `<div class="rq-row rq-head" aria-hidden="true"><span class="rq-state">state</span><span class="rq-wait" title="why a queued turn waits: seats full, KV full, deferred by the engine — or — when its figures prove none">wait</span><span>client</span><span class="rq-model">model</span><span class="rq-msgs" title="messages / tools">msg/tool</span><span class="rq-prompt" title="prompt tokens · cached share">prompt</span><span class="rq-ttft" title="time to first byte: queue + prefill">ttft</span><span title="≈ tok/s: derived — the engine's generated tok/s over its probe window, apportioned by each turn's content events in it · Δ ev: content events since message_start (not tokens)">decode</span><span class="rq-split" title="thinking share · tool_use blocks">split</span><span class="rq-last" title="since the last byte · keepalives">last byte</span><span class="rq-box">box</span><span>text</span></div>`;
+
 /** The finished table's head: its decode column is the engine's output count, its last the stop reason. */
 const RECENT_HEAD = '<div class="rq-row rq-head" aria-hidden="true"><span class="rq-state">state</span><span>client</span><span class="rq-model">model</span><span class="rq-msgs" title="messages / tools">msg/tool</span><span class="rq-prompt" title="prompt tokens · cached share">prompt</span><span class="rq-ttft" title="time to first byte: queue + prefill">ttft</span><span title="output tokens (the engine count) · decode tok/s">output</span><span class="rq-split" title="thinking share · tool_use blocks">split</span><span class="rq-last" title="stop reason, or why it failed">stop</span><span class="rq-box">box</span><span>text</span></div>';
 
@@ -6282,16 +6356,14 @@ const RQ_CHEVRON = '<svg class="rq-chev" viewBox="0 0 16 16" aria-hidden="true" 
 /** A GRID CELL'S QUEUE (inside `section#lb-requests-<server>.rq-cell`, built by `paintEngines`): a header — the toggle
  *  (chevron + "Requests") and the compact counts on one line —, the two counts' gap, the rows in a box RQ_ROWS rows
  *  high that fades where rows go on, a "Show all N" bar on its edge, and the server's finished fold. Both buttons open
- *  the same rows (aria-controls); the static table's header row is the one definition of the columns. */
+ *  the same rows (aria-controls); its head row is `LIVE_HEAD`, the one definition of the columns. */
 function rqCellHtml(name) {
   const n = esc(name);
-  const first = $('requests-live') && $('requests-live').querySelector ? $('requests-live').querySelector('.rq-head') : null;
-  const headRow = first ? first.outerHTML : '';
   return `<div class="rq-top"><button id="${rqId('toggle', n)}" class="rq-toggle" type="button" data-rq-toggle="${n}" aria-expanded="false" aria-controls="${rqId('scroll', n)}">`
       + `${RQ_CHEVRON}<span class="rq-title">Requests</span></button><div id="${rqId('counts', n)}" class="rq-counts"></div></div>`
     + `<p id="${rqId('gap', n)}" class="rq-gap"></p>`
     + `<div id="${rqId('scroll', n)}" class="rq-scroll" role="region" aria-label="${n}: requests the engine is working on">`
-      + `<div id="${rqId('live', n)}" class="rq-table">${headRow}</div><p class="rq-none">No requests</p></div>`
+      + `<div id="${rqId('live', n)}" class="rq-table">${LIVE_HEAD}</div><p class="rq-none">No requests</p></div>`
     + `<div class="rq-foot"><button id="${rqId('more', n)}" class="rq-more-btn" type="button" data-rq-toggle="${n}" aria-expanded="false" aria-controls="${rqId('scroll', n)}"></button>`
     + `<details id="${rqId('recent', n)}" class="rq-recent" hidden><summary id="${rqId('recent-sum', n)}"></summary>`
       + `<div class="rq-scroll"><div id="${rqId('recent-list', n)}" class="rq-table rq-finished" aria-label="${n}: finished requests"></div></div></details></div>`;
@@ -6779,8 +6851,14 @@ function serverCard(s, b) {
  *  whose boxes the Fleet does not list. Markup that did not change is not written again (`paint`), so a quiet poll
  *  moves nothing. */
 function renderServers(s) {
-  const boxes = machineBoxes(s);
-  const shown = engineHeads(s).filter((b) => !boxesOfHead(s, b).some((x) => boxes.includes(x)));
+  // ON A PAGE WITH NO GRID (/legacy, review 2026-12-05): every engine card would be skipped as "under its box" with no
+  // box drawn — the card was always empty. That page is scoped by its server tabs (its panel, its requests' selection,
+  // its title), so it draws the SELECTED server's head engine; `/` draws the engines no box of its grid carries.
+  const headed = $('lb-backends');
+  const boxes = headed ? machineBoxes(s) : [];
+  const sel = headOf(s, theCluster(s));
+  const shown = headed ? engineHeads(s).filter((b) => !boxesOfHead(s, b).some((x) => boxes.includes(x)))
+    : engineHeads(s).filter((b) => b === sel);
   const host = $('lb-servers');
   if (host) host.dataset.n = String(shown.length);
   paint(host, shown.map((b) => serverCard(s, b)).join(''));
@@ -7218,11 +7296,16 @@ async function poll({ fresh = false } = {}) {
 }
 
 /** THE WHOLE PAGE from one status — every poll, and again when a server tab changes the selection (clusters.js
- *  `selectTab` → `renderStatus(lastStatus)`): the selected server's card, its head's engine card and its requests, the
- *  Fleet section's tiles (its marks), the fleet's figures. */
+ *  `selectTab` → `renderStatus(lastStatus)`): the selected server's editor (and, on /legacy, its card, its head's engine
+ *  card, its requests and its saturation), the Fleet section's tiles (its marks), the fleet's figures. Both pages run
+ *  this one function: what a page does not carry, its render does not find and leaves (`renderCluster`). */
 function renderStatus(s) {
   setTimeAxis(s);
-  renderAlert(s); renderCluster(s); renderSwarm(s); renderQueued(s); renderServers(s);
+  renderAlert(s); renderCluster(s); renderSwarm(s);
+  // A SECTION ONE PAGE CARRIES: the queued leases are `/`'s, the engine throughput /legacy's (operator 2026-12-05).
+  // Where the page carries the host the section is drawn, and an element missing inside it throws (said in the header).
+  if ($('lb-queued')) renderQueued(s);
+  if ($('lb-servers')) renderServers(s);
   // The server tabs (clusters.js, loaded before this file); the guard is for the node harnesses that load
   // gateway.js alone (tests/*.node.js).
   if (typeof renderClusters === 'function') renderClusters(s);
@@ -7230,6 +7313,8 @@ function renderStatus(s) {
   if (typeof renderFleetBoard === 'function') renderFleetBoard();
   // the Recipe runner reads the board's document (recipe_runner.js): drawn on the same clock
   if (typeof rrRender === 'function') rrRender();
+  // the editor's recipe line (server_editor.js), from the same document: a recipe server says its recipe, no picker
+  if (typeof editorRecipeLine === 'function' && typeof fbState !== 'undefined') editorRecipeLine(fbState.B, typeof selectedCluster === 'string' ? selectedCluster : null);
   renderMachines(s); renderRequests(s);
   // Health band + Activity tile (health.js).
   if (typeof renderHealth === 'function') renderHealth(s);
@@ -7950,6 +8035,23 @@ function keysRender(onKeyRoute) {
 }
 
 
+/** A page link's href carrying the selected server (the hash clusters.js keeps it in) across `/` ⇄ /legacy (review
+ *  2026-12-05: the links dropped it): the link's page, the current hash — one hash, never two. */
+function pageLinkHref(href, hash) {
+  return `${String(href).split('#')[0]}${hash || ''}`;
+}
+/** Every page link follows the hash: at load and on every change (a middle-click or a copied link carries it too). */
+function pageLinksFollow() {
+  if (typeof document === 'undefined' || !document.querySelectorAll) return;
+  const hash = typeof location !== 'undefined' ? location.hash : '';
+  document.querySelectorAll('a.page-link').forEach((a) => {
+    const want = pageLinkHref(a.getAttribute('href'), hash);
+    if (a.getAttribute('href') !== want) a.setAttribute('href', want);
+  });
+}
+pageLinksFollow();
+if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('hashchange', pageLinksFollow);
+
 // A grid card's queue opens and closes on its header or its "Show all" (both real buttons: Enter / Space click them).
 if ($('lb-backends') && $('lb-backends').addEventListener) {
   $('lb-backends').addEventListener('click', (e) => {
@@ -7958,7 +8060,11 @@ if ($('lb-backends') && $('lb-backends').addEventListener) {
   });
 }
 
-if ($('cluster-panel')) {
+// The live request table's head row on a page with the slim card (/legacy): the one definition, `LIVE_HEAD`.
+if ($('requests-live')) $('requests-live').innerHTML = LIVE_HEAD;
+// THE EDITOR'S CONTROLS, on every page that carries the editor (server_editor.js put it in `#server-editor` before this
+// file ran): `/`'s hidden home, which a grid cell borrows, and /legacy's panel.
+if ($('server-editor')) {
   holdButton($('cluster-toggle'), CLUSTER_HOLD_MS, toggleCluster);
   holdButton($('kv-clear'), KV_CLEAR_HOLD_MS, () => {
     const c = theCluster(lastStatus);

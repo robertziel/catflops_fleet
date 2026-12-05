@@ -44,7 +44,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 LB = HERE.parent
 STATIC = LB / "vllm_lb" / "static"
 STYLES = STATIC / "styles"
-PAGES = ("index.html", "benchmarks.html", "sessions.html")
+PAGES = ("index.html", "benchmarks.html", "sessions.html", "legacy.html")
 
 
 def index() -> list[dict]:
@@ -177,7 +177,7 @@ def test_the_build_stamps_every_sheet_font_and_script(tmp_path):
     for page in PAGES:                                       # styles.js (stamped AFTER the index) in every page
         html = (built / page).read_text()
         assert f'"/styles.js?v={sha12(built / "styles.js")}"' in html, page
-    for page in ("index.html", "benchmarks.html"):
+    for page in ("index.html", "benchmarks.html", "legacy.html"):
         assert f'"/palette.js?v={sha12(built / "palette.js")}"' in (built / page).read_text(), page
 
 

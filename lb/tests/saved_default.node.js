@@ -195,7 +195,8 @@ const withSaved = (settings, over) => Object.assign({}, OFF, {
   api.renderSavedDefault(OFF, true);
   assert.ok(/No local default.*boot and Start use the catalog defaults/.test(byId('cluster-saved-default').innerHTML),
     byId('cluster-saved-default').innerHTML);
-  assert.ok(require('fs').readFileSync(require('path').join(__dirname, '..', 'vllm_lb', 'static', 'index.html'), 'utf8')
+  // the editor's markup: server_editor.js (one definition for `/` and /legacy)
+  assert.ok(require('fs').readFileSync(require('path').join(__dirname, '..', 'vllm_lb', 'static', 'server_editor.js'), 'utf8')
     .includes('>Save as local default</button>'), 'the button names the local machine');
   // locked (the pair on its way down): no button, the line only when something is stored
   api.renderSavedDefault(OFF, false);

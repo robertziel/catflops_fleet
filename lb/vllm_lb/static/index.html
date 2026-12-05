@@ -12,7 +12,6 @@
   <link rel="stylesheet" href="/hwextra.css">
   <link rel="stylesheet" href="/health.css">
   <link rel="stylesheet" href="/fleet_board.css">
-  <link rel="stylesheet" href="/recipe_runner.css">
   <link rel="stylesheet" href="/box_grid.css">
   <!-- THE STYLE (styles.js): runs here, in <head>, before the body paints — this browser's stored style, else the
        deployment's default (the fleet's panel.style, which the LB stamps on <html> above), its key on <html> and its
@@ -36,6 +35,8 @@
       <!-- THE LAYOUT (layout.js): which template this browser shows and whether it was arranged here; the menu picks a
            template, opens edit mode, resets, exports and imports. The state is this browser's alone (localStorage):
            the server stores no layout. -->
+      <!-- What stood below the server tabs: the legacy view (legacy.html). -->
+      <a class="page-link" href="/legacy" title="Legacy view">Legacy<span class="pl-word"> view</span></a>
       <button id="layout-button" class="ly-open" type="button" aria-haspopup="dialog" aria-controls="layout-menu" aria-expanded="false"><span class="ly-word">Layout &middot; </span><b id="layout-name">&hellip;</b></button>
       <div id="connection-status" class="conn">
         <span class="dot"></span>
@@ -94,7 +95,7 @@
   </details>
 
   <!-- THE FLEET — every box (operator, 2026-12-04: the FLEET is all boxes; a CLUSTER is a smaller group of boxes in it,
-       a box_group — the board below is titled Cluster): one card each (cores · CPU · GPU · MEM rings with the memory
+       a box_group — the board, opened from the dock, is titled Cluster): one card each (cores · CPU · GPU · MEM rings with the memory
        figures, then the three histories), tagged with the server whose rank it holds, the selected server's cards
        marked (gateway.js `renderMachines`). Over the server tabs (operator, 2026-10-18): the fleet first, then the
        server the tab selects; NOT switched by the tabs. The power control (/power/button.js) is added to these cards'
@@ -104,447 +105,79 @@
     <section id="lb-backends" class="machines" aria-label="the boxes of this fleet"></section>
   </details>
 
-  <!-- THE SERVER TABS (clusters.js): one tab per server of this run — a tab SELECTS which server the server card, the
-       engine, the requests and the saturation show. Nothing beside them starts a server: the board's "+ Add recipe"
-       does (fleet_board.js). WAI-ARIA tablist: arrow keys move and select; the hash keeps the selection. To the
+  <!-- THE SERVER TABS (clusters.js): one tab per server of this run — a tab SELECTS a server: its boxes are marked in
+       the Fleet above, and it is the server the Settings editor edits (a cell's Settings selects its own). The server's
+       own panel, engine, requests and saturation are on /legacy (legacy.html), where the same tabs select them.
+       Nothing beside them starts a server: the board's "+ Add recipe" does (fleet_board.js). WAI-ARIA tablist: arrow keys move and select; the hash keeps the selection. To the
        operator an engine is a SERVER; every box is the FLEET (the section above), and a CLUSTER is a group of boxes in
-       it (the board below). Ids and API fields keep `cluster` for the engine (the domain's name). -->
+       it (the board, opened from the dock at the bottom-left). Ids and API fields keep `cluster` for the engine (the domain's name). -->
   <div id="server-tabs" data-ly="tabs" data-ly-label="Server tabs">
   <nav class="tabs">
     <div id="tablist" role="tablist" aria-label="servers"></div>
   </nav>
-
-  <!-- THE BOARD, titled Cluster (fleet_board.js / fleet_board.css; the accepted board design, 2026-12-03; operator,
-       2026-12-04: the section of every box is the Fleet, this card the Cluster — names swapped, layout kept): the
-       boxes as one compact card — the gateway and its load balancers, a wire per load balancer, the boxes in their groups, a
-       pill per server — drawn as SVG from GET /lb/board alone. Click for details; "+ Add recipe" shows on the board
-       where a model can run (one box, two boxes = two servers, or across the linked pair) and which load balancer it
-       answers on before Start. It is the fleet's ONE entry surface: where servers are started, routed, stopped and
-       removed. The phone layout at every width: a wide screen centres it. Part of the servers tile,
-       so every layout places it. -->
-  <section id="fleet-board" class="fb" aria-label="Cluster" hidden>
-    <header class="fb-head"><h2>Cluster</h2><span class="fb-sum" id="fb-sum"></span>
-      <button class="fb-btn fb-pri" id="fb-add" type="button" aria-haspopup="dialog" aria-controls="fb-picker">+ Add recipe</button></header>
-    <div class="fb-stage" id="fb-stage"><svg id="fb-net" class="fb-net" role="group" aria-label="Cluster network" tabindex="-1"></svg></div>
-    <div class="fb-bar" id="fb-bar" aria-live="polite"></div>
-    <div class="fb-fail" id="fb-fail" role="alert" hidden></div>
-    <div class="fb-scrim" id="fb-scrim" hidden></div>
-    <div class="fb-pop" id="fb-pop" role="dialog" aria-label="Details" hidden></div>
-    <div class="fb-picker" id="fb-picker" role="dialog" aria-label="Add recipe" hidden></div>
-  </section>
   </div>
 
-  <!-- THE SELECTED SERVER, and only it (operator, 2026-10-17: "Upper section contains only Pair running and stats from
-       the server and requests, all data server running related"): its card with the one hold control, its head's
-       engine card, its requests, its saturation — four tiles; a server tab controls the card (the tab's panel). The
-       `default` layout keeps the card in a side column with the three beside it, as the page was. -->
-    <!-- The SELECTED server, as ONE card. Static markup on purpose: a poll re-renders its state
-         every 3 s, and rebuilding the inputs would reset a number the operator is half-way through
-         typing. Hidden until /lb/status says this LB has a server at all. -->
-    <section id="cluster-panel" data-ly="server" data-ly-label="Recipe runner" class="cluster" role="tabpanel" aria-labelledby="cluster-title" hidden>
-      <!-- Written per poll (gateway.js `renderClusterHead`): titled by the selected server's fleet name; its TP and
-           boxes from `topology`; its own pages — performance and sessions scoped to it (`?server=`), connect for its
-           served model (gateway.js `openConnect(server)`). -->
-      <!-- THE RECIPE RUNNER (recipe_runner.js / recipe_runner.css; operator 2026-12-04: "rename it to a
-           recipe runner wizard"): load balancer tabs, each listing its servers (Stop / Start, "+" a box running the same
-           recipe, "⋯"), and "+ Run recipe" — a recipe, the options it can run on (one or several, each a server), Start.
-           Drawn from GET /lb/board (the board's document, no second poll); a row selects the server shown below. -->
-      <section id="recipe-runner" class="rr" aria-labelledby="rr-title">
-        <h2 id="rr-title">Recipe runner</h2>
-        <div id="rr-top"></div>
-        <div id="rr-wiz" class="rr-wiz" hidden>
-          <div class="rr-wiz-head" id="rr-wiz-head"></div>
-          <div class="rr-steps">
-            <div class="rr-step"><h4><span class="rr-n">1</span> Recipe</h4>
-              <input id="rr-q" type="search" data-act="q" placeholder="Search recipes…" aria-label="Search recipes" aria-controls="rr-recipes" autocomplete="off" spellcheck="false">
-              <div id="rr-recipes" class="rr-recipes" role="group" aria-label="Recipes"></div></div>
-            <div class="rr-step"><h4><span class="rr-n">2</span> Where — pick one or more</h4><div id="rr-options" class="rr-options" role="group" aria-label="Where it runs"></div></div>
-            <div class="rr-step"><h4><span class="rr-n">3</span> Start</h4><div id="rr-start" aria-live="polite"></div></div>
-          </div>
-        </div>
-      </section>
-      <div class="cluster-head">
-        <h2 id="cluster-title">Server</h2>
-        <span id="cluster-sub" class="sub"></span>
-        <nav id="cluster-links" class="cl-links" aria-label="this server's pages">
-          <a id="cluster-perf" href="/benchmarks">performance</a> &middot; <a id="cluster-sessions" href="/sessions">sessions</a>
-          &middot; <button type="button" id="cluster-connect" class="cn-open" aria-haspopup="dialog" aria-controls="connect">connect</button>
-        </nav>
-      </div>
-      <!-- The state word with its diode, the planner's detail, the start (or stop) sequence and the
-           current step's own facts. The age sits beside the headline but OUTSIDE the live region: it
-           changes on every poll, and a screen reader must not be told so every three seconds. -->
-      <div class="cp-state">
-        <div id="cluster-state" class="cluster-state" aria-live="polite"></div>
-        <span id="cluster-since" class="cp-since" hidden></span>
-      </div>
-      <!-- Every step the head rank has printed, oldest first, and how long it has been on the last
-           one. Outside the live region for the same reason the age is: the clock on the last row
-           changes on every poll, and a screen reader must not be told so every three seconds. -->
-      <div id="cluster-startup" class="cp-startup" hidden></div>
-      <!-- The model served, or being brought up, with its launch facts and the concurrency. Left out
-           while Start is offered: the choosers below say what a Start loads. -->
-      <div id="cluster-model-line" class="cp-model" hidden></div>
-      <!-- A node this LB only observes whose fleet file and own report DISAGREE: every such key, the fleet's value then
-           the node's — loud, outside the folded settings, never resolved (gateway.js `renderMismatch`). -->
-      <p id="cluster-mismatch" class="cp-mismatch" hidden></p>
-      <!-- A node the LB requests (fleet control `local`): who on its host applies the panel's intent, and what it last
-           did — in its own words when it failed, with the node's last log lines (gateway.js `renderApplier`). -->
-      <div id="cluster-applier" class="cp-applier" hidden></div>
-      <!-- What the ranks' KV pool actually holds, measured — the page offers this concurrency when
-           the operator has chosen none, so it must be able to say where the number came from. Also
-           where a clamped write explains itself, whether or not the settings are folded away. -->
-      <span id="cluster-recommended" class="cluster-hint" hidden></span>
-
-      <!-- THE ENGINE SETTINGS the pair is launched with, one field per vLLM variable: its value, its
-           default and — while a pair runs — what it RUNS with when that differs from what is stored
-           (`cluster.effective` vs `cluster.desired`). A switched-on cluster applies a change by restarting
-           the pair in place; a stopped one saves it for its next Start. The notes under the fields are
-           data — the default, what the running pair has; a warning under a pick the start's memory check
-           would refuse is numbers too (the cost per unit, where it is checked), with the sentence it
-           replaced in its `title`.
-
-           Open while Start is offered — model and concurrency are the app's two choosers — and folded
-           behind its summary while the cluster is on. Every field is in this one flat group, in reading
-           order: nothing is a disclosure further in (gateway.js `renderSettingsDisclosure`).
-
-           PICKING ANOTHER MODEL FILLS THIS WHOLE GROUP with that model's own measured-best start input
-           (library/measurements.json `launch.cluster.tuned`, 2026-10-05) — its concurrency, context, prefill budget,
-           drafter depth, pool and PLE placement — and each note says "measured" with the run it came from
-           in its `title`. A model nobody has A/B'd shows the gateway's configured defaults, as every model
-           did before. -->
-      <details id="cluster-settings" class="cluster-settings">
-        <summary id="cluster-settings-summary">Settings</summary>
-        <div class="choosers">
-          <!-- A RECIPE SERVER runs its recipe: said here as text, the Model picker hidden (recipe_runner.js
-               `rrModelChooser`); the picker stays for a server written by hand. -->
-          <p id="rr-recipe-said" class="rr-recipe-said" hidden></p>
-          <!-- THE MODEL PICKER is a select-only combobox (WAI-ARIA APG), not a native <select>: the trigger
-               shows the picked checkpoint — name, engine and twin badges, its figures as chips — and the
-               listbox under it the rows grouped by model family, the ✓ row, the row the pair RUNS, and a
-               row missing on a box greyed with the box named (operator, 2026-10-10: "Let's not use standard
-               select, use UX UI"; a native dropdown held nine 120-character lines). The <select> STAYS, read
-               by a screen reader never (aria-hidden, out of the tab order) and by the page always: it is the
-               state holder — value `<id>` or `<id>@uncensored`, the 'change' event, dataset.dirty — so
-               pickedRow, clusterChanges and the Start body read exactly what they read before (gateway.js
-               `renderModelChoice`, `pickerKeydown`). One accessible control, the combobox, carries the label. -->
-          <div class="chooser cs-model">
-            <label id="cluster-model-label" for="cluster-model-button">Model</label>
-            <div id="cluster-model-picker" class="model-picker">
-              <button id="cluster-model-button" class="mp-button" type="button" role="combobox" aria-haspopup="listbox"
-                      aria-expanded="false" aria-controls="cluster-model-list" aria-labelledby="cluster-model-label"
-                      aria-describedby="cluster-model-note"></button>
-              <div id="cluster-model-list" class="mp-list" role="listbox" aria-labelledby="cluster-model-label" hidden></div>
-            </div>
-            <select id="cluster-model" class="vh" aria-hidden="true" tabindex="-1"></select>
-            <span id="cluster-model-note" class="cs-note" hidden></span>
-            <!-- THE ESTIMATE, the operator's explicit choice (docs/design/engines.md): shown only for a model never
-                 measured on these cards, unchecked on every pick; a Start sends `estimated: true` only when checked. -->
-            <label id="cluster-estimated-row" class="cs-note" hidden><input id="cluster-estimated" type="checkbox">
-              start sized by the estimate — <span id="cluster-estimated-why"></span></label>
-          </div>
-          <!-- The scheduler's four, joined: one block, a hairline between rows. -->
-          <div class="cs-group">
-          <div class="chooser cs-field">
-            <div class="cs-head"><label for="cluster-seqs">Concurrency</label> <span class="cs-var">max_num_seqs</span></div>
-            <div class="cs-control">
-              <select id="cluster-seqs" aria-describedby="cluster-seqs-note cluster-recommended cluster-seqs-warn"></select>
-              <input id="cluster-seqs-custom" class="cs-custom" type="number" inputmode="numeric" min="1" max="48" step="1"
-                     aria-label="custom value for seqs" hidden>
-              <span class="cs-unit">seqs</span>
-            </div>
-            <span id="cluster-seqs-note" class="cs-note"></span>
-            <!-- What the start gate charges per seat above the model's own anchor: words AND tooltip are written
-                 by gateway.js from the estimate of the model in the picker ("not measured" for one nobody
-                 calibrated) — the same for the prefill budget and the PLE split below. -->
-            <span id="cluster-seqs-warn" class="cs-warn" hidden></span>
-          </div>
-          <div class="chooser cs-field">
-            <div class="cs-head"><label for="cluster-batched">Prefill budget</label> <span class="cs-var">max_num_batched_tokens</span></div>
-            <div class="cs-control">
-              <select id="cluster-batched" aria-describedby="cluster-batched-note cluster-batched-warn"></select>
-              <input id="cluster-batched-custom" class="cs-custom" type="number" inputmode="numeric" min="2048" max="65536" step="1"
-                     aria-label="custom value for batched" hidden>
-              <span class="cs-unit">tokens/step</span>
-            </div>
-            <span id="cluster-batched-note" class="cs-note"></span>
-            <span id="cluster-batched-warn" class="cs-warn" hidden></span>
-          </div>
-          <div class="chooser cs-field">
-            <div class="cs-head"><label for="cluster-context">Context</label> <span class="cs-var">max_model_len</span></div>
-            <div class="cs-control">
-              <select id="cluster-context" aria-describedby="cluster-context-note cluster-context-warn"></select>
-              <span class="cs-unit">tokens</span>
-            </div>
-            <span id="cluster-context-note" class="cs-note"></span>
-            <!-- A node whose window is not the one its fleet file declares: the fleet's, beside the node's. -->
-            <span id="cluster-context-warn" class="cs-warn" hidden></span>
-          </div>
-          <!-- A node the LB requests sets the share of its card vLLM may take; the pair pins its KV pool instead. -->
-          <div id="cluster-util-row" class="chooser cs-field" hidden>
-            <div class="cs-head"><label for="cluster-util">GPU memory</label> <span class="cs-var">gpu_memory_utilization</span></div>
-            <div class="cs-control">
-              <select id="cluster-util" aria-describedby="cluster-util-note cluster-fit"></select>
-              <span class="cs-unit">of the card</span>
-            </div>
-            <span id="cluster-util-note" class="cs-note"></span>
-          </div>
-          <div class="chooser cs-field">
-            <div class="cs-head"><label for="cluster-spec">Speculative tokens</label> <span class="cs-var">num_speculative_tokens</span></div>
-            <div class="cs-control">
-              <select id="cluster-spec" aria-describedby="cluster-spec-note"></select>
-              <span class="cs-unit">drafts/step</span>
-            </div>
-            <span id="cluster-spec-note" class="cs-note"></span>
-          </div>
-          </div>
-          <!-- The memory's three, joined the same way: the pool, where the PLE table sits, the disk tier. -->
-          <div class="cs-group">
-          <div class="chooser cs-field">
-            <div class="cs-head"><label for="cluster-kv">KV pool</label> <span class="cs-var">kv_cache_memory</span></div>
-            <div class="cs-control">
-              <select id="cluster-kv" aria-describedby="cluster-kv-note cluster-kv-warn"
-                      title="the KV pool per rank, pinned at launch; auto is sized at each Start to the RAM the boxes have left, keeping broker_parrot's floor under load"></select>
-              <span id="cluster-kv-unit" class="cs-unit">per rank</span>
-            </div>
-            <span id="cluster-kv-note" class="cs-note"></span>
-            <span id="cluster-kv-warn" class="cs-warn" hidden
-                  title="the pool is pinned and allocated up front, so every extra GiB is one the box must have free at launch; the estimate beside each box says what this pool needs and what the box has">pinned at launch &middot; must be free on every box</span>
-          </div>
-          <!-- The pool's element type (kv_cache_dtype): the options are what THIS server's engine image runs on its cards
-               (cluster.kv_cache_dtypes), a refused one disabled with the image's words; hidden for an LB that publishes none. -->
-          <div class="chooser cs-field" id="cluster-dtype-row" hidden>
-            <div class="cs-head"><label for="cluster-dtype">KV type</label> <span class="cs-var">kv_cache_dtype</span></div>
-            <div class="cs-control">
-              <select id="cluster-dtype" aria-describedby="cluster-dtype-note"
-                      title="the KV cache's element type: what the engine image accepts on this server's cards; applied by a restart"></select>
-            </div>
-            <span id="cluster-dtype-note" class="cs-note"></span>
-          </div>
-          <div class="chooser cs-field">
-            <div class="cs-head"><label for="cluster-ple">PLE table</label> <span class="cs-var">ple_replicate</span></div>
-            <div class="cs-control">
-              <select id="cluster-ple" aria-describedby="cluster-ple-note cluster-ple-warn"></select>
-            </div>
-            <span id="cluster-ple-note" class="cs-note"></span>
-            <span id="cluster-ple-warn" class="cs-warn" hidden></span>
-          </div>
-          <div class="chooser cs-field">
-            <div class="cs-head"><label for="cluster-offload">KV offload</label> <span id="cluster-offload-var" class="cs-var">kv_offload_gib</span></div>
-            <div class="cs-control">
-              <select id="cluster-offload" aria-describedby="cluster-offload-note cluster-offload-warn"></select>
-              <span id="cluster-offload-unit" class="cs-unit">NVMe</span>
-            </div>
-            <span id="cluster-offload-note" class="cs-note"></span>
-            <span id="cluster-offload-warn" class="cs-warn" hidden
-                  title="untested on this fleet: the config parses and the disk is writable, but no engine has ever started with it; if it fails at init BOTH ranks fail and the pair does not come up, which is why off is the default"><b>untested on this fleet</b> &middot; an init failure takes both ranks down</span>
-          </div>
-          </div>
-          <!-- The settings only an engine's declaration names (fleet.py NodeEngine; gateway.js renderDeclaredRows). -->
-          <div id="cluster-engine-fields" class="cs-group" hidden></div>
-        </div>
-        <!-- A node this LB only observes: what it says it runs with that has no field above — its engine, GPU memory
-             fraction, KV cache dtype, prefix caching, checkpoint and served name, each marked against its fleet file
-             where that declares it too — and what only the fleet file says (image, parsers), under those words
-             (gateway.js `renderObservedSettings`). -->
-        <!-- A node the LB requests: what the selection needs on the card, in the fleet's numbers — or its refusal. -->
-        <p id="cluster-fit" class="cs-facts cs-fit" aria-live="polite" hidden></p>
-        <p id="cluster-node-facts" class="cs-facts" hidden></p>
-        <p id="cluster-node-declared" class="cs-facts" hidden></p>
-        <!-- What the selection costs on each GB10 box, while it can still be changed (M8) — under the
-             choosers, as in the app; once the pair has launched, what each box really gave up beside it. -->
-        <div id="cluster-estimate" class="cluster-estimate" aria-live="polite"
-             aria-label="estimated memory per GB10 box for this selection" hidden></div>
-        <!-- Apply & restart while the cluster is switched on, Save for next start while it is off: the
-             button says which, and the line beside it lists exactly what it would send. -->
-        <div class="cs-actions">
-          <button id="cluster-apply" class="cluster-apply" type="button" hidden disabled>Apply &amp; restart</button>
-          <!-- Fills the fields with their defaults, as an edit: nothing is sent until the button above is. -->
-          <button id="cluster-defaults" class="cs-defaults" type="button" hidden disabled>Use catalog defaults</button>
-          <span id="cluster-changes" class="cs-changes" aria-live="polite"></span>
-        </div>
-        <!-- THE DEPLOYMENT'S SAVED DEFAULT (saved_default.py): the form kept as this server's default on the
-             gateway's machine — what every field's "default" means, what "Use saved default" returns to, and the next
-             start at every gateway boot while the pair is off. It starts nothing. Both buttons confirm inline; a default
-             the LB refuses at load is named here, never replaced (gateway.js `renderSavedDefault`). -->
-        <div class="cs-saved">
-          <p id="cluster-saved-default" class="cs-saved-line" hidden></p>
-          <div class="cs-saved-buttons">
-            <button id="cluster-save-default" class="cs-defaults" type="button" hidden disabled>Save as local default</button>
-            <button id="cluster-clear-default" class="cs-defaults cs-clear" type="button" hidden>Clear local default</button>
-          </div>
-          <p id="cluster-saved-say" class="cs-saved-say" role="status" hidden></p>
-        </div>
-        <div id="cluster-default-confirm" class="cluster-confirm" role="alertdialog" aria-modal="false"
-             aria-labelledby="cluster-default-confirm-title" aria-describedby="cluster-default-confirm-text" hidden>
-          <b id="cluster-default-confirm-title">Save this as this machine's default?</b>
-          <p id="cluster-default-confirm-text"></p>
-          <div class="cc-buttons">
-            <button id="cluster-default-confirm-go" class="cc-go" type="button">Save as local default</button>
-            <button id="cluster-default-confirm-cancel" class="cc-cancel" type="button">Cancel</button>
-          </div>
-        </div>
-        <!-- A restart drops what the pair is serving and costs a cold start, so it is confirmed in words
-             that say so — inline, so the panel keeps polling underneath. -->
-        <div id="cluster-confirm" class="cluster-confirm" role="alertdialog" aria-modal="false"
-             aria-labelledby="cluster-confirm-title" aria-describedby="cluster-confirm-text" hidden>
-          <b id="cluster-confirm-title">Restart the pair at these settings?</b>
-          <p id="cluster-confirm-text"></p>
-          <div class="cc-buttons">
-            <button id="cluster-confirm-go" class="cc-go" type="button">Restart the pair</button>
-            <button id="cluster-confirm-cancel" class="cc-cancel" type="button">Cancel</button>
-          </div>
-        </div>
-        <span id="cluster-hint" class="cluster-hint" hidden>locked until off</span>
-      </details>
-
-      <!-- THE ONE PRIMARY ACTION for the state: Stop exactly while the switch is on, Start otherwise.
-           Press and HOLD for CLUSTER_HOLD_MS — the track along its bottom fills, then it is sent; let go
-           earlier and nothing is (gateway.js `holdButton`). Its label and tint are set per poll. -->
-      <div class="cp-action">
-        <!-- A local node's RAM estimate beside a running pair (cluster_run `_beside_problem`): an alert, Start proceeds. -->
-        <p id="cluster-alert" class="cp-alert" role="status" hidden></p>
-        <button id="cluster-toggle" class="hold start" type="button">
-          <span class="hold-fill" aria-hidden="true"></span>
-          <i class="hold-icon" aria-hidden="true"></i>
-          <span class="hold-label">Start server</span>
-          <span class="hold-pill">hold 1 s</span>
-          <span class="hold-track" aria-hidden="true"><i></i></span>
-        </button>
-        <p id="cluster-caption" class="cp-caption" hidden></p>
-        <!-- CLEAR KV (kv_retention.py): drop what the selected server caches, in the scope picked in the boxes (all, or
-             by last use: kv_scope.py). Drawn only where its engine takes one; a scope it cannot drop is a struck box. -->
-        <div class="kv-scope" hidden>
-          <select id="kv-clear-scope" aria-label="What Clear KV drops"></select>
-        </div>
-        <p id="kv-clear-why" class="cp-caption" hidden></p>
-        <button id="kv-clear" class="hold kv-clear" type="button" hidden>
-          <span class="hold-fill" aria-hidden="true"></span>
-          <span class="hold-label">Clear KV</span>
-          <span class="hold-pill">hold 3 s</span>
-          <span class="hold-track" aria-hidden="true"><i></i></span>
-        </button>
-        <p id="kv-clear-say" class="cp-caption" role="status" hidden></p>
-        <!-- A node the LB requests that is finishing what it serves before a restart or a stop: send the same wish now,
-             cutting those requests (`force`). -->
-        <button id="cluster-force" class="cs-force" type="button" hidden>Cut them now</button>
-        <div id="cluster-error" class="cluster-error" role="alert" hidden></div>
-      </div>
-
-      <!-- THE TEST SWARM (benchswarm.py), as one row: a three-second hold asks for ONE deep-research
-           session against the model ALREADY LOADED — nothing is restarted, no setting is changed. The
-           gateway cannot start a host process, so a completed hold records a REQUEST that
-           the swarm runner (lb/bench_queue_runner.py, sealed in lb/bench_runner) performs; the lines under the button are data — the request
-           and its age until that runner answers, the running session's label and pids, how the last one
-           ended (minutes, exit code, counts). What a swarm IS, and what it never does, is the button's
-           title (gateway.js `renderSwarmControls`): the paragraph that stood here was prose under a
-           control. HOW LONG it runs is the chooser below, sent with the request (`cap_min`), and the track
-           along the button's bottom is that session's own clock against ITS OWN cap while one is up — a
-           two-hour run crawls where a quarter-hour one fills.
-           Whether a session PROCESS exists is the host runner's to say — a container cannot see
-           one, so this row never claims one on its own. The thirty-run matrix is NOT here and has no
-           control on this page: it restarts the pair per configuration for thirteen hours, and it is
-           started at the keyboard. Hidden until /lb/status carries a `swarm` block. -->
-      <div id="swarm" class="swarm" hidden>
-        <!-- HOW LONG, in minutes. Fifteen stays the default — it is what the host runner uses for a
-             request that names no duration — and the list offers the longer stretches beside it, with
-             `custom…` for any whole number this gateway accepts. THE RANGE IS NOT IN THIS MARKUP: the
-             min/max below are only what a page draws before its first poll lands, and gateway.js
-             `renderSwarmCap` resets them from /lb/status (`swarm.cap_min_range`), so the page can never
-             offer a duration the LB would refuse — the same way the cluster's knobs are offered from
-             `cluster.limits`. Locked while a swarm is up: the cap belongs to the session that is
-             running, and a field moving under one would say something untrue about it. -->
-        <div class="chooser cs-field">
-          <div class="cs-head"><label for="swarm-cap">Duration</label> <span class="cs-var">cap_min</span></div>
-          <div class="cs-control">
-            <select id="swarm-cap" aria-describedby="swarm-cap-note"></select>
-            <input id="swarm-cap-custom" class="cs-custom" type="number" inputmode="numeric" min="5" max="240" step="5"
-                   aria-label="custom duration in minutes" hidden>
-            <span class="cs-unit">min</span>
-          </div>
-          <span id="swarm-cap-note" class="cs-note"></span>
-        </div>
-        <button id="swarm-start" class="hold swarm" type="button">
-          <span class="hold-fill" aria-hidden="true"></span>
-          <i class="hold-icon" aria-hidden="true"></i>
-          <span class="hold-label">Start test swarm</span>
-          <span class="hold-pill">hold 3 s</span>
-          <span class="hold-track" aria-hidden="true"><i></i></span>
-        </button>
-        <p id="swarm-why" class="swarm-why" hidden></p>
-        <div id="swarm-state" class="swarm-state" aria-live="polite"></div>
-        <div id="swarm-error" class="swarm-error" role="alert" hidden></div>
-      </div>
-
-      <!-- Everything the planner sees on each GB10 box: its reservation, fleet jobs, broker vLLM, free
-           memory, its rank and its GPU's clock, power and temperature, and what is in its way. The
-           current step's facts above are the short of it; this is the whole of it. -->
-      <details id="cluster-boxes-more" class="cp-more">
-        <summary title="the planner's reading of each rank's box: reservation, broker jobs, free memory, rank, GPU clock; the hardware rings of every box are the section below">Planner &middot; per rank</summary>
-        <div id="cluster-boxes" class="cluster-boxes" aria-label="what the planner sees on each GB10 box"></div>
-      </details>
-    </section>
-
-      <!-- The selected server's head engine: generated, prompt and queue side by side, memory bandwidth and
-           compute under them, then the engine's figures (gateway.js `renderServers`). -->
-      <section id="lb-servers" data-ly="engine" data-ly-label="Throughput" class="servers" aria-label="the selected server's engine: throughput"></section>
-      <!-- REQUESTS (gateway.js `renderRequests`, /lb/status `queue`). EACH SERVER'S queue is under its engine card in
-           the Fleet grid (gateway.js `paintEngines`, scoped by each row's `backend` — `scopeQueue`); THIS slim card has
-           what no grid card shows — the turns held (sent to no server yet) and the rows of a server the grid does not
-           show (`restQueue`) — or, with no server in the grid, the whole queue. Its table's header row is the one
-           definition of the columns every grid card copies. One row per turn the ENGINE is working on —
-           streaming, then prefill, then queued — as one dense table: state and time in it, why a queued turn waits
-           (request_queue.admission), client · session, model, messages / tools, prompt tokens · cached share, TTFT
-           (queue + prefill), decode events · rate, the thinking
-           share and tool_use blocks, the last byte, the box, one line of the prompt (shrinks first). Held turns
-           (sent to no server yet) and the finished are counts; the finished fold open from theirs. Hidden until
-           /lb/status has a `queue`. -->
-      <!-- Each live row starts with a red × (gateway.js `newRequestRow`): HOLD it 1 s to kill that request
-           (POST /lb/requests/<id>/kill). What the kill did is said here for a screen reader, and in the row — outside
-           the slim card below, which is hidden while every row is in the grid. -->
-      <p id="requests-kill-say" class="vh" role="status" aria-live="polite"></p>
-      <div id="lb-requests-cols" data-ly="requests" data-ly-label="Requests" class="rq-cols">
-      <section id="lb-requests" class="card requests" aria-labelledby="requests-title" hidden>
-        <div class="card-head rq-top">
-          <h2 id="requests-title" class="rq-title">Requests</h2>
-          <div id="requests-counts" class="rq-counts"></div>
-        </div>
-        <!-- Why the gateway's count and the engine's differ (gateway.js `engineGap`): one muted line, its slot always
-             drawn so the table under it never moves when the two agree again. -->
-        <p id="requests-gap" class="rq-gap"></p>
-        <div class="rq-scroll">
-          <div id="requests-live" class="rq-table" aria-label="requests the engine is working on">
-            <div class="rq-row rq-head" aria-hidden="true"><span class="rq-state">state</span><span class="rq-wait" title="why a queued turn waits: seats full, KV full, deferred by the engine — or — when its figures prove none">wait</span><span>client</span><span class="rq-model">model</span><span class="rq-msgs" title="messages / tools">msg/tool</span><span class="rq-prompt" title="prompt tokens · cached share">prompt</span><span class="rq-ttft" title="time to first byte: queue + prefill">ttft</span><span title="≈ tok/s: derived — the engine's generated tok/s over its probe window, apportioned by each turn's content events in it · Δ ev: content events since message_start (not tokens)">decode</span><span class="rq-split" title="thinking share · tool_use blocks">split</span><span class="rq-last" title="since the last byte · keepalives">last byte</span><span class="rq-box">box</span><span>text</span></div>
-          </div>
-        </div>
-        <details id="requests-recent" class="rq-recent" hidden>
-          <summary id="requests-recent-sum"></summary>
-          <div class="rq-scroll"><div id="requests-recent-list" class="rq-table rq-finished" aria-label="finished requests"></div></div>
-        </details>
-      </section>
-      </div>
-
-      <!-- IS THERE HEADROOM: the verdict word, then the readings it is made of, left to right — what each
-           box's GPU is doing, what the engine is producing in tokens, and the bandwidth and compute that costs.
-           The LB's reasoning (`because`) and what each group measures are titles on the verdict and the
-           groups, never rows. Hidden until the SELECTED server's view carries a `saturation` block — its own
-           figures (/lb/status.servers[name], gateway.js `figureOf`), never another server's. The operator was once misled by a
-           96 % GPU tile, so this panel never states a ceiling it has not measured — it says which one is missing. -->
-      <details id="sat-section" data-ly="saturation" data-ly-label="Saturation" class="section" open hidden>
-        <summary><h2>Saturation</h2></summary>
-        <div id="cluster-saturation" class="sat" aria-live="polite"
-             aria-label="whether this server is saturated, and against which ceiling" hidden></div>
-      </details>
+  <!-- What a grid row's kill (gateway.js `newRequestRow`: HOLD its red × 1 s) did, said for a screen reader. -->
+  <p id="requests-kill-say" class="vh" role="status" aria-live="polite"></p>
+  <!-- THE LEGACY VIEW (operator, 2026-12-05: "anything below this part move to separate `/legacy` view, where we store
+       legacy components for now"): what stood below the tabs — the selected server's panel with the Recipe runner,
+       its engine throughput, the held & other requests, its saturation — is served at /legacy (legacy.html). -->
 
     <!-- THE TRAY: a tile the layout hides is parked here, in the DOM, so what gateway.js draws into it keeps landing;
          shown while arranging, each with its `show`. -->
     <div id="layout-hidden" class="ly-hidden" hidden></div>
   </main>
 
+  <!-- THE CLUSTER DOCK (fleet_board.js `fbDockPaint`, fleet_board.css; operator, 2026-12-05: "make it small size in left
+       column (load balancer, port details one) but position fixed bottom left, allow click to open full size modal"):
+       fixed at the bottom-left, as wide as the grid's left column, above the page — not a layout tile, so no layout
+       moves or hides it. The big button opens the board in its modal; the small one folds the dock to a pill (this
+       browser's choice, localStorage `lb.boardDock`); a phone always shows the pill. -->
+  <aside id="fb-dock" class="fb-dock" aria-label="Cluster summary" data-fold="open" data-pref="open">
+    <button id="fb-dock-open" class="fb-dock-open" type="button" aria-haspopup="dialog" aria-controls="fb-modal" aria-describedby="fb-dock-body">
+      <span class="fb-dock-head"><b>Cluster</b><span class="fb-dock-grow" aria-hidden="true"></span><span id="fb-dock-pill" class="fb-dock-pill"></span></span>
+      <span id="fb-dock-body" class="fb-dock-body"></span>
+    </button>
+    <button id="fb-dock-fold" class="fb-dock-fold" type="button" aria-controls="fb-dock-body" aria-expanded="true" aria-label="Fold" title="Fold to a pill"></button>
+    <!-- what the board last said (fleet_board.js `fbSayPaint`: a grid write's answer or refusal), seen while its modal is
+         closed -->
+    <p id="fb-dock-say" class="fb-dock-say" role="status" aria-live="polite"></p>
+  </aside>
+  <!-- THE BOARD'S MODAL: a native modal dialog (Esc and a click on the backdrop close it; the page behind is inert, so
+       the focus stays inside; closing returns it to the dock). Esc first closes the board's own details, picker or
+       placing (fleet_board.js `fbDockBusy`), the modal on the next. -->
+  <dialog id="fb-modal" class="fb-modal" aria-labelledby="fb-title">
+    <div class="fb-modal-bar"><button id="fb-modal-close" class="fb-modal-x" type="button" aria-label="Close">&times;</button></div>
+    <!-- THE BOARD, titled Cluster (fleet_board.js / fleet_board.css; the accepted board design, 2026-12-03; operator,
+         2026-12-04: the section of every box is the Fleet, this card the Cluster — names swapped, layout kept): the
+         boxes as one compact card — the gateway and its load balancers, a wire per load balancer, the boxes in their groups, a
+         pill per server — drawn as SVG from GET /lb/board alone. Click for details; "+ Add recipe" shows on the board
+         where a model can run (one box, two boxes = two servers, or across the linked pair) and which load balancer it
+         answers on before Start. It is the fleet's ONE entry surface: where servers are started, routed, stopped and
+         removed. The phone layout at every width. It lives in this modal (operator, 2026-12-05: "make it small … but
+         position fixed bottom left, allow click to open full size modal"): the page shows the dock, the board is opened
+         full size from it — the same one element, never a second drawing. -->
+    <section id="fleet-board" class="fb" hidden>
+      <header class="fb-head"><h2 id="fb-title">Cluster</h2><span class="fb-sum" id="fb-sum"></span>
+        <button class="fb-btn fb-pri" id="fb-add" type="button" aria-haspopup="dialog" aria-controls="fb-picker">+ Add recipe</button></header>
+      <div class="fb-stage" id="fb-stage"><svg id="fb-net" class="fb-net" role="group" aria-label="Cluster network" tabindex="-1"></svg></div>
+      <div class="fb-bar" id="fb-bar" aria-live="polite"></div>
+      <div class="fb-fail" id="fb-fail" role="alert" hidden></div>
+      <div class="fb-scrim" id="fb-scrim" hidden></div>
+      <div class="fb-pop" id="fb-pop" role="dialog" aria-label="Details" hidden></div>
+      <div class="fb-picker" id="fb-picker" role="dialog" aria-label="Add recipe" hidden></div>
+    </section>
+  </dialog>
+
   <!-- THE LAYOUT MENU (layout.js `openMenu`, built on first open): the templates /layouts/index.json names, Arrange,
        Reset to template, Export (the state as JSON, to download or copy), Import (paste one). Non-modal: the page
        keeps polling under it. -->
   <dialog id="layout-menu" class="ly-menu" aria-label="layout"></dialog>
+
+  <!-- THE SERVER EDITOR'S HOME (server_editor.js fills it; box_grid.js `bgEditor`): hidden — a grid cell's Settings
+       MOVES its settings and its action into the cell, and puts them back here when it closes. Not a layout tile: it is
+       never shown in place. -->
+  <div id="server-editor" class="server-editor" hidden></div>
 
   <!-- CONNECT AN AGENT: a modal dialog (Esc closes, focus stays inside), built by gateway.js on first open from the
        page's own origin, the LB's live /v1/models, what /auth/session answers here and /lb/status `connect`. -->
@@ -553,9 +186,9 @@
        role and, for a member, the models they may use. Built on first open; only an admin's top bar opens it. -->
   <dialog id="access" class="ac" aria-labelledby="access-title"></dialog>
 
+  <script src="/server_editor.js"></script>
   <script src="/clusters.js"></script>
   <script src="/fleet_board.js"></script>
-  <script src="/recipe_runner.js"></script>
   <script src="/box_grid.js"></script>
   <!-- palette.js: the colours gateway.js computes (the load and rate scales) are read from the style's tokens. -->
   <script src="/palette.js"></script>

@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en" data-style-default="" data-style-default-href="">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CatFlops Fleet · legacy</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22><rect width=%2264%22 height=%2264%22 rx=%2214%22 fill=%22%230D1117%22/><g transform=%22translate(4 4) scale(0.875)%22><path fill=%22%23818A94%22 fill-opacity=%22.55%22 d=%22M10 52h12v6H10zM26 52h22v6H26z%22/><path fill=%22%231B2129%22 stroke=%22%23818A94%22 stroke-width=%222%22 fill-rule=%22evenodd%22 d=%22M7 38H49a3 3 0 0 1 3 3V49a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V41a3 3 0 0 1 3-3ZM40 45a4 4 0 1 0 8 0a4 4 0 1 0-8 0Z%22/><rect fill=%22%238B949E%22 fill-opacity=%22.5%22 x=%228%22 y=%2242.5%22 width=%225%22 height=%225%22 rx=%221%22/><rect fill=%22%2378F9E5%22 x=%2214%22 y=%2242.5%22 width=%225%22 height=%225%22 rx=%221%22/><rect fill=%22%238B949E%22 fill-opacity=%22.5%22 x=%2220%22 y=%2242.5%22 width=%225%22 height=%225%22 rx=%221%22/><rect fill=%22%233FF27A%22 x=%2226%22 y=%2242.5%22 width=%225%22 height=%225%22 rx=%221%22/><rect fill=%22%238B949E%22 fill-opacity=%22.5%22 x=%2232%22 y=%2242.5%22 width=%225%22 height=%225%22 rx=%221%22/><rect fill=%22%23B1B8C0%22 x=%228%22 y=%2224%22 width=%2244%22 height=%2211%22 rx=%225.5%22/><circle fill=%22%23B1B8C0%22 cx=%2214%22 cy=%2228%22 r=%227%22/><path fill=%22%23B1B8C0%22 d=%22M8 25V17l7 5zM15 22l7-5v9z%22/><path fill=%22none%22 stroke=%22%23B1B8C0%22 stroke-width=%224%22 stroke-linecap=%22round%22 d=%22M50 29C57 29 59 33 59 38V47%22/><path fill=%22%2378F9E5%22 d=%22M33 7l1.5 3.5 3.5 1.5-3.5 1.5L33 17l-1.5-3.5-3.5-1.5 3.5-1.5z%22/><path fill=%22%233FF27A%22 d=%22M43 14.5l1.1 2.4 2.4 1.1-2.4 1.1L43 21.5l-1.1-2.4-2.4-1.1 2.4-1.1z%22/></g></svg>">
+  <!-- THE LEGACY VIEW (operator, 2026-12-05: "anything below this part move to separate `/legacy` view, where we store
+       legacy components for now"): what stood below the server tabs on the main page — the selected server's panel
+       (the Recipe runner, its card with the server editor, the test swarm, the planner's per-rank rows) and its engine
+       throughput; the whole requests queue and every server's saturation (no grid here to split them) — each drawn by the same scripts from the same status
+       stream, with the same actions. A FIXED page: it carries no `data-ly` host and loads no layout.js (index.html is
+       the one registry of what a layout places, and the browser's `lb.layout` is that page's); its rows and columns
+       are layout.css's own classes, standing still. -->
+  <link rel="stylesheet" href="/gateway.css">
+  <link rel="stylesheet" href="/layout.css">
+  <link rel="stylesheet" href="/recorder.css">
+  <link rel="stylesheet" href="/observe.css">
+  <link rel="stylesheet" href="/hwextra.css">
+  <link rel="stylesheet" href="/recipe_runner.css">
+  <!-- THE STYLE (styles.js): this browser's stored style, else the deployment's default — before the body paints, as
+       on every page. -->
+  <script src="/styles.js"></script>
+</head>
+<body class="legacy">
+  <header class="top">
+    <div class="brand">
+      <h1><svg class="mark" viewBox="0 0 64 64" width="26" height="26" aria-hidden="true"><path class="mark-pins" d="M10 52h12v6H10zM26 52h22v6H26z"/><path class="mark-card" fill-rule="evenodd" d="M7 38H49a3 3 0 0 1 3 3V49a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V41a3 3 0 0 1 3-3ZM40 45a4 4 0 1 0 8 0a4 4 0 1 0-8 0Z"/><rect class="mark-core-idle" x="8" y="42.5" width="5" height="5" rx="1"/><rect class="mark-core-cyan" x="14" y="42.5" width="5" height="5" rx="1"/><rect class="mark-core-idle" x="20" y="42.5" width="5" height="5" rx="1"/><rect class="mark-core-green" x="26" y="42.5" width="5" height="5" rx="1"/><rect class="mark-core-idle" x="32" y="42.5" width="5" height="5" rx="1"/><rect class="mark-cat" x="8" y="24" width="44" height="11" rx="5.5"/><circle class="mark-cat" cx="14" cy="28" r="7"/><path class="mark-cat" d="M8 25V17l7 5zM15 22l7-5v9z"/><path class="mark-tail" d="M50 29C57 29 59 33 59 38V47"/><path class="mark-box-a-cyan" d="M33 7l1.5 3.5 3.5 1.5-3.5 1.5L33 17l-1.5-3.5-3.5-1.5 3.5-1.5z"/><path class="mark-box-a-green" d="M43 14.5l1.1 2.4 2.4 1.1-2.4 1.1L43 21.5l-1.1-2.4-2.4-1.1 2.4-1.1z"/></svg><span class="wordmark"><span class="wm-cat">Cat</span><span class="wm-flops">Flops</span> <span class="wm-fleet">Fleet</span></span></h1>
+    </div>
+    <div class="top-right">
+      <a class="page-link" href="/">Back to fleet</a>
+      <div id="style-slot" class="st-slot"></div>
+      <div id="connection-status" class="conn">
+        <span class="dot"></span>
+        <span id="status-text">connecting&hellip;</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- What stops the LB serving, in its own words (gateway.js `renderAlert`); why the page is stale on a phone; the
+       style's notices — as on the main page. -->
+  <div id="lb-alert" class="alert" role="alert" hidden></div>
+  <div id="lb-stale" class="alert lb-stale" role="status" hidden></div>
+  <div id="style-notice" class="st-notice" role="status" hidden></div>
+
+  <main class="layout ly-fixed" aria-label="the legacy view">
+  <!-- THE SERVER TABS (clusters.js): a tab selects the server this page shows — its panel and its engine (the requests
+       and the saturation are every server's); the hash keeps the selection, as on the main page, and the page links
+       carry it across (gateway.js `pageLinksFollow`). -->
+  <div class="ly-row"><div class="ly-col" data-width="1"><div class="ly-slot">
+  <nav class="tabs">
+    <div id="tablist" role="tablist" aria-label="servers"></div>
+  </nav>
+  </div></div></div>
+
+  <div class="ly-row">
+  <div class="ly-col" data-width="side"><div class="ly-slot">
+  <!-- THE SELECTED SERVER, and only it (operator, 2026-10-17: "Upper section contains only Pair running and stats from
+       the server and requests, all data server running related"): its card with the one hold control in a side column;
+       beside it its head's engine card, the requests and the saturation; a server tab controls the card (the tab's
+       panel). -->
+    <!-- The SELECTED server, as ONE card. Static markup on purpose: a poll re-renders its state
+         every 3 s, and rebuilding the inputs would reset a number the operator is half-way through
+         typing. Hidden until /lb/status says this LB has a server at all. -->
+    <section id="cluster-panel" class="cluster" role="tabpanel" aria-labelledby="cluster-title" hidden>
+      <!-- Written per poll (gateway.js `renderClusterHead`): titled by the selected server's fleet name; its TP and
+           boxes from `topology`; its own pages — performance and sessions scoped to it (`?server=`), connect for its
+           served model (gateway.js `openConnect(server)`). -->
+      <!-- THE RECIPE RUNNER (recipe_runner.js / recipe_runner.css; operator 2026-12-04: "rename it to a
+           recipe runner wizard"): load balancer tabs, each listing its servers (Stop / Start, "+" a box running the same
+           recipe, "⋯"), and "+ Run recipe" — a recipe, the options it can run on (one or several, each a server), Start.
+           Drawn from GET /lb/board (the board's document, no second poll); a row selects the server shown below. -->
+      <section id="recipe-runner" class="rr" aria-labelledby="rr-title">
+        <h2 id="rr-title">Recipe runner</h2>
+        <!-- WHAT A WRITE DID: the board's own words (fleet_board.js `fbSay`) — on the main page the Cluster board's bar
+             says them; this page has no board, so the runner says them here (recipe_runner.js `rrSayLine`). -->
+        <p id="rr-say" class="rr-say" role="status" hidden></p>
+        <div id="rr-top"></div>
+        <div id="rr-wiz" class="rr-wiz" hidden>
+          <div class="rr-wiz-head" id="rr-wiz-head"></div>
+          <div class="rr-steps">
+            <div class="rr-step"><h4><span class="rr-n">1</span> Recipe</h4>
+              <input id="rr-q" type="search" data-act="q" placeholder="Search recipes…" aria-label="Search recipes" aria-controls="rr-recipes" autocomplete="off" spellcheck="false">
+              <div id="rr-recipes" class="rr-recipes" role="group" aria-label="Recipes"></div></div>
+            <div class="rr-step"><h4><span class="rr-n">2</span> Where — pick one or more</h4><div id="rr-options" class="rr-options" role="group" aria-label="Where it runs"></div></div>
+            <div class="rr-step"><h4><span class="rr-n">3</span> Start</h4><div id="rr-start" aria-live="polite"></div></div>
+          </div>
+        </div>
+      </section>
+      <div class="cluster-head">
+        <h2 id="cluster-title">Server</h2>
+        <span id="cluster-sub" class="sub"></span>
+        <nav id="cluster-links" class="cl-links" aria-label="this server's pages">
+          <a id="cluster-perf" href="/benchmarks">performance</a> &middot; <a id="cluster-sessions" href="/sessions">sessions</a>
+          &middot; <button type="button" id="cluster-connect" class="cn-open" aria-haspopup="dialog" aria-controls="connect">connect</button>
+        </nav>
+      </div>
+      <!-- The state word with its diode, the planner's detail, the start (or stop) sequence and the
+           current step's own facts. The age sits beside the headline but OUTSIDE the live region: it
+           changes on every poll, and a screen reader must not be told so every three seconds. -->
+      <div class="cp-state">
+        <div id="cluster-state" class="cluster-state" aria-live="polite"></div>
+        <span id="cluster-since" class="cp-since" hidden></span>
+      </div>
+      <!-- Every step the head rank has printed, oldest first, and how long it has been on the last
+           one. Outside the live region for the same reason the age is: the clock on the last row
+           changes on every poll, and a screen reader must not be told so every three seconds. -->
+      <div id="cluster-startup" class="cp-startup" hidden></div>
+      <!-- The model served, or being brought up, with its launch facts and the concurrency. Left out
+           while Start is offered: the choosers below say what a Start loads. -->
+      <div id="cluster-model-line" class="cp-model" hidden></div>
+      <!-- A node this LB only observes whose fleet file and own report DISAGREE: every such key, the fleet's value then
+           the node's — loud, outside the folded settings, never resolved (gateway.js `renderMismatch`). -->
+      <p id="cluster-mismatch" class="cp-mismatch" hidden></p>
+      <!-- A node the LB requests (fleet control `local`): who on its host applies the panel's intent, and what it last
+           did — in its own words when it failed, with the node's last log lines (gateway.js `renderApplier`). -->
+      <div id="cluster-applier" class="cp-applier" hidden></div>
+      <!-- THE SERVER EDITOR (server_editor.js puts it here, the one definition both pages carry): the selected server's
+           measured recommendation, its settings and its one primary action — on `/` the same editor lives in a hidden
+           home the grid's per-cell Settings borrows. -->
+      <div id="server-editor" class="server-editor"></div>
+
+      <!-- THE TEST SWARM (benchswarm.py), as one row: a three-second hold asks for ONE deep-research
+           session against the model ALREADY LOADED — nothing is restarted, no setting is changed. The
+           gateway cannot start a host process, so a completed hold records a REQUEST that
+           the swarm runner (lb/bench_queue_runner.py, sealed in lb/bench_runner) performs; the lines under the button are data — the request
+           and its age until that runner answers, the running session's label and pids, how the last one
+           ended (minutes, exit code, counts). What a swarm IS, and what it never does, is the button's
+           title (gateway.js `renderSwarmControls`): the paragraph that stood here was prose under a
+           control. HOW LONG it runs is the chooser below, sent with the request (`cap_min`), and the track
+           along the button's bottom is that session's own clock against ITS OWN cap while one is up — a
+           two-hour run crawls where a quarter-hour one fills.
+           Whether a session PROCESS exists is the host runner's to say — a container cannot see
+           one, so this row never claims one on its own. The thirty-run matrix is NOT here and has no
+           control on this page: it restarts the pair per configuration for thirteen hours, and it is
+           started at the keyboard. Hidden until /lb/status carries a `swarm` block. -->
+      <div id="swarm" class="swarm" hidden>
+        <!-- HOW LONG, in minutes. Fifteen stays the default — it is what the host runner uses for a
+             request that names no duration — and the list offers the longer stretches beside it, with
+             `custom…` for any whole number this gateway accepts. THE RANGE IS NOT IN THIS MARKUP: the
+             min/max below are only what a page draws before its first poll lands, and gateway.js
+             `renderSwarmCap` resets them from /lb/status (`swarm.cap_min_range`), so the page can never
+             offer a duration the LB would refuse — the same way the cluster's knobs are offered from
+             `cluster.limits`. Locked while a swarm is up: the cap belongs to the session that is
+             running, and a field moving under one would say something untrue about it. -->
+        <div class="chooser cs-field">
+          <div class="cs-head"><label for="swarm-cap">Duration</label> <span class="cs-var">cap_min</span></div>
+          <div class="cs-control">
+            <select id="swarm-cap" aria-describedby="swarm-cap-note"></select>
+            <input id="swarm-cap-custom" class="cs-custom" type="number" inputmode="numeric" min="5" max="240" step="5"
+                   aria-label="custom duration in minutes" hidden>
+            <span class="cs-unit">min</span>
+          </div>
+          <span id="swarm-cap-note" class="cs-note"></span>
+        </div>
+        <button id="swarm-start" class="hold swarm" type="button">
+          <span class="hold-fill" aria-hidden="true"></span>
+          <i class="hold-icon" aria-hidden="true"></i>
+          <span class="hold-label">Start test swarm</span>
+          <span class="hold-pill">hold 3 s</span>
+          <span class="hold-track" aria-hidden="true"><i></i></span>
+        </button>
+        <p id="swarm-why" class="swarm-why" hidden></p>
+        <div id="swarm-state" class="swarm-state" aria-live="polite"></div>
+        <div id="swarm-error" class="swarm-error" role="alert" hidden></div>
+      </div>
+
+      <!-- Everything the planner sees on each box: its reservation, fleet jobs, broker vLLM, free
+           memory, its rank and its GPU's clock, power and temperature, and what is in its way. The
+           current step's facts above are the short of it; this is the whole of it. -->
+      <details id="cluster-boxes-more" class="cp-more">
+        <summary title="the planner's reading of each rank's box: reservation, broker jobs, free memory, rank, GPU clock; the hardware rings of every box are the section below">Planner &middot; per rank</summary>
+        <div id="cluster-boxes" class="cluster-boxes" aria-label="what the planner sees on each box"></div>
+      </details>
+    </section>
+  </div></div>
+  <div class="ly-col" data-width="1"><div class="ly-slot">
+      <!-- The SELECTED server's head engine — this page has no grid to carry it (gateway.js `renderServers` draws the
+           selected head on a page without `#lb-backends`): generated, prompt and queue side by side, memory bandwidth and
+           compute under them, then the engine's figures. -->
+      <section id="lb-servers" class="servers" aria-label="the selected server's engine: throughput"></section>
+      <!-- REQUESTS (gateway.js `renderRequests`, /lb/status `queue`). This page has no Fleet grid (on `/` each server's
+           queue sits under its engine card there), so THIS slim card has the whole queue — every server's rows and the
+           turns held (sent to no server yet), not only the selected server's. Its table's header row is gateway.js
+           `LIVE_HEAD`, the one definition of the columns the grid's cards on `/` use too. One row per turn the ENGINE is working on —
+           streaming, then prefill, then queued — as one dense table: state and time in it, why a queued turn waits
+           (request_queue.admission), client · session, model, messages / tools, prompt tokens · cached share, TTFT
+           (queue + prefill), decode events · rate, the thinking
+           share and tool_use blocks, the last byte, the box, one line of the prompt (shrinks first). Held turns
+           (sent to no server yet) and the finished are counts; the finished fold open from theirs. Hidden until
+           /lb/status has a `queue`. -->
+      <!-- Each live row starts with a red × (gateway.js `newRequestRow`): HOLD it 1 s to kill that request
+           (POST /lb/requests/<id>/kill). What the kill did is said here for a screen reader, and in the row — outside
+           the slim card below, which is hidden while every row is in the grid. -->
+      <p id="requests-kill-say" class="vh" role="status" aria-live="polite"></p>
+      <div id="lb-requests-cols" class="rq-cols">
+      <section id="lb-requests" class="card requests" aria-labelledby="requests-title" hidden>
+        <div class="card-head rq-top">
+          <h2 id="requests-title" class="rq-title">Requests</h2>
+          <div id="requests-counts" class="rq-counts"></div>
+        </div>
+        <!-- Why the gateway's count and the engine's differ (gateway.js `engineGap`): one muted line, its slot always
+             drawn so the table under it never moves when the two agree again. -->
+        <p id="requests-gap" class="rq-gap"></p>
+        <div class="rq-scroll">
+          <!-- its head row is gateway.js `LIVE_HEAD`, the one definition every grid card's queue copies too: given at load -->
+          <div id="requests-live" class="rq-table" aria-label="requests the engine is working on"></div>
+        </div>
+        <details id="requests-recent" class="rq-recent" hidden>
+          <summary id="requests-recent-sum"></summary>
+          <div class="rq-scroll"><div id="requests-recent-list" class="rq-table rq-finished" aria-label="finished requests"></div></div>
+        </details>
+      </section>
+      </div>
+
+      <!-- IS THERE HEADROOM: the verdict word, then the readings it is made of, left to right — what each
+           box's GPU is doing, what the engine is producing in tokens, and the bandwidth and compute that costs.
+           The LB's reasoning (`because`) and what each group measures are titles on the verdict and the
+           groups, never rows. One column per server of the run — every server's own figures side by side
+           (gateway.js `renderSaturation`: each head's view, /lb/status.servers[name], never another server's under its
+           name) — the selected server's alone when it is the only one; hidden until a view carries a `saturation`
+           block. The operator was once misled by a
+           96 % GPU tile, so this panel never states a ceiling it has not measured — it says which one is missing. -->
+      <details id="sat-section" class="section" open hidden>
+        <summary><h2>Saturation</h2></summary>
+        <div id="cluster-saturation" class="sat" aria-live="polite"
+             aria-label="whether this server is saturated, and against which ceiling" hidden></div>
+      </details>
+  </div></div>
+  </div>
+  </main>
+
+  <!-- CONNECT AN AGENT (the panel's `connect`) and the admin's Access dialog, built on first open (gateway.js,
+       access.js). -->
+  <dialog id="connect" class="cn" aria-labelledby="connect-title"></dialog>
+  <dialog id="access" class="ac" aria-labelledby="access-title"></dialog>
+
+  <script src="/server_editor.js"></script>
+  <script src="/clusters.js"></script>
+  <!-- fleet_board.js: the Recipe runner reads the board's document (GET /lb/board) and writes through its `fbSend`. -->
+  <script src="/fleet_board.js"></script>
+  <script src="/recipe_runner.js"></script>
+  <script src="/palette.js"></script>
+  <script src="/status_delta.js"></script>
+  <script src="/gateway.js"></script>
+  <script src="/recorder.js"></script>
+  <script src="/observe.js"></script>
+  <script src="/hwextra.js"></script>
+  <script src="/access.js"></script>
+</body>
+</html>

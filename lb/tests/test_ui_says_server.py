@@ -15,8 +15,9 @@ STATIC = pathlib.Path(__file__).resolve().parents[1] / "vllm_lb" / "static"
 #: names a box group, never a server; the board, which draws the box groups, is titled Cluster. The board's band ("cluster <name>") is a template whose literal part is the one
 #: word, not a sentence; the two below are the board's details of a box group and of a box in one.
 KEPT = {
-    # the board's name (operator, 2026-12-04: the section of every box is the Fleet, the board the Cluster)
-    ("index.html", r"Cluster( network)?"),
+    # the board's name (operator, 2026-12-04: the section of every box is the Fleet, the board the Cluster) — and the
+    # dock's landmark, the board's summary (one name per landmark, review 2026-12-05)
+    ("index.html", r"Cluster( network| summary)?"),
     # a box's details: its mates of one box group with no fast link between them
     ("fleet_board.js", r"\(same cluster, not linked\)"),
     # the link's details: the box group it joins, under "Cluster"

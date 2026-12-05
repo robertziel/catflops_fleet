@@ -34,8 +34,11 @@ let checks = 0;
   assert.deepStrictEqual(LY.WIDTHS, ['side', '1', '2', '3']);
   assert.deepStrictEqual(LY.SIZES, ['full', 'half']);
   assert.strictEqual(LY.MAX_COLS, 3);
-  assert.strictEqual(LY.SCHEMA, 1);
-  assert.ok(REGISTRY.length >= 7 && INDEX[0] === 'default');
+  assert.strictEqual(LY.SCHEMA, 2);
+  // the queued leases, Activity, the Fleet, the tabs (with the Cluster board): what stayed on `/` when the server's
+  // panel, engine, requests and saturation moved to /legacy (2026-12-05)
+  assert.deepStrictEqual(REGISTRY, ['queued', 'events', 'cluster', 'tabs']);
+  assert.ok(INDEX[0] === 'default');
   INDEX.forEach((name) => {
     const t = template(name);
     const layout = LY.normalize(t);
@@ -153,22 +156,47 @@ let checks = 0;
 //    walks the migration table one step at a time, a missing step is a loud stop — never a silent re-read.
 {
   const layout = LY.normalize(template('default'));
-  const good = { schema: 1, template: 'default', layout, edited: true };
-  assert.deepStrictEqual(LY.migrate(good), { schema: 1, template: 'default', layout, edited: true });
-  throws(() => LY.migrate({ schema: 2, template: 'default', layout }), /schema 2.*this panel reads 1/);
+  const good = { schema: 2, template: 'default', layout, edited: true };
+  assert.deepStrictEqual(LY.migrate(good), { schema: 2, template: 'default', layout, edited: true });
+  throws(() => LY.migrate({ schema: 3, template: 'default', layout }), /schema 3.*this panel reads 2/);
   throws(() => LY.migrate({ template: 'default', layout }), /no schema/);
   throws(() => LY.migrate('{}'), /not an object/);
-  throws(() => LY.migrate({ schema: 1, layout }), /template/);
-  throws(() => LY.migrate({ schema: 1, template: 'default' }), /layout/);
-  throws(() => LY.migrate({ schema: 1, template: 'default', layout: { rows: [] } }), /rows.*empty/);
-  // a migration path: schema 0 → 1 through an injected table (schema 1 is the first that ever shipped, so the
-  // shipped table is empty; the loop is what is proven here)
-  const legacy = { schema: 0, name: 'default', arrangement: { rows: layout.rows } };
-  throws(() => LY.migrate(legacy), /no migration from schema 0/);
-  const migrated = LY.migrate(legacy, { 0: (s) => ({ schema: 1, template: s.name, layout: s.arrangement, edited: false }) });
-  assert.deepStrictEqual(migrated, { schema: 1, template: 'default', layout, edited: false });
-  assert.deepStrictEqual(LY.MIGRATIONS, {});
+  throws(() => LY.migrate({ schema: 2, layout }), /template/);
+  throws(() => LY.migrate({ schema: 2, template: 'default' }), /layout/);
+  throws(() => LY.migrate({ schema: 2, template: 'default', layout: { rows: [] } }), /rows.*empty/);
+  // a migration path walked step by step: schema 0 → 1 through an injected step, then the shipped 1 → 2
+  const old = { schema: 0, name: 'default', arrangement: { rows: layout.rows } };
+  throws(() => LY.migrate(old), /no migration from schema 0/);
+  const migrated = LY.migrate(old, { 0: (s) => ({ schema: 1, template: s.name, layout: s.arrangement, edited: false }),
+    1: LY.MIGRATIONS[1] });
+  assert.deepStrictEqual(migrated, { schema: 2, template: 'default', layout, edited: false });
+  assert.deepStrictEqual(Object.keys(LY.MIGRATIONS), ['1']);
   checks += 10;
+}
+
+// 5b. SCHEMA 1 → 2: the server's card, engine, requests and saturation moved to /legacy (operator 2026-12-05). A
+//     browser's stored layout loses those tiles and the room they leave — never four "unknown element" tiles — and
+//     keeps every other tile where the operator put it, sizes and hidden list included.
+{
+  const v1 = { schema: 1, template: 'default', edited: true, layout: { rows: [
+    { cols: [{ width: '1', items: ['queued', 'events', { id: 'cluster', size: 'half' }, 'tabs'] }] },
+    { cols: [{ width: 'side', items: ['server'] }, { width: '1', items: ['engine', 'requests', 'saturation'] }] }],
+  hidden: [] } };
+  const m = LY.migrate(v1);
+  assert.deepStrictEqual(m, { schema: 2, template: 'default', edited: true, layout: { rows: [
+    { cols: [{ width: '1', items: [{ id: 'queued', size: 'full' }, { id: 'events', size: 'full' }, { id: 'cluster', size: 'half' },
+      { id: 'tabs', size: 'full' }] }] }], hidden: [] } });
+  // a moved tile that was hidden goes from the hidden list; one sharing a column with a kept tile leaves the tile
+  const wall = { schema: 1, template: 'wall', edited: false, layout: { rows: [
+    { cols: [{ width: '1', items: ['events', 'requests'] }] }, { cols: [{ width: '1', items: ['tabs', 'cluster', 'queued'] }] }],
+  hidden: ['server', 'engine', 'saturation'] } };
+  const w = LY.migrate(wall);
+  assert.deepStrictEqual(LY.placedIds(w.layout), ['events', 'tabs', 'cluster', 'queued']);
+  assert.deepStrictEqual(w.layout.hidden, []);
+  assert.deepStrictEqual(LY.validate(w.layout, REGISTRY), { unknown: [], missing: [], duplicate: [] });
+  // not a layout at all: passed on, and refused with the reason as before
+  throws(() => LY.migrate({ schema: 1, template: 'default', layout: { rows: [] } }), /rows.*empty/);
+  checks += 5;
 }
 
 // 6. THE STORE: a browser that keeps nothing is SAID, with the reason — the panel works for the visit. A store that
@@ -180,8 +208,8 @@ let checks = 0;
   assert.strictEqual(store.available, true);
   assert.strictEqual(store.load(), null);
   const layout = LY.normalize(template('default'));
-  store.save({ schema: 1, template: 'default', layout, edited: true });
-  assert.deepStrictEqual(store.load(), { schema: 1, template: 'default', layout, edited: true });
+  store.save({ schema: 2, template: 'default', layout, edited: true });
+  assert.deepStrictEqual(store.load(), { schema: 2, template: 'default', layout, edited: true });
   assert.ok(mem.has(LY.KEY) && !mem.has(`${LY.KEY}.probe`), 'the probe key is removed after the probe');
   store.clear();
   assert.strictEqual(store.load(), null);
@@ -196,7 +224,7 @@ let checks = 0;
   assert.strictEqual(none.available, false);
   assert.ok(/blocked/.test(none.reason), none.reason);
   assert.strictEqual(none.load(), null);
-  assert.strictEqual(none.save({ schema: 1, template: 'default', layout, edited: true }), false);
+  assert.strictEqual(none.save({ schema: 2, template: 'default', layout, edited: true }), false);
   const absent = new LY.Store(undefined);
   assert.strictEqual(absent.available, false);
   assert.ok(/no localStorage/.test(absent.reason), absent.reason);
@@ -207,17 +235,17 @@ let checks = 0;
 //    is the same arrangement — validated like a template (unknown ids classified, never dropped), refused with the
 //    reason when it is not a layout at all.
 {
-  const layout = LY.resize(LY.hide(LY.normalize(template('default')), 'saturation'), 'requests', 'half');
-  const state = { schema: 1, template: 'default', layout, edited: true };
+  const layout = LY.resize(LY.hide(LY.normalize(template('default')), 'events'), 'cluster', 'half');
+  const state = { schema: 2, template: 'default', layout, edited: true };
   const text = LY.exportText(state);
-  assert.ok(text.startsWith('{\n') && text.includes('"schema": 1'), 'readable JSON');
+  assert.ok(text.startsWith('{\n') && text.includes('"schema": 2'), 'readable JSON');
   const back = LY.importText(text);
   assert.deepStrictEqual(back, state);
   assert.deepStrictEqual(LY.validate(back.layout, REGISTRY), { unknown: [], missing: [], duplicate: [] });
   throws(() => LY.importText('not json'), /JSON/);
   throws(() => LY.importText('[]'), /not an object/);
   // an import naming an element this panel does not have is classified, not dropped: the engine shows the notice
-  const foreign = LY.importText(JSON.stringify({ schema: 1, template: 'x', layout: { rows: [{ cols: [{ width: '1', items: ['server', 'widget'] }] }], hidden: [] } }));
+  const foreign = LY.importText(JSON.stringify({ schema: 2, template: 'x', layout: { rows: [{ cols: [{ width: '1', items: ['tabs', 'widget'] }] }], hidden: [] } }));
   assert.deepStrictEqual(LY.validate(foreign.layout, REGISTRY).unknown, ['widget']);
   checks += 6;
 }
@@ -235,6 +263,30 @@ let checks = 0;
   throws(() => LY.templateMeta({ name: 'x' }), /label/);
   throws(() => LY.templateMeta({ label: 'x', what: 'y' }), /name/);
   checks += INDEX.length * 3 + 2;
+}
+
+// 9. A TILE WITH NOTHING TO SHOW TAKES NO ROOM (2026-12-05 audit: `/`'s `queued` tile — first in every template — stood
+//    as an empty 0-px slot whenever no lease waits, and the column's gap still drew a blank band over the page): a
+//    slot whose host is hidden or not displayed is blank, as a column of blank slots already was; layout.css hides a
+//    blank slot outside edit mode (edit mode shows it, to be moved or hidden).
+{
+  const slot = (host, cls) => {
+    const bar = { classList: { contains: (c) => c === 'ly-bar' } };
+    const kids = host ? [bar, host] : [bar];
+    return { firstElementChild: kids[0], children: kids, classList: { contains: (c) => (cls || []).includes(c) } };
+  };
+  const host = (hidden, display) => ({ hidden, display, classList: { contains: () => false } });
+  const cs = (el) => ({ display: el.display || 'block' });
+  assert.strictEqual(LY.slotBlank(slot(host(true)), cs), true, 'a hidden host: blank');
+  assert.strictEqual(LY.slotBlank(slot(host(false, 'none')), cs), true, 'a host displayed none: blank');
+  assert.strictEqual(LY.slotBlank(slot(host(false)), cs), false, 'a shown host: not blank');
+  assert.strictEqual(LY.slotBlank(slot(null), cs), true, 'no host: blank');
+  assert.strictEqual(LY.slotBlank(slot(host(true), ['ly-unknown']), cs), false, 'an unknown id\'s placeholder is never blank');
+  const lcss = fs.readFileSync(path.join(STATIC, 'layout.css'), 'utf8');
+  assert.ok(/body:not\(\.ly-editing\)[^{]*\.ly-slot\.ly-empty[^{]*\{\s*display:\s*none/.test(lcss), 'a blank slot takes no room (no gap drawn)');
+  const ljs = src.slice(src.indexOf('refreshEmpty() {'), src.indexOf('scheduleRefresh() {'));
+  assert.ok(/slot\.classList\.toggle\('ly-empty'/.test(ljs) || /s\.classList\.toggle\('ly-empty'/.test(ljs), 'refreshEmpty marks each blank slot');
+  checks += 7;
 }
 
 console.log(`ok · ${checks} checks`);
