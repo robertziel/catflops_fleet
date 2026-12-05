@@ -51,7 +51,7 @@ boxes:
       - {{index: 1, type: rtx5090, serves: true}}
 servers:
   node:
-    load_balancer: chat
+    load_balancer: none               # DETACHED: its window is its own (lb_window.py) — these pin a node's own settings
     control: local
     protocols: [anthropic_messages, openai_chat]
     model: qwen3.8-27b-nvidia-nvfp4@uncensored
@@ -66,7 +66,7 @@ servers:
       choices: [qwen3.8-27b-nvidia-nvfp4@uncensored, qwen3.8-27b-nvidia-nvfp4]
     boxes: [solo]
 load_balancers:
-  chat: {{port: none, task: chat, default: true, names: [], loose: [node]}}
+  chat: {{port: none, task: chat, default: true, names: [], loose: []}}
 """
 #: The catalog's own words for the 27B row (the model library, vllm_lb/library): what a choice of it is served as and loaded from.
 SERVED, TWIN_DIR, ORIGINAL_DIR = "Qwen/Qwen3.8-27B", "Qwen3.8-27B-NVFP4_uncensored", "Qwen3.8-27B-NVFP4"
@@ -126,7 +126,7 @@ def test_the_lb_drives_the_pair_and_a_local_node_in_parallel():
       - {index: 0, type: rtx5090, serves: true}
 box_groups:
   solo: {boxes: [solo]}""").replace("load_balancers:", """  node:
-    load_balancer: chat
+    load_balancer: none               # DETACHED: its window is its own (lb_window.py) — these pin a node's own settings
     control: local
     protocols: [anthropic_messages, openai_chat]
     model: qwen3.8-27b-nvidia-nvfp4
@@ -684,7 +684,7 @@ boxes:
     cards: [{{index: 0, type: gb10, serves: true}}]
 servers:
   node:
-    load_balancer: chat
+    load_balancer: none               # DETACHED: its window is its own (lb_window.py) — these pin a node's own settings
     control: none
     protocols: [anthropic_messages, openai_chat]
     model: qwen3.8-27b-nvidia-nvfp4
@@ -700,7 +700,7 @@ servers:
       tool_call_parser: qwen3_coder
     boxes: [box-a]
 load_balancers:
-  chat: {{port: none, task: chat, default: true, names: [], loose: [node]}}
+  chat: {{port: none, task: chat, default: true, names: [], loose: []}}
 """
     with pytest.raises(ValueError) as e:
         _fleet(unified)

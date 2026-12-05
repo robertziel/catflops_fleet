@@ -37,6 +37,10 @@ class Backend:
     engine: str | None = None
     window_source: str | None = None
     window_why: str = ""
+    #: WHEN ITS ENGINE PROCESS STARTED (epoch s, its /metrics `process_start_time_seconds`), as the last scrape that
+    #: exposed it said — kept through a scrape that did not (a probe blip never forgets it), replaced by a new process's.
+    #: The longest-serving live server of a (load balancer, model) establishes its window (load_balancers.established).
+    engine_started_at: float | None = None
     waiting: int = 0                # vllm:num_requests_waiting (queue pressure)
     running: int = 0                # vllm:num_requests_running
     inflight: int = 0               # requests THIS LB is proxying to it right now

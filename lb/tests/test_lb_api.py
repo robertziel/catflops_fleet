@@ -46,6 +46,7 @@ def test_status_carries_the_load_balancers_and_each_servers_attachment(tmp_path,
         "name": "chat", "task": "chat", "default": True, "names": [],
         "loose": [["pair", "node-1-classic", "node-2-classic"]], "port": None,
         "servers": ["pair", "gui", "node-1-classic", "node-2-classic"], "routed": 0, "refused": 0,
+        "windows": [],                                        # none live: no model holds a window (lb_window.py)
         "endpoint": {"port": None, "bind": "127.0.0.1", "networks": [],
                      "missing": "no endpoint: set a port for chat (it is reached only through the main port, by the "
                                 "model a request names)"},

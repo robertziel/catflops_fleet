@@ -97,7 +97,9 @@ def test_a_tensorfold_head_reports_the_window_its_launch_was_started_with():
     hub.set_cluster(_held(131072), "pair")
     _probe_tensorfold(hub)
     m = _listed(hub)
-    assert (m["id"], m["max_model_len"], m["max_model_len_source"]) == (TF, 131072, LAUNCH)
+    # the load balancer's established window (lb_window.py), READ from this head's launch
+    assert (m["id"], m["max_model_len"], m["max_model_len_source"]) == (TF, 131072, "load_balancer")
+    assert m["max_model_len_read_from"] == {"server": "pair", "source": LAUNCH}
     assert "max_model_len_why" not in m
     # The window the rest of the LB reads is the same one (cluster_loop's loaded_model, the chat's budget).
     assert hub.backend_for(URL).max_model_len == 131072
@@ -132,7 +134,8 @@ def test_a_vllm_head_keeps_the_window_it_states_and_no_launch_replaces_one_it_om
     hub.update_backend(URL, live=True, served_models=("Qwen/Qwen3.8-27B",), max_model_len=262144,
                        last_probe_at=1.0, scrape={"engine": "sglang"})
     m = _listed(hub)
-    assert (m["max_model_len"], m["max_model_len_source"]) == (262144, ENGINE)
+    assert (m["max_model_len"], m["max_model_len_source"], m["max_model_len_read_from"]["source"]) == (
+        262144, "load_balancer", ENGINE)
     hub.update_backend(URL, live=True, served_models=("Qwen/Qwen3.8-27B",), max_model_len=None,
                        last_probe_at=2.0, scrape={"engine": "sglang"})
     m = _listed(hub)
@@ -154,7 +157,8 @@ def test_the_pair_loop_publishes_the_window_its_launch_was_started_with(broker_d
     assert v["launch_build"] == world.store.catalog.get(tf).profile("cluster").build == "native", \
         "the build the launch ran: where its window is stated (library/images/tensorfold.yml)"
     m = models_payload(world.hub.snapshot(), world.cfg)["data"][0]
-    assert (m["max_model_len"], m["max_model_len_source"]) == (131072, LAUNCH)
+    assert (m["max_model_len"], m["max_model_len_source"], m["max_model_len_read_from"]["source"]) == (
+        131072, "load_balancer", LAUNCH)
 
 
 # ── a ONE-BOX node its host's applier started (control local) ────────────────────────────────────
@@ -197,7 +201,8 @@ def test_a_node_its_applier_started_serves_the_window_its_applied_launch_set(tmp
     v = _tf_serving(node)
     assert (v["launch_window"], v["launch_build"]) == (131072, "mia27b")
     m = models_payload(node.hub.snapshot(), node.cfg)["data"][0]
-    assert (m["max_model_len"], m["max_model_len_source"]) == (131072, LAUNCH), m
+    assert (m["max_model_len"], m["max_model_len_source"], m["max_model_len_read_from"]["source"]) == (
+        131072, "load_balancer", LAUNCH), m
 
 
 def test_a_node_whose_launch_no_applier_reported_stays_null_and_says_why(tmp_path):

@@ -926,7 +926,7 @@ class Provisioner:
         """A new job for server `name` (just written to the fleet file), run at once. `anyway`: the operator's "start it
         anyway" (inform.py) — a step beside a server holding the box warns on the job instead of failing it."""
         state = {"server": name, "recipe": recipe, "target": target, "boxes": list(boxes), "settings": settings,
-                 "anyway": anyway, "warnings": [],
+                 "anyway": anyway, "warnings": [], "asked_at": time.time(),   # its start: pending order (lb_window)
                  "state": RUNNING, "step": None, "phase": {"name": "preparing", "said": "preparing"}, "error": ""}
         self.save(name, state)
         self._run(name, state)

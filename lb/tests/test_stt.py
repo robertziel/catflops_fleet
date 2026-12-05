@@ -248,7 +248,7 @@ def _snap(*backends) -> Snapshot:
 
 
 PAIR_HEAD = Backend(kind=CLUSTER, url="http://pair:8100", live=True, served_models=("Qwen/Qwen3.8-27B",),
-                    depth_known=True, cluster="pair")
+                    depth_known=True, cluster="pair", max_model_len=131072)
 STT_HEAD = Backend(kind=CLUSTER, url="http://stt:8000", live=True, served_models=("openai/whisper-large-v3-turbo",),
                    depth_known=True, cluster="stt")
 
@@ -388,7 +388,7 @@ def stt_live(tmp_path):
                   broker_enabled=False, cluster_hold_s=0.0)
     hub = Hub(cfg)
     for name, head in (("pair", pair), ("stt", stt)):
-        hub.update_backend(head.url, live=True, served_models=tuple(head.served), max_model_len=4096,
+        hub.update_backend(head.url, live=True, served_models=tuple(head.served), max_model_len=131072,
                            depth_known=True)
         hub.set_cluster({**hub.cluster_views[name], **HELD}, name)
     proxy = Proxy(cfg, hub)
@@ -469,7 +469,7 @@ def two_speech_live(tmp_path):
                   broker_enabled=False, cluster_hold_s=0.0)
     hub = Hub(cfg)
     for name, head in (("pair", pair), ("stt", stt), ("speech", speech)):
-        hub.update_backend(head.url, live=True, served_models=tuple(head.served), max_model_len=4096,
+        hub.update_backend(head.url, live=True, served_models=tuple(head.served), max_model_len=131072,
                            depth_known=True)
         hub.set_cluster({**hub.cluster_views[name], **HELD}, name)
     proxy = Proxy(cfg, hub)

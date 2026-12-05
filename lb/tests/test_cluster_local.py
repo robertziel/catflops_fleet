@@ -53,7 +53,7 @@ boxes:
       - {{index: 1, type: rtx5090, serves: true}}
 servers:
   node:
-    load_balancer: chat
+    load_balancer: none               # DETACHED: its window is its own (lb_window.py) — these pin a node's own settings
     control: local
     protocols: [anthropic_messages, openai_chat]
     model: {TWIN}
@@ -68,7 +68,7 @@ servers:
       choices: [{TWIN}, {ORIGINAL}]
     boxes: [node-a]
 load_balancers:
-  chat: {{port: none, task: chat, default: true, names: [], loose: [node]}}
+  chat: {{port: none, task: chat, default: true, names: [], loose: []}}
 """
 #: vLLM's own start, as its log prints it (the pair's reader, cluster_startup.read_startup, parses these words).
 START_LOG = ("INFO 10-11 20:00:01 [core.py:73] Initializing a V1 LLM engine with config: model='/models/M'\n"
@@ -81,10 +81,12 @@ class Local:
     a second Local over the same `tmp_path` and `clock` is the same LB restarted."""
 
     def __init__(self, tmp_path, answer: dict, *, listening: bool = True, fleet: str = FLEET, record: bool = False,
-                 clock: Clock | None = None) -> None:
+                 clock: Clock | None = None, name: str | None = None) -> None:
+        # `name`: the node's server name, for a fleet that declares more than one server
         self.perf_dir = str(tmp_path / "perf")
         self.cfg = Config(endpoint_bind="", cluster_hosts=(ClusterHost("node-a-gpu", "node-a"),), cluster_url=NODE,
                           cluster_control="local", fleet=parse_fleet(fleet, "fleet.yml"), probe_interval_s=0,
+                          **({"cluster_name": name} if name else {}),
                           cluster_state_path=str(tmp_path / "cluster.json"), listen_host="127.0.0.1", listen_port=0,
                           perf_dir=self.perf_dir)
         # The LB's per-server view (`Config.for_cluster`, as `Hub` builds it): its switch and node dir are

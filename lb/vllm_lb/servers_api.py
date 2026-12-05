@@ -500,7 +500,61 @@ class ServersApi:
         route = self._route(plan["recipe"], load_balancer)
         if not isinstance(route, (str, type(None))):
             return route
-        return self._launch(h, plan, route, settings, label)
+        with self.proxy._window_lock:
+            refused, settings, _ = self._window_settings([plan], route, settings)
+            if refused is not None:
+                return refused
+            # its start is on its way up from here: its job file (provisioning) or its switch's stored wish holds the
+            # window for the next start (Proxy._pending_by_model)
+            out = self._launch(h, plan, route, settings[0], label)
+            if out[0] == 201:
+                self.proxy._reconcile()         # a drop onto a model with nothing live records its window now
+            return out
+
+    def _window_settings(self, plans: list[dict], route: str | None, settings: dict | None
+                         ) -> tuple[tuple[int, dict] | None, list[dict | None], int | None]:
+        """THE WINDOW A DROP RUNS AT (lb_window.py), asked under the proxy's `_window_lock` BEFORE anything is written —
+        (refusal or None, each plan's switch settings, the window). The load balancer it joins (`route`) holds one: the
+        established window of its live servers (or a start still booting); else the first place's own (its recipe
+        target's — or the `settings` a move carries). Each place is asked whether it can hold it (the model's max, the
+        recipe's tested max, the engine's fit) and starts AT it — the drop is the operator's scale onto that load
+        balancer, so the window is stated in its switch settings, never put in later. Refused 409: a place that cannot
+        hold it (`context_window_unfit`, naming server, box, window, who established it, what fits), a move whose own
+        settings name another (`context_window_fixed`), nothing established while a live server's window cannot be
+        known (`context_window_unknown`)."""
+        from vllm_lb import lb_window
+        a = (self.proxy._assess_lb(route, plans[0]["recipe"].model) if route
+             else lb_window.Assessment(None))
+        if not a.holds:
+            return None, [settings] * len(plans), None
+        first = plans[0]
+        own = (settings or {}).get("max_model_len")
+        refused = lb_window.start_refusal(first["name"], route, a, own, "the settings this move carries")
+        if refused is not None:
+            return (409, {"error": {"type": refused[0], "message": refused[1], "server": first["name"],
+                                    "load_balancer": route,
+                                    **({"context_length": a.window.tokens, "established_by": a.window.server}
+                                       if a.window else {"unknown": [list(u) for u in a.unknown]})}}), [], None
+        tokens = a.window.tokens if a.window is not None else (
+            own or lb_window.recipe_ceiling(first["recipe"].model, first["target"].key))
+        if tokens is None:
+            return None, [settings] * len(plans), None
+        fleet = self.run.cfg.fleet
+        for plan in plans:
+            try:
+                server = placement.candidate(fleet, plan["name"], plan["recipe"], plan["target"], plan["boxes"],
+                                             fleet.box_groups[plan["p"].group], load_balancer=route,
+                                             catalog=self.proxy.catalog)
+            except ValueError as exc:
+                return (409, {"error": {"type": "placement_refused", "message": str(exc)}}), [], None
+            why = lb_window.recipe_problem(server, route, tokens)
+            if why:
+                by = a.window.server if a.window is not None else plans[0]["name"]
+                return (409, {"error": {"type": lb_window.UNFIT, "message": why, "server": plan["name"],
+                                        "box": "+".join(plan["boxes"]), "load_balancer": route,
+                                        "context_length": tokens, "established_by": by,
+                                        "placement": plan.get("index")}}), [], None
+        return None, [{**(settings or {}), "max_model_len": tokens} for _ in plans], tokens
 
     def _start_many(self, h, recipe_id: str, places: list[dict], load_balancer, *, anyway: bool = False
                     ) -> tuple[int, dict]:
@@ -538,9 +592,21 @@ class ServersApi:
                 "message": "nothing started: " + "; ".join(f"placement {r['placement']} ({r['group']}"
                                                            + (f"/{r['box']}" if r["box"] else "") + f"): {r['message']}"
                                                            for r in refusals)}}
+        with self.proxy._window_lock:
+            # EVERY PLACE HOLDS THE LOAD BALANCER'S WINDOW, or none is started (all or nothing, as the pricing)
+            refused, each, _ = self._window_settings(plans, route, None)
+            if refused is not None:
+                return refused
+            out = self._launch_all(h, plans, route, each)
+            if out[0] == 201:
+                self.proxy._reconcile()
+            return out
+
+    def _launch_all(self, h, plans: list[dict], route, each: list) -> tuple[int, dict]:
+        """Start 2's launches, all or nothing (see `_start_many`)."""
         started = []
-        for plan in plans:
-            status, answer = self._launch(h, plan, route, None, None)
+        for plan, settings in zip(plans, each):
+            status, answer = self._launch(h, plan, route, settings, None)
             if status != 201:
                 for name in started:            # ALL OR NOTHING: what this POST started is taken back
                     self._take_back(name)

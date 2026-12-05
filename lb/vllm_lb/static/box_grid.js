@@ -150,8 +150,14 @@ function bgRowHead(B, row, boxes, backends) {
   rs.forEach((s) => {
     if (!s.load_balancer || lbs.some((l) => l.name === s.load_balancer)) return;
     const l = fbLbs(B).find((x) => x.name === s.load_balancer);
-    lbs.push(l ? { name: l.name, task: l.task || null, default: !!l.default, port: l.endpoint && l.endpoint.port != null ? l.endpoint.port : null, known: true, col: fbLbCol(B, l.name) }
-      : { name: s.load_balancer, task: null, default: false, port: null, known: false, col: 'var(--ink-faint)' });
+    // THIS ROW'S WINDOW ON THAT LOAD BALANCER (lb_window.py: per load balancer AND model — a row is one model): the
+    // (load balancer, model)'s, as its servers' views carry it (`window.model_window`); null = none established
+    const mw = (rs.map((x) => x.window).find((w) => w && w.load_balancer === s.load_balancer && w.model_window) || {}).model_window || null;
+    lbs.push(l ? { name: l.name, task: l.task || null, default: !!l.default, port: l.endpoint && l.endpoint.port != null ? l.endpoint.port : null, known: true, col: fbLbCol(B, l.name),
+      ctx: mw && typeof mw.context_length === 'number' ? mw.context_length : null,
+      ctxBy: mw ? mw.server || null : null, ctxWhy: mw ? mw.why || '' : '', ctxPending: !!(mw && mw.pending),
+      ctxModel: mw ? mw.model || null : null, ctxMax: mw && typeof mw.max === 'number' ? mw.max : null, ctxErr: mw ? mw.records_error || '' : '' }
+      : { name: s.load_balancer, task: null, default: false, port: null, known: false, col: 'var(--ink-faint)', ctx: null, ctxBy: null, ctxWhy: '', ctxPending: false, ctxModel: null, ctxMax: null, ctxErr: '' });
   });
   const serving = rs.filter((s) => FB_ON.includes((s.phase || {}).name));
   const live = serving.map((s) => ({ s, b: (Array.isArray(backends) ? backends : []).find((x) => x.server === s.name && x.live) }))
@@ -184,7 +190,7 @@ function bgRowHead(B, row, boxes, backends) {
 // ── markup (pure) ────────────────────────────────────────────────────────────────────────────────
 
 /** A load balancer as the header says it: "chat · default · :8020" (the dot its colour on the board, fbLbCol). */
-const bgLbWords = (l) => `${l.name}${l.known ? '' : ' (not on the board)'}${l.default ? ' · default' : ''}${l.port != null ? ` · :${l.port}` : ''}`;
+const bgLbWords = (l) => `${l.ctxErr ? 'windows file unreadable ⚠ · ' : ''}${l.name}${l.known ? '' : ' (not on the board)'}${l.default ? ' · default' : ''}${l.port != null ? ` · :${l.port}` : ''}${l.ctx != null ? ` · ${l.ctx.toLocaleString('en-US')} ctx${l.ctxPending ? ' (starting)' : ''}${l.ctxWhy && !l.ctxPending ? ' ⚠' : ''}` : l.known && l.task === 'chat' ? ' · no window yet' : ''}`;
 
 /** THE DEFAULT-MODEL CONTROL of one load balancer in a row head (`d`: one of bgRowHead's `defaults`; `mid` the row's
  *  model id): "Default ★" where this row's model is the tag (a click clears it), "Make default" otherwise (a click tags
@@ -215,12 +221,41 @@ function bgDefaultHtml(d, mid) {
   return `${orphan}<button class="bg-btn bg-default" type="button" data-bg="default" data-lb="${bgE(d.lb)}" data-v="${bgE(mid)}" title="${bgE(tip)}">Make default</button>`;
 }
 
+/** THE (LOAD BALANCER, MODEL)'s WINDOW CONTROL (lb_window.py, review 4): "window" on the row head of each chat load
+ *  balancer the row answers on — open (`bgState.win`), a number field (at most the model's max, `ctxMax`) and Set: one
+ *  admin POST (/lb/load-balancers/<lb>/window), the bar naming who is held out now. No dialog; the hover says it. */
+function bgWindowHtml(l) {
+  if (!l.known || l.task !== 'chat' || !l.ctxModel || l.ctxErr) return '';
+  const key = `${l.name}\t${l.ctxModel}`;
+  const now = l.ctx != null ? l.ctx.toLocaleString('en-US') : 'none';
+  if (bgState.win !== key) {
+    return `<button class="bg-btn bg-win" type="button" data-bg="winedit" data-lb="${bgE(l.name)}" data-m="${bgE(l.ctxModel)}" title="${bgE(
+      `set load balancer ${l.name}'s context window for ${l.ctxModel} (now ${now}${l.ctxMax != null ? `; at most ${l.ctxMax.toLocaleString('en-US')}, its max_model_len` : ''}) — every server of it is held to it; those serving another are held out`)}">window</button>`;
+  }
+  return `<span class="bg-win-edit"><input class="bg-win-n" type="number" min="1"${l.ctxMax != null ? ` max="${l.ctxMax}"` : ''} value="${l.ctx != null ? l.ctx : ''}" aria-label="${bgE(`${l.name} window for ${l.ctxModel}, tokens`)}">`
+    + `<button class="bg-btn" type="button" data-bg="winset" data-lb="${bgE(l.name)}" data-m="${bgE(l.ctxModel)}"${l.ctxMax != null ? ` data-max="${l.ctxMax}"` : ''} title="${bgE(`set ${l.name}'s window for ${l.ctxModel} to this many tokens`)}">Set</button>`
+    + `<button class="bg-btn" type="button" data-bg="winedit" data-lb="${bgE(l.name)}" data-m="${bgE(l.ctxModel)}" title="close">×</button></span>`;
+}
+
+/** Why `text` is no window to set for a model whose max is `max` ("" = it is one): said in the bar, nothing sent. */
+function bgWindowCheck(text, max) {
+  const n = Number(text);
+  if (!Number.isInteger(n) || n <= 0) return 'the window is a positive whole number of tokens';
+  if (typeof max === 'number' && n > max) return `${n.toLocaleString('en-US')} is above this model's max_model_len, ${max.toLocaleString('en-US')}`;
+  return '';
+}
+
+/** What the bar says after a set: the window, and who is held out now (the answer's `held_out`). */
+const bgWindowSaid = (d, n) => (j) => `${d.lb}: window for ${d.m} set to ${n.toLocaleString('en-US')}`
+  + ((j && j.held_out && j.held_out.length) ? ` · held out now: ${j.held_out.map((x) => `${x.server} (${x.serves == null ? 'unknown' : x.serves.toLocaleString('en-US')})`).join(', ')}` : ' · nobody held out');
+
 /** THE HEADER'S MARKUP for row `ri` (`h`: bgRowHead). Figures only where measured; the +1 a plain button (no dialog). */
 function bgHeadHtml(h, ri) {
   const lbs = h.lbs.map((l) => `<span class="bg-head-lb" title="${bgE(l.known ? `answers on load balancer ${l.name}${l.default
-    ? ` — the default for ${fbTask(l.task)} requests` : ''}${l.port != null ? `, its own port ${l.port}` : ', no port of its own'}` : `load balancer ${l.name} is not on the board`)}">`
+    ? ` — the default for ${fbTask(l.task)} requests` : ''}${l.port != null ? `, its own port ${l.port}` : ', no port of its own'}${l.ctx != null ? `; every server of this model on it runs a ${l.ctx.toLocaleString('en-US')}-token context window, ${l.ctxPending ? `held by ${l.ctxBy}, a start on its way up` : `as ${l.ctxBy} reports it`}${l.ctxWhy && !l.ctxPending ? ` — ${l.ctxWhy}` : ''}` : l.task === 'chat' ? `; no window yet: ${l.ctxWhy || 'nothing on it is live — the first to serve sets it'}` : ''}` : `load balancer ${l.name} is not on the board`)}">`
     + `<i class="bg-lb-dot" style="background:${bgE(l.col)}" aria-hidden="true"></i>${bgE(bgLbWords(l))}</span>`).join('')
     + (h.unrouted ? `<span class="bg-head-lb bg-head-none" title="a server on no load balancer takes no request">${h.unrouted} on no load balancer</span>` : '')
+    + h.lbs.map(bgWindowHtml).join('')
     + (h.defaults || []).map((d) => bgDefaultHtml(d, h.mid)).join('');
   const reps = h.of ? `<span class="bg-head-reps${h.up ? '' : ' bg-head-zero'}" title="replicas serving, of this model's servers on these boxes">${h.up} of ${h.of} serving</span>` : '';
   const f = h.figs;
@@ -266,6 +301,36 @@ function bgStopActs(s) {
   return `<span class="bg-acts">${unload}${force}</span>`;
 }
 
+/** Whether server `s` serves a window other than its load balancer's (board `window.problem`, lb_window.py): live, but
+ *  not routed to — the grid draws its pill with the reason, not an engine card that looks like it takes requests. */
+const bgOffWindow = (s) => !!(s && s.window && s.window.problem);
+/** Why stopped server `s` could not start at its (load balancer, model)'s window — its own window differs (board
+ *  `window.fixed`, the refusal's words) or it cannot hold it (`window.unfit`) — "" when it
+ *  could: said on its pill and as Start's hover hint before anyone presses it (the Start is refused 409 the same way). */
+const bgUnfit = (s) => (s && s.window && (s.window.fixed || s.window.unfit)) || '';
+
+/** LIVE OFF ITS (load balancer, model)'s WINDOW and this gateway's to start (not a broker's): "Restart at W", the
+ *  operator's explicit choice — a plain Restart would bring it back at its own window, refused 409 the same way. */
+function bgRestartAt(s) {
+  const w = s.window || {};
+  if (!bgOffWindow(s) || s.control === 'broker' || typeof w.context_length !== 'number' || w.unfit) return '';
+  const n = w.context_length.toLocaleString('en-US');
+  return `<button class="bg-btn" type="button" data-bg="restartat" data-v="${bgE(s.name)}" data-w="${w.context_length}" title="${bgE(`restart ${s.name} with max_model_len ${n}, the window ${w.established_by || 'its load balancer'} established for this model — it drains, then comes back at ${n}; its stored settings become ${n}`)}">Restart at ${bgE(n)}</button>`;
+}
+
+/** "SET WINDOW TO W" (lb_window.py, review 3): the operator's explicit, labelled move of the (load balancer, model)'s
+ *  RECORDED window to the one this server runs — live off it (`serves`), or stopped with its own refused (`own`). One
+ *  admin POST, said in the bar; never a dialog. Not from a broker's server (its window is the broker's). */
+function bgSetWindow(s) {
+  const w = s.window || {};
+  if (s.control === 'broker' || !w.load_balancer || !w.model) return '';
+  const to = bgOffWindow(s) && typeof w.serves === 'number' ? w.serves
+    : (w.fixed && typeof w.own === 'number' ? w.own : null);
+  if (to === null || to === w.context_length) return '';
+  const n = to.toLocaleString('en-US');
+  return `<button class="bg-btn" type="button" data-bg="setwindow" data-lb="${bgE(w.load_balancer)}" data-m="${bgE(w.model)}" data-w="${to}" title="${bgE(`set load balancer ${w.load_balancer}'s window for ${w.model} to ${n} (now ${typeof w.context_length === 'number' ? w.context_length.toLocaleString('en-US') : 'none'}) — every server of it is held to ${n} from now on; those serving another are held out`)}">Set window to ${bgE(n)}</button>`;
+}
+
 /** Whether server `s` is serving by the board's phase — the grid draws its engine card only then. */
 function bgServing(s) {
   return fbPhase(s, fbNow()).cls === 'serving';
@@ -278,13 +343,22 @@ function bgServing(s) {
 function bgServerPill(B, s, setup) {
   const ph = fbPhase(s, fbNow());
   const can = s.can_stop !== false;
+  const unfit = ph.cls === 'stopped' ? bgUnfit(s) : '';
   const start = ph.cls === 'stopped' && !s.removing_at
-    ? `<button class="bg-btn" type="button" data-bg="start" data-v="${bgE(s.name)}"${can ? '' : ` disabled title="${bgE(s.stop_reason || '')}"`}>Start</button>` : '';
+    ? `<button class="bg-btn" type="button" data-bg="start" data-v="${bgE(s.name)}"${!can ? ` disabled title="${bgE(s.stop_reason || '')}"` : unfit ? ` title="${bgE(unfit)}"` : ''}>Start</button>` : '';
+  // ITS OWN WINDOW DIFFERS (board `window.fixed`): beside Start, the explicit choice — start it at the window, labelled
+  const w = s.window || {};
+  const at = start && can && w.fixed && typeof w.context_length === 'number' && !w.unfit
+    ? `<button class="bg-btn" type="button" data-bg="startat" data-v="${bgE(s.name)}" data-w="${w.context_length}" title="${bgE(`start ${s.name} with max_model_len ${w.context_length.toLocaleString('en-US')} — ${w.pending ? 'the window a start on its way up holds' : `the window ${w.established_by || 'its load balancer'} established`} for this model — its stored settings become ${w.context_length.toLocaleString('en-US')} (the operator's choice, said here)`)}">Start at ${bgE(w.context_length.toLocaleString('en-US'))}</button>` : '';
   return `<div class="bg-pill bg-ph-${bgE(ph.mark)}"><i class="rr-dot rr-${bgE(ph.mark)}" aria-hidden="true"></i>`
     // with its reason drawn whole below, the line says the phase's word alone (not the reason twice)
     + `<b>${bgE(s.label || s.name)}</b><span class="bg-state" title="${bgE(ph.text)}">${bgE(ph.cls !== 'stopped' && (s.phase || {}).reason ? (s.phase.name || ph.word) : ph.text)}</span>`
-    + start + bgStopActs(s)
+    + start + at + bgRestartAt(s) + bgSetWindow(s) + bgStopActs(s)
     + (ph.cls !== 'stopped' && (s.phase || {}).reason ? `<p class="bg-why${ph.cls === 'failed' ? ' bg-bad' : ''}">${bgE(s.phase.reason)}</p>` : '')
+    // OFF ITS LOAD BALANCER'S WINDOW (lb_window.py): live, and not routed to — the routing refusal's words, both numbers
+    + (bgOffWindow(s) ? `<p class="bg-why bg-bad">${bgE(s.window.problem)}</p>` : '')
+    // CANNOT HOLD ITS LOAD BALANCER'S WINDOW (lb_window.py): said before anyone presses Start
+    + (unfit ? `<p class="bg-why bg-bad">${bgE(unfit)}</p>` : '')
     + '</div>' + (setup ? `<div class="bg-pill-setup">${setup}</div>` : '');
 }
 
@@ -440,7 +514,7 @@ function bgModalHtml(B, box, q) {
 
 //: `settings`: the server whose settings editor is open in its grid cell (`bgSettingsToggle`), or null — kept across
 //: repaints, like a queue's open state.
-const bgState = { box: null, q: '', busy: false, settings: null };
+const bgState = { box: null, q: '', busy: false, settings: null, win: null };
 
 /* ── THE SETTINGS EDITOR IN A CELL (operator 2026-12-05: "include setup, default but allow change all params like max
  *  concurrency etc. as it used to work in previous version but adjusted to new layout") ─────────────────────────────
@@ -608,6 +682,26 @@ function bgAct(act, d) {
   if (act === 'undefault') return fbSend('POST', `/lb/load-balancers/${encodeURIComponent(d.lb)}/default-model/clear`, {}, `${d.lb}: default tag cleared · its loose order decides`);
   const srv = `/lb/servers/${encodeURIComponent(d.v)}`;
   if (act === 'start') return fbSend('POST', srv, { enabled: true }, `${d.v} starting`);
+  // THE OPERATOR'S OWN "Start at W" (lb_window.py): a server whose own window differs from its (load balancer, model)'s
+  // is started at that window only by this labelled click — never sent in silence by Start
+  if (act === 'restartat') return fbSend('POST', srv, { enabled: true, restart: true, max_model_len: Number(d.w) }, `${d.v} restarting at ${Number(d.w).toLocaleString('en-US')}`);
+  // THE OPERATOR SETS THE (load balancer, model)'s WINDOW (lb_window.py): one admin POST, said in the bar
+  if (act === 'setwindow') return fbSend('POST', `/lb/load-balancers/${encodeURIComponent(d.lb)}/window`, { model: d.m, context_length: Number(d.w) }, bgWindowSaid(d, Number(d.w)));
+  if (act === 'winedit') {
+    const key = `${d.lb}\t${d.m}`;
+    bgState.win = bgState.win === key ? null : key;
+    if (typeof renderStatus === 'function' && typeof lastStatus !== 'undefined' && lastStatus) renderStatus(lastStatus);
+    return undefined;
+  }
+  if (act === 'winset') {
+    const host = typeof document !== 'undefined' && document.querySelector ? document.querySelector('.bg-win-edit .bg-win-n') : null;
+    const text = host ? host.value : '';
+    const bad = bgWindowCheck(text, d.max != null ? Number(d.max) : null);
+    if (bad) return fbSay(bad, true);
+    bgState.win = null;
+    return fbSend('POST', `/lb/load-balancers/${encodeURIComponent(d.lb)}/window`, { model: d.m, context_length: Number(text) }, bgWindowSaid(d, Number(text)));
+  }
+  if (act === 'startat') return fbSend('POST', srv, { enabled: true, max_model_len: Number(d.w) }, `${d.v} starting at ${Number(d.w).toLocaleString('en-US')}`);
   // the board's own retry (fleet_board.js `fbAct` 'retry': POST /lb/servers/<name>/retry) — one write, not a second copy
   if (act === 'retry') return fbAct('retry', { id: d.v });
   if (act === 'stop') return fbSend('POST', srv, { enabled: false }, `${d.v} unloading · requests in flight finish first`);

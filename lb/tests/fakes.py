@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class FakeBackend:
-    def __init__(self, *, kind: str = "vllm", served=("qwen3.8:latest",), max_model_len=4096,
+    def __init__(self, *, kind: str = "vllm", served=("qwen3.8:latest",), max_model_len=131072,
                  port: int = 0):
         self.kind = kind
         self.served = list(served)

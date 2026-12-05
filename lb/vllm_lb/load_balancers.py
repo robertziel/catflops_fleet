@@ -55,6 +55,8 @@ from vllm_lb import protocols as protocol_words
 NAMED, LOOSE = "named", "loose"
 #: The tasks a load balancer may route (catalog.TASKS, by their protocols).
 TASKS = tuple(protocol_words.OF_TASK)
+#: The task whose servers hold one context window per load balancer (lb_window.py): a conversation is spread over them.
+CHAT = "chat"
 #: A claimed name: an exact model name, or a prefix ending in ONE trailing `*`.
 _NAME = re.compile(r"[^\s*]+\*?")
 #: THE DEFAULT ALIAS: the model id a client names for "this gateway's default" (default_model.py) — listed in /v1/models
@@ -159,6 +161,25 @@ class Candidate:
     #: name). While there is one, THOSE are its names — a turn naming that model waits for it, and the names it
     #: listed before (another model's) are nobody's.
     coming: tuple[str, ...] = ()
+    #: THE WINDOW IT SERVES NOW (its /v1/models `max_model_len`, served_window.py): None = not determinable. A live
+    #: server whose window is not its load balancer's ESTABLISHED one (`established`) is not routed to by it.
+    window: int | None = None
+    #: WHEN ITS ENGINE STARTED (epoch s): its own process start off /metrics (`process_start_time_seconds`), else the
+    #: start its server's view records (the pair's head container, an observed node's engine) — a fact of the server,
+    #: so a probe that misses once or a gateway restart never reorders it; None = no start known (sorted after every
+    #: known one, then by name). Lower = longer serving: what makes a (load balancer, model)'s window the incumbents'.
+    since: float | None = None
+    #: WHY ITS WINDOW IS UNKNOWN (served_window.py `window_why`) — said wherever the unknown window holds it out.
+    window_why: str = ""
+    #: A CLASSIC SERVER (control: broker): its window is its external owner's — it never establishes a load
+    #: balancer's window (an owner relaunching it at another size must not move the window under every replica).
+    broker: bool = False
+    #: THE MODEL IT SERVES, canonical (router: its catalog row's id, else the catalog row its served name is, else that
+    #: name) — the key its (load balancer, model) window is recorded under; None = nothing served.
+    model: str | None = None
+    #: OBSERVED by this gateway's run — probed at least once (Backend.last_probe_at). False right after a boot: what it
+    #: serves is not known yet, so the window keeper never reads its silence as "gone" (lb_window.reconcile).
+    probed: bool = True
 
     def serves(self, model: str | None) -> bool:
         """THE ONE NAME RESOLUTION: is `model` this server's — one of the names its /v1/models lists (its last word,
@@ -277,6 +298,143 @@ def check(table: Table, source: str = "load balancers") -> Table:
     return table
 
 
+@dataclass(frozen=True)
+class Window:
+    """A (load balancer, model)'s WINDOW (lb_window.py): `tokens`, established by `server`."""
+
+    tokens: int
+    server: str
+    #: its holder's place in the order (`order_key`) — carried, so a comparison never looks the holder up again by
+    #: name (classic servers share host labels; ssh servers can share a URL). Not part of equality.
+    rank: tuple | None = field(default=None, compare=False)
+    #: HOW IT WAS SET, for a RECORDED window (lb_window.WindowRecords): `served` (its first server served it), `start`
+    #: (a start onto a model with none live set it), `operator` (the explicit "Set window"); None = derived, not
+    #: recorded. `at`: when (epoch s). Not part of equality.
+    how: str | None = field(default=None, compare=False)
+    at: float | None = field(default=None, compare=False)
+
+
+def model_key(name: str) -> str:
+    """THE MODEL a name stands for, as the window groups servers: a catalog ref without its variant (`<id>@uncensored`
+    and `<id>` are the same model — the same weights family, one window), a served name as it is."""
+    return name.split("@", 1)[0]
+
+
+def models_of(c: Candidate) -> frozenset[str]:
+    """Every model `c` serves now, by `model_key`: its canonical model, the catalog rows it runs, the names it lists."""
+    return frozenset(model_key(n) for n in (*((c.model,) if c.model else ()), *c.rows, *c.served))
+
+
+def primary_model(c: Candidate) -> str | None:
+    """THE ONE MODEL `c` is shown and recorded under: its canonical model, else its first row, else its first name."""
+    first = c.model or (c.rows[0] if c.rows else (c.served[0] if c.served else None))
+    return model_key(first) if first else None
+
+
+def order_key(c: Candidate) -> tuple:
+    """THE ONE ORDER of a (load balancer, model)'s live servers — longest-serving first: the engine's own start
+    (`Candidate.since`; none known last), then the name. Every window rule ranks by this, and only this."""
+    return (c.since is None, c.since or 0.0, c.server)
+
+
+def _ranked(table, lb, candidates, model, without) -> list[Candidate]:
+    return sorted(_own_live(table, lb, candidates, without, model), key=order_key)
+
+
+def established(table: "Table", lb: str | None, candidates: Iterable[Candidate], model: str | None, *,
+                without: str | None = None) -> Window | None:
+    """THE WINDOW LOAD BALANCER `lb` HOLDS ITS SERVERS OF `model` TO — derived, never configured (operator 2026-12-05:
+    "load balancer model has always same context"; "Can't we use context from API based on model loaded?"). PER
+    (LOAD BALANCER, MODEL): a request naming a model reaches only that model's servers, so two models on one load
+    balancer never share a conversation, and each holds its own window (the default model's is what unnamed traffic
+    gets). The window of its LONGEST-SERVING live server of that model (`order_key`: the engine's own start, then the
+    name — a probe blip or a gateway restart never reorders it), as served_window.py resolves it (its /v1/models
+    `max_model_len`; TensorFold, which lists none, its launch's). Never a broker's server (`Candidate.broker`: fleet
+    `control: broker`) — an observed one (`control: none`) counts: this gateway routes it as its own. THE SENIOR'S
+    WINDOW OR NONE: while the longest-serving one's window cannot be known, the window IS unknown — a junior never
+    takes it over; `unknown` names it. None also for a load balancer of another task, no model, or nothing live.
+    WHAT THE KEEPER RECORDS when none is recorded (lb_window.reconcile) — the record, not this, holds the servers once
+    set (`held`). `without`: that server left out."""
+    up = _ranked(table, lb, candidates, model, without)
+    if not up or up[0].window is None:
+        return None
+    return Window(up[0].window, up[0].server, order_key(up[0]))
+
+
+def held(table: "Table", lb: str | None, candidates: Iterable[Candidate], model: str | None,
+         records: Mapping | None = None, *, without: str | None = None) -> Window | None:
+    """THE WINDOW (load balancer `lb`, `model`) HOLDS ITS SERVERS TO: its RECORD (lb_window.WindowRecords — sticky: a
+    holder's restart, crash, probe blip or this gateway's restart never moves it), else — none recorded yet — the
+    window its longest-serving live server serves (`established`), which the keeper records next."""
+    rec = (records or {}).get((lb, model_key(model))) if model else None
+    return rec if rec is not None else established(table, lb, candidates, model, without=without)
+
+
+def held_like(table: "Table", lb: str | None, candidates: Iterable[Candidate], c: Candidate,
+              records: Mapping | None = None) -> list[Window]:
+    """The windows candidate `c` is held to: one per model it serves (a server listing two names shares a
+    conversation with each's servers) — it must serve EACH (`off_window` against every one)."""
+    return [w for m in sorted(models_of(c)) if (w := held(table, lb, candidates, m, records)) is not None]
+
+
+def disagreement(table: "Table", lb: str | None, candidates: Iterable[Candidate], model: str | None,
+                 records: Mapping | None = None) -> str:
+    """Why the known-window servers of (`lb`, `model`) are held out while none is recorded and the longest-serving
+    one's window cannot be known: they disagree with each other — routing one of them would pick a window no rule
+    chose. "" when a window is recorded or established, nothing is unknown, or they all agree."""
+    if held(table, lb, candidates, model, records) is not None or not unknown(table, lb, candidates, model):
+        return ""
+    known = [c for c in _own_live(table, lb, candidates, None, model) if c.window is not None]
+    if len({c.window for c in known}) < 2:
+        return ""
+    blind = ", ".join(n for n, _ in unknown(table, lb, candidates, model))
+    return (f"load balancer {lb}'s window for {model_key(model)} cannot be known ({blind}, serving longest, states "
+            f"none) and its other servers disagree ({', '.join(f'{c.server} {c.window:,}' for c in known)}): none of "
+            f"them routed until it is known, or a window is set")
+
+
+def unknown(table: "Table", lb: str | None, candidates: Iterable[Candidate], model: str | None, *,
+            without: str | None = None) -> tuple[tuple[str, str], ...]:
+    """(server, why) of the live servers of (`lb`, `model`) this gateway starts whose window cannot be known (served_window
+    .py's own why) and that rank BEFORE the first known one — they keep the window unknown (`established` is None), so
+    nothing of that model may start onto `lb` until they are readable or stopped. () when the senior's is known."""
+    out = []
+    for c in _ranked(table, lb, candidates, model, without):
+        if c.window is not None:
+            break
+        out.append((c.server, c.window_why or "its window is not known"))
+    return tuple(out)
+
+
+def _own_live(table: "Table", lb: str | None, candidates: Iterable[Candidate], without: str | None,
+              model: str | None) -> list[Candidate]:
+    rule = table.load_balancers.get(lb) if lb is not None else None
+    if rule is None or rule.task != CHAT or model is None:
+        return []
+    key = model_key(model)
+    return [c for c in candidates if c.live and not c.broker and c.server != without and key in models_of(c)
+            and (s := table.servers.get(c.server)) is not None and s.load_balancer == lb]
+
+
+def off_window(lb: str | None, held: Window | None, c: Candidate, task: str = CHAT) -> str:
+    """Why live candidate `c` is not routed to by its load balancer `lb` (of `task`), whose established window is
+    `held` — it serves another window, or one that cannot be known while the others' is established — "" when it is
+    routed to (or is down: a server not answering serves no window yet; or nothing is established: no window to hold
+    it to). NEVER "route anyway": a conversation sized to the load balancer's window fails on a smaller one. The way
+    back is said for who owns the server: this gateway (start it again) or the broker (change it there, or detach)."""
+    if lb is None or task != CHAT or not c.live or held is None:
+        return ""
+    if c.window == held.tokens:
+        return ""
+    said = (f"a {c.window:,}-token window" if c.window is not None
+            else f"a window that cannot be known ({c.window_why or 'served_window states none'})")
+    back = (f"its window is the broker's (control: broker) — relaunch it at {held.tokens:,} there, or detach it from "
+            f"{lb}" if c.broker else f"start it at {held.tokens:,} (the grid's \"Start at {held.tokens:,}\", or the settings "
+            f"editor)")
+    return (f"{c.server} serves {said}, and load balancer {lb}'s is {held.tokens:,} (established by {held.server}): "
+            f"not routed to — {back}")
+
+
 def _live_names(cands: Iterable[Candidate]) -> str:
     live = sorted({m for c in cands if c.live for m in c.served})
     return ", ".join(live) if live else "nothing"
@@ -284,7 +442,8 @@ def _live_names(cands: Iterable[Candidate]) -> str:
 
 def resolve(table: Table, candidates: Iterable[Candidate], *, task: str, model: str | None,
             protocol: str | None = None, exact: bool = False, path: str | None = None,
-            lb: str | None = None, tags: Mapping[str, str] | None = None, tag_error: bool = False) -> Route:
+            lb: str | None = None, tags: Mapping[str, str] | None = None, tag_error: bool = False,
+            records: Mapping | None = None) -> Route:
     """Who may answer a request of `task` naming `model` over `protocol` (None: a path of none), given what each
     server serves now (`candidates`). `exact`: served as named or not at all (a member's turn). `path`: the path
     asked, for a refusal's words (None: the protocol's first).
@@ -318,6 +477,22 @@ def resolve(table: Table, candidates: Iterable[Candidate], *, task: str, model: 
                 f"balancer's port, or to the gateway's main port"))
     everyone = [c for c in candidates
                 if (s := table.servers.get(c.server)) is not None and s.task == task and s.load_balancer is not None]
+    # OFF ITS LOAD BALANCER'S WINDOW (`off_window`): out of every route, said in each refusal — never routed anyway.
+    # EACH SERVER IS HELD TO ITS (load balancer, model)'s window — the RECORD (`records`, lb_window.py), else the
+    # longest-serving's — for each model it serves; and while none can be known and its servers disagree, none of them
+    def off(c) -> str:
+        if task != CHAT:
+            return ""
+        lb_ = lb_of(c)
+        for w in held_like(table, lb_, everyone, c, records):
+            if (why := off_window(lb_, w, c, task)):
+                return why
+        if c.live and c.window is not None:
+            return next((d for m in sorted(models_of(c)) if (d := disagreement(table, lb_, everyone, m, records))), "")
+        return ""
+    unfit = {c.server: why for c in everyone if (why := off(c))}
+    everyone = [c for c in everyone if c.server not in unfit]
+    unfit_said = "".join(f"; {why}" for why in unfit.values())
     cands = everyone if scope is None else [c for c in everyone if lb_of(c) == scope.name]
     speaks = lambda c: protocol_words.speaks(c.protocols, protocol)                           # noqa: E731
 
@@ -348,6 +523,7 @@ def resolve(table: Table, candidates: Iterable[Candidate], *, task: str, model: 
     unserved = (f"model {model!r} is not served by any server on this gateway right now; "
                 f"live: {_live_names(cands)}") if scope is None else (
         f"model {model!r} is not served on this endpoint right now; live here: {_live_names(cands)}")
+    unserved += unfit_said
     if exact:
         return Route(NAMED, None, error="model_not_served", message=unserved)
     if scope is not None and model is not None and any(
@@ -385,7 +561,8 @@ def resolve(table: Table, candidates: Iterable[Candidate], *, task: str, model: 
                              default="substitute" if tagged is not None else (
                                  "tag_unreadable" if tag_error else "rule"), tagged=tagged)
             offered += [c.server for c in here if c.server not in offered]
-        return Route(LOOSE, lb.name, tuple(offered), waiting=True, skipped=tuple(skipped), tagged=tagged)
+        return Route(LOOSE, lb.name, tuple(offered), waiting=True, skipped=tuple(skipped), tagged=tagged,
+                     message=unfit_said[2:] if not offered else "")
 
     of_task = table.of_task(task)
     # 2 — a claimed name (on a load balancer's own port: no claim moves it — it is that one's)
