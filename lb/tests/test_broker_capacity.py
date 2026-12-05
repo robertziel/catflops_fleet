@@ -23,7 +23,7 @@ from vllm_lb.scaler import desired_leases
 
 from tests.test_scaler import CFG, NOW, snap
 
-CFGL = Config(lease_workflow="vllm_lb_lease", lease_node_module="system.vllm_lease",
+CFGL = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", lease_workflow="vllm_lb_lease", lease_node_module="system.vllm_lease",
              vllm_boxes=parse_boxes("box-a-gpu=box-a=http://192.0.2.10:8000,"
                                    "box-b-gpu=box-b=http://192.0.2.11:8000"))
 

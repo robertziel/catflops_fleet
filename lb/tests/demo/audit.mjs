@@ -532,10 +532,10 @@ for (const [scr, viewport] of SCREENS) {
       const ev = page.locator('#events-section');
       await page.evaluate(() => scrollTo(0, 0));
       const issues = uxIssues(await ux(page, ev, mobile));
-      // where it stands: directly under the band, over the Cluster
+      // where it stands: directly under the band, over the Fleet section
       const [bandBottom, evTop, clusterTop] = await page.evaluate(() => [document.getElementById('lb-health').getBoundingClientRect().bottom,
         document.getElementById('events-section').getBoundingClientRect().top, document.getElementById('cluster-section').getBoundingClientRect().top]);
-      if (!(evTop >= bandBottom && evTop < clusterTop)) issues.push(`Activity at ${Math.round(evTop)} px: band ends ${Math.round(bandBottom)}, Cluster at ${Math.round(clusterTop)}`);
+      if (!(evTop >= bandBottom && evTop < clusterTop)) issues.push(`Activity at ${Math.round(evTop)} px: band ends ${Math.round(bandBottom)}, Fleet at ${Math.round(clusterTop)}`);
       const exp = page.locator('#events-expand');
       const collapsed = await page.locator('#events-list .ev-row').count();
       if (collapsed !== 3) issues.push(`collapsed Activity shows ${collapsed} rows, 3`);

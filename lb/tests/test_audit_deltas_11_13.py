@@ -57,7 +57,7 @@ def test_a_metrics_failure_does_not_read_as_an_idle_backend():
             return 200, json.dumps({"data": [{"id": "qwen3.8:latest", "max_model_len": 4096}]}).encode()
         raise TimeoutError("metrics timed out")
 
-    f = probe_backend(Backend(kind=VLLM, url="http://box-a:8000"), Config(), now=NOW, get=get)
+    f = probe_backend(Backend(kind=VLLM, url="http://box-a:8000"), Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind=""), now=NOW, get=get)
     assert f["live"] is True, "the engine is up; only its pressure is unknown"
     assert f.get("depth_known") is False, "the LB must know it does not know"
     assert "metrics" in f["last_error"].lower(), f"must be visible in /lb/status: {f['last_error']!r}"
@@ -67,7 +67,7 @@ def test_a_backend_with_unknown_depth_is_not_preferred_over_a_known_idle_one():
     unknown = v("http://box-a:8000")
     unknown.depth_known = False
     s = snap([unknown, idle2()])
-    assert choose(s, Config(vllm_max_depth=1)).url == "http://box-b:8000"
+    assert choose(s, Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", vllm_max_depth=1)).url == "http://box-b:8000"
 
 
 # ── C: concurrent admissions inside one probe interval ─────────────────────────
@@ -76,7 +76,7 @@ def test_requests_already_sent_count_towards_depth():
     """depth is up to probe_interval_s stale and is the primary sort key, so eight concurrent
     turns all picked the same 2-slot server before the next probe."""
     s = snap([v("http://box-a:8000", running=1, inflight=3), idle2()])
-    assert choose(s, Config(vllm_max_depth=1)).url == "http://box-b:8000", \
+    assert choose(s, Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", vllm_max_depth=1)).url == "http://box-b:8000", \
         "three already in flight means the free slot is long gone"
 
 
@@ -85,7 +85,7 @@ def test_requests_already_sent_count_towards_depth():
 def test_an_unleased_vllm_stays_excluded_even_when_it_is_the_deep_tier():
     rogue = v("http://rogue:8000", waiting=9, running=2, label="rogue-gpu", box="rogue")
     s = snap([rogue], leased=())
-    assert choose(s, Config(broker_enabled=True, use_unleased_vllm=False, vllm_max_depth=1)) is None, \
+    assert choose(s, Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", broker_enabled=True, use_unleased_vllm=False, vllm_max_depth=1)) is None, \
         "policy must not be escaped by being overloaded"
 
 
@@ -99,7 +99,7 @@ def stack():
         """vllm on box-a; `other` (if given) a second leased vLLM on box-b."""
         boxes = ((VllmBox("box-a-gpu", "box-a", vllm.url),)
                  + ((VllmBox("box-b-gpu", "box-b", other.url),) if other else ()))
-        cfg = Config(vllm_boxes=boxes, listen_host="127.0.0.1", listen_port=0, connect_timeout_s=2.0, **over)
+        cfg = Config(endpoint_bind="", vllm_boxes=boxes, listen_host="127.0.0.1", listen_port=0, connect_timeout_s=2.0, **over)
         hub = Hub(cfg)
         for b in (x for x in (vllm, other) if x):
             back = hub.backend_for(b.url)
@@ -149,7 +149,7 @@ def test_headers_then_silence_is_an_honest_504_and_is_never_re_sent(stack):
 
 # ── E: the capacity query must be the ENGINE's query ───────────────────────────
 
-CFGL = Config(lease_workflow="vllm_lb_lease", lease_node_module="system.vllm_lease",
+CFGL = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", lease_workflow="vllm_lb_lease", lease_node_module="system.vllm_lease",
              vllm_boxes=parse_boxes("box-a-gpu=box-a=http://192.0.2.10:8000,"
                                    "box-b-gpu=box-b=http://192.0.2.11:8000"))
 

@@ -317,7 +317,7 @@ def stack():
     created = []
 
     def make(v: FakeBackend, *, live: bool = True, depth_known: bool = True, waiting: int = 0, **over):
-        cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", v.url),), 
+        cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", v.url),), 
                      listen_host="127.0.0.1", listen_port=0, connect_timeout_s=2.0,
                      first_byte_timeout_s=30.0, admission_wait_s=0, **over)
         hub = Hub(cfg)

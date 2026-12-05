@@ -41,15 +41,15 @@ services:
       - 'exec nice -n "$$EDGE_NODE_NICE" vllm serve "$$@" $${EDGE_NODE_TOOL_CALL_PARSER:+--enable-auto-tool-choice --tool-call-parser "$$EDGE_NODE_TOOL_CALL_PARSER"} $${EDGE_NODE_MAX_NUM_BATCHED_TOKENS:+--max-num-batched-tokens "$$EDGE_NODE_MAX_NUM_BATCHED_TOKENS"} $${EDGE_NODE_KV_CACHE_MEMORY:+--kv-cache-memory-bytes "$$EDGE_NODE_KV_CACHE_MEMORY"} $${EDGE_NODE_KV_OFFLOAD_RAM_GIB:+--kv-offloading-size "$$EDGE_NODE_KV_OFFLOAD_RAM_GIB" --kv-offloading-backend native} $${EDGE_NODE_REASONING_PARSER:+--reasoning-parser "$$EDGE_NODE_REASONING_PARSER"} $${EDGE_NODE_KV_CACHE_DTYPE:+--kv-cache-dtype "$$EDGE_NODE_KV_CACHE_DTYPE"}'
       - vllm-serve
     command:
-      - "/models/${EDGE_NODE_MODEL:?set in deploy/standalone/.env}"
+      - "/models/${EDGE_NODE_MODEL:?set EDGE_NODE_MODEL in the node's env file (an --env-file of this compose)}"
       - --served-model-name
-      - "${EDGE_NODE_SERVED_NAME:?set in deploy/standalone/.env}"
+      - "${EDGE_NODE_SERVED_NAME:?set EDGE_NODE_SERVED_NAME in the node's env file (an --env-file of this compose)}"
       - --max-model-len
-      - "${EDGE_NODE_MAX_MODEL_LEN:?set in deploy/standalone/.env}"
+      - "${EDGE_NODE_MAX_MODEL_LEN:?set EDGE_NODE_MAX_MODEL_LEN in the node's env file (an --env-file of this compose)}"
       - --max-num-seqs
-      - "${EDGE_NODE_MAX_NUM_SEQS:?set in deploy/standalone/.env}"
+      - "${EDGE_NODE_MAX_NUM_SEQS:?set EDGE_NODE_MAX_NUM_SEQS in the node's env file (an --env-file of this compose)}"
       - --gpu-memory-utilization
-      - "${EDGE_NODE_GPU_MEM_UTIL:?set in deploy/standalone/.env}"
+      - "${EDGE_NODE_GPU_MEM_UTIL:?set EDGE_NODE_GPU_MEM_UTIL in the node's env file (an --env-file of this compose)}"
       # vllm:estimated_*_per_gpu_total stay 0.0 without it, and the panel's COMPUTE / MEMORY BANDWIDTH
       # say "not measuring" — the same switch tp-rank turns on for the pair
       - --enable-mfu-metrics

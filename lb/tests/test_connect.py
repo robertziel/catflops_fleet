@@ -21,51 +21,52 @@ import pytest
 from vllm_lb.config import Config
 from vllm_lb.hub import Hub
 from vllm_lb.proxy import Proxy
+from tests.wiring import WIRING
 
 
 @pytest.mark.parametrize("raw, want", [("127.0.0.1:8010", "127.0.0.1:8010"), (" localhost:18010 ", "localhost:18010"),
                                        ("[::1]:8010", "[::1]:8010"), ("", ""), ("  ", "")])
 def test_the_tunnel_is_the_lbs_host_and_port_or_nothing(raw, want):
-    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_CONNECT_TUNNEL": raw}).connect_tunnel == want
+    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_HW_SECRET": "s" * 40, **WIRING, "LB_CONNECT_TUNNEL": raw}).connect_tunnel == want
 
 
 def test_no_tunnel_is_declared_by_default():
-    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback"}).connect_tunnel == ""
-    assert Config().connect_tunnel == ""
+    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_HW_SECRET": "s" * 40, **WIRING}).connect_tunnel == ""
+    assert Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="").connect_tunnel == ""
 
 
 @pytest.mark.parametrize("raw", ["8010", "127.0.0.1:", ":8010", "127.0.0.1:abc", "127.0.0.1:0", "127.0.0.1:70000",
                                  "http://127.0.0.1:8010", "127.0.0.1:8010/v1", "a b:8010"])
 def test_a_tunnel_that_is_not_host_and_port_refuses_the_start_by_name(raw):
     with pytest.raises(ValueError, match="LB_CONNECT_TUNNEL"):
-        Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_CONNECT_TUNNEL": raw})
+        Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_CONNECT_TUNNEL": raw})
 
 
 @pytest.mark.parametrize("raw, want", [("1", True), ("true", True), ("YES", True), ("0", False), ("false", False),
                                        ("no", False), ("", False)])
 def test_basic_is_a_stated_yes_or_no(raw, want):
-    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_CONNECT_BASIC": raw}).connect_basic is want
+    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_HW_SECRET": "s" * 40, **WIRING, "LB_CONNECT_BASIC": raw}).connect_basic is want
 
 
 def test_basic_is_off_unless_stated():
-    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback"}).connect_basic is False
+    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_HW_SECRET": "s" * 40, **WIRING}).connect_basic is False
 
 
 @pytest.mark.parametrize("raw", ["maybe", "2", "on?"])
 def test_a_basic_that_is_neither_refuses_the_start_by_name(raw):
     with pytest.raises(ValueError, match="LB_CONNECT_BASIC"):
-        Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_CONNECT_BASIC": raw})
+        Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_CONNECT_BASIC": raw})
 
 
 def test_the_status_carries_the_connect_block():
-    cfg = Config(listen_host="127.0.0.1", listen_port=0, connect_tunnel="127.0.0.1:8010", connect_basic=True,
+    cfg = Config(endpoint_bind="", listen_host="127.0.0.1", listen_port=0, connect_tunnel="127.0.0.1:8010", connect_basic=True,
                  first_byte_timeout_s=2400.0, stall_timeout_s=900.0)
     assert Proxy(cfg, Hub(cfg)).status()["connect"] == {
         "tunnel": "127.0.0.1:8010", "basic": True, "first_byte_timeout_s": 2400.0, "stall_timeout_s": 900.0}
 
 
 def test_an_undeclared_deployment_says_so_in_the_block():
-    cfg = Config(listen_host="127.0.0.1", listen_port=0)
+    cfg = Config(endpoint_bind="", listen_host="127.0.0.1", listen_port=0)
     block = Proxy(cfg, Hub(cfg)).status()["connect"]
     assert block["tunnel"] == "" and block["basic"] is False
     assert block["first_byte_timeout_s"] == cfg.first_byte_timeout_s
@@ -78,7 +79,7 @@ def test_the_lb_itself_answers_auth_session_200_saying_there_is_no_sign_in_gate(
     sign-in gate answered first, no credential — the shape gateway.js `connectDoor` and access.js read. A gate in
     front answers /auth/session before the LB (README "Access"), so its answers are unchanged."""
     from vllm_lb.connect import LB_SESSION
-    cfg = Config(listen_host="127.0.0.1", listen_port=0)
+    cfg = Config(endpoint_bind="", listen_host="127.0.0.1", listen_port=0)
     p = Proxy(cfg, Hub(cfg))
     p.start()
     try:

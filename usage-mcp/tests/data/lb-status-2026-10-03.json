@@ -3444,7 +3444,7 @@
  "requests_total": 271,
  "last_tick_at": 1790989306.6515284,
  "last_tick_error": "",
- "cluster": {
+ "server": {
   "configured": true,
   "desired": {
    "mode": "cluster",
@@ -4056,8 +4056,8 @@
   },
   "per_gpu": true,
   "gpu_count": 2,
-  "cluster_tflops": null,
-  "cluster_gbps": null,
+  "server_tflops": null,
+  "server_gbps": null,
   "window_s": null,
   "window_widened": null,
   "rates_from": "box-a",

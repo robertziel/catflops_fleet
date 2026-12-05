@@ -1,7 +1,10 @@
 # NeMo — an ENGINE's capabilities (vllm_lb/engine_library.py): what checkpoints it serves, as data. Its BEHAVIOUR is
 # code: fleet.py NemoEngine. Every figure {value, source}.
+# A one-host node engine with no image matrix (its image is the fleet file's `launch.image`): what it serves is stated
+# here, on the engine, read by capabilities.py — an engine WITH builds states it per build (library/images).
 name: NeMo
 facts:
   formats: {value: [nemo], source: "NeMo restores a .nemo archive (nemo.collections.asr.models.ASRModel.restore_from) — a Parakeet node (2026-10-24)"}
   architectures: {value: [], source: "a .nemo archive names its NeMo model class in its own model_config.yaml, not a Hugging Face architecture: the format is what NeMo is checked against"}
   quant_formats: {value: [none], source: "parakeet-tdt-0.6b-v3, the one checkpoint served on NeMo here, is unquantised"}
+  window_in_models: {value: null, source: "not established: a transcription server; no context window of it has been read off its /v1/models on this fleet"}

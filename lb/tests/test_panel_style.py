@@ -115,7 +115,7 @@ def test_stamp_reads_the_built_registry_so_the_href_carries_the_builds_hash(tmp_
 
 def serve(fleet):
     b = FakeBackend()
-    cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", b.url),), listen_host="127.0.0.1", listen_port=0,
+    cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", b.url),), listen_host="127.0.0.1", listen_port=0,
                  fleet=fleet)
     p = Proxy(cfg, Hub(cfg))
     p.start()

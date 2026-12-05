@@ -8,6 +8,7 @@ happens to be free — and its fit is the pool plus what the engine holds beside
 """
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import pytest
@@ -15,25 +16,29 @@ import pytest
 from vllm_lb.catalog import ModelCatalog, document
 from vllm_lb.config import ClusterConfig, Config
 from vllm_lb.fleet import ENGINES, node_env, parse_fleet, validate_launch
-from vllm_lb.router import choose, serving
+from tests.routing import serving
+from vllm_lb.router import choose
 from vllm_lb.state import CLUSTER, VLLM, Backend, Snapshot
+from tests.fakes import HUNG_S
 
 NVFP4 = "qwen3.8-27b-tensorfold-nvfp4"
 MLX = "qwen3.8-27b-tensorfold-mlx"
 IMAGE = "sha256:" + "3" * 64
 GIB = 2**30
+#: A GB10's RAM in GiB (its type's 128 GB): a test box's pool `bound` is had by keeping the rest free (memory_free).
+GB10_GIB = 128e9 / GIB
 
 
-def fleet(pool_gib=60, seats=8, bound=100, extra="", second=False, second_model=None,
+def fleet(pool_gib=60, seats=8, bound=110, extra="", second=False, second_model=None,
           choices=f"[{NVFP4}@uncensored, {MLX}]"):
     pin = f"      kv_cache_memory: {pool_gib * GIB}\n" if pool_gib else ""
 
     def cluster(name, box, model=None):
         model = model or f"{NVFP4}@uncensored"
         return f"""  {name}:
+    load_balancer: chat
     control: local
-    run_at_boot: true
-{'    default: true' if name == 'tf-a' else ''}
+    protocols: [anthropic_messages, openai_chat]
     model: {model}
     url: http://{box}:8000
     launch:
@@ -43,8 +48,7 @@ def fleet(pool_gib=60, seats=8, bound=100, extra="", second=False, second_model=
       gpu_memory_utilization: 0.9
 {pin}      tool_call_parser: unused
       choices: {choices}
-{extra}    ranks:
-      - {{box: {box}}}
+{extra}    boxes: [{box}]
 """
 
     def box(name):
@@ -52,13 +56,15 @@ def fleet(pool_gib=60, seats=8, bound=100, extra="", second=False, second_model=
     hostname: {name}-host
     label: {name}-gpu
     platform: linux/arm64
-    gpu_ram_max_gib: {bound}
-    node_limits: {{memory_gib: 110, cpus: 16, pids: 4096, nice: 10}}
+    node_limits: {{memory_gib: 110, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}}
     cards:
       - {{index: 0, type: gb10, serves: true}}
 """
-    return ("panel:\n  style: vibe\nboxes:\n" + box("box-a") + (box("box-b") if second else "") + "clusters:\n"
-            + cluster("tf-a", "box-a") + (cluster("tf-b", "box-b", second_model) if second else "") + "backends: {}\n")
+    groups = "box_groups:\n  box-a: {boxes: [box-a]}\n" + ("  box-b: {boxes: [box-b]}\n" if second else "")
+    return ("panel:\n  style: vibe\ngateway: {box: box-a}\n"
+            + f"memory_free: {{ram_gib: {GB10_GIB - bound!r}, vram_gib: 0.5}}\n" + groups + "boxes:\n" + box("box-a")
+            + (box("box-b") if second else "") + "servers:\n"
+            + cluster("node-a", "box-a") + (cluster("node-b", "box-b", second_model) if second else "") + "load_balancers:\n  chat: {port: none, task: chat, default: true, names: [], loose: [node-a]}\n")
 
 
 def stated(gib=34.0):
@@ -78,7 +84,7 @@ def test_the_mlx_row_starts_only_once_its_memory_is_measured_on_a_box():
     """The recipe's README figures are another machine's: on unified memory a wrong one freezes the box. Refused for
     that choice alone: the NVFP4 boot default, measured, still launches."""
     assert ModelCatalog.load().get(MLX).engine_memory is None
-    node = parse_fleet(fleet(), "fleet.yml").clusters["tf-a"]
+    node = parse_fleet(fleet(), "fleet.yml").servers["node-a"]
     assert "states no engine_memory" in node.refused[MLX] and node.unlaunchable == ""
     with pytest.raises(ValueError, match="states no engine_memory"):
         validate_launch(node, {"model": MLX})
@@ -89,12 +95,12 @@ def test_the_nvfp4_row_states_what_the_engine_asks_beside_its_pool():
     memory = ModelCatalog.load().get(NVFP4).engine_memory
     assert memory.gib == 28.0 and memory.max_num_seqs == 8
     assert 89.99 - 62 == pytest.approx(28, abs=0.02) and 83.99 - 56 == pytest.approx(28, abs=0.02)
-    node = parse_fleet(fleet(choices=f"[{NVFP4}@uncensored]"), "fleet.yml").clusters["tf-a"]
+    node = parse_fleet(fleet(choices=f"[{NVFP4}@uncensored]"), "fleet.yml").servers["node-a"]
     assert node.unlaunchable == ""
 
 
 def env(f, overrides=None):
-    return dict(line.split("=", 1) for line in node_env(f, "tf-a", overrides or {}))
+    return dict(line.split("=", 1) for line in node_env(f, "node-a", overrides or {}))
 
 
 def test_both_rows_run_on_the_tensorfold_node_engine_and_name_what_the_panel_can_turn():
@@ -127,32 +133,31 @@ def test_the_mlx_row_takes_images():
 
 
 def test_a_launch_with_no_pool_is_refused_never_sized_from_what_is_free():
-    with pytest.raises(ValueError, match="kv_cache_memory"):
-        parsed(pool_gib=0)
+    assert "kv_cache_memory" in parsed(pool_gib=0).servers["node-a"].unlaunchable, "declared, not run"
 
 
 def test_a_pool_that_is_no_whole_gib_is_refused():
     with pytest.raises(ValueError, match="whole GiB"):
-        validate_launch(parsed().clusters["tf-a"], {"kv_cache_memory": 60 * GIB + 1})
+        validate_launch(parsed().servers["node-a"], {"kv_cache_memory": 60 * GIB + 1})
 
 
 def test_the_fit_is_the_pool_plus_what_the_engine_holds_beside_it():
-    c = parsed(pool_gib=60).clusters["tf-a"]
+    c = parsed(pool_gib=60).servers["node-a"]
     beside = c.model.spec.engine_memory.gib
     assert ENGINES["tensorfold"].pool_gib(c.model, c.serving_cards[0].type, c.launch) == pytest.approx(60 + beside)
-    with pytest.raises(ValueError, match="gpu_ram_max_gib"):
+    with pytest.raises(ValueError, match="kept free"):
         validate_launch(c, {"kv_cache_memory": 80 * GIB})
 
 
 def test_more_streams_than_the_figure_was_stated_at_are_refused():
     with pytest.raises(ValueError, match=r"1\.\.8, got 9"):
-        validate_launch(parsed().clusters["tf-a"], {"max_num_seqs": 9})
+        validate_launch(parsed().servers["node-a"], {"max_num_seqs": 9})
 
 
 @pytest.mark.parametrize("key, value", [("max_num_batched_tokens", 2048), ("kv_offload_ram_gib", 8)])
 def test_a_setting_tensorfold_does_not_read_is_refused(key, value):
     with pytest.raises(ValueError, match=f"tensorfold, which takes no {key}"):
-        validate_launch(parsed().clusters["tf-a"], {key: value})
+        validate_launch(parsed().servers["node-a"], {key: value})
 
 
 # ── two nodes, one model ────────────────────────────────────────────────────────────────────────────────
@@ -163,7 +168,7 @@ NAME = "Qwen/Qwen3.8-27B-TensorFold-NVFP4"
 def config(**kw):
     f = parsed(second=True, **kw)
     from vllm_lb.config import topology_of
-    return Config(fleet=f, **topology_of(f))
+    return Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", fleet=f, **topology_of(f))
 
 
 def node(cluster, url, *, live=True, names=(NAME,), **kw):
@@ -177,56 +182,77 @@ def snap(*backends):
                                                     for b in backends if b.cluster}})
 
 
-A, B = node("tf-a", "http://a:8000"), node("tf-b", "http://b:8000")
+A, B = node("node-a", "http://a:8000"), node("node-b", "http://b:8000")
 
 
 @pytest.mark.parametrize("model", [None, "qwen3.8:latest", NAME])
 def test_a_request_reaches_both_nodes_whatever_it_calls_the_model(model):
     """A loose name went to the default cluster ALONE: one of two nodes serving the same model."""
-    assert {b.cluster for b in serving(snap(A, B), config(), model)} == {"tf-a", "tf-b"}
+    assert {b.cluster for b in serving(snap(A, B), config(), model)} == {"node-a", "node-b"}
 
 
 def test_the_shallower_node_takes_the_next_request():
     cfg = config()
-    assert choose(snap(node("tf-a", "http://a:8000", running=3), B), cfg).cluster == "tf-b"
-    assert choose(snap(A, node("tf-b", "http://b:8000", running=3)), cfg).cluster == "tf-a"
+    assert choose(snap(node("node-a", "http://a:8000", running=3), B), cfg).cluster == "node-b"
+    assert choose(snap(A, node("node-b", "http://b:8000", running=3)), cfg).cluster == "node-a"
 
 
 def test_the_default_node_down_leaves_its_replica_serving():
     """The same model on another box is no substitute: it is what the request asked for. Its name is the fleet's, for a
     server that is down says none."""
-    s = snap(node("tf-a", "http://a:8000", live=False), B)
-    assert choose(s, config()).cluster == "tf-b"
+    s = snap(node("node-a", "http://a:8000", live=False), B)
+    assert choose(s, config()).cluster == "node-b"
 
 
 def test_a_cluster_serving_another_model_is_never_a_replica():
-    other = node("tf-b", "http://b:8000", names=("Qwen/Qwen3.8-27B-TensorFold-MLX",))
+    other = node("node-b", "http://b:8000", names=("Qwen/Qwen3.8-27B-TensorFold-MLX",))
     cfg = config(second_model=MLX)
-    assert {b.cluster for b in serving(snap(A, other), cfg, "qwen3.8:latest")} == {"tf-a"}
+    assert {b.cluster for b in serving(snap(A, other), cfg, "qwen3.8:latest")} == {"node-a"}
 
 
 def test_a_cluster_sharing_only_part_of_the_defaults_names_is_not_a_replica():
     """Any-overlap on SELF-REPORTED names reopens AUDIT-FINAL P1-3 by a data string:
-    tf-b is declared the MLX row yet its engine also answers to the NVFP4 name — it is not the default's model, and
+    node-b is declared the MLX row yet its engine also answers to the NVFP4 name — it is not the default's model, and
     the fleet's own declaration, not its name list, keeps the default's loose requests with the default."""
     cfg = config(second_model=MLX)
-    multi = node("tf-b", "http://b:8000", names=(NAME, "Qwen/Qwen3.8-27B-TensorFold-MLX"))
-    assert {b.cluster for b in serving(snap(A, multi), cfg, None)} == {"tf-a"}
+    multi = node("node-b", "http://b:8000", names=(NAME, "Qwen/Qwen3.8-27B-TensorFold-MLX"))
+    assert {b.cluster for b in serving(snap(A, multi), cfg, None)} == {"node-a"}
 
 
 def test_the_uncensored_twin_never_takes_the_originals_loose_traffic():
     """Both checkpoints of one row serve the same name, so name overlap alone would let the twin answer the
-    original's unnamed traffic. The fleet's OWN launch decides: tf-a launched from the
-    original, tf-b from its twin — two variants, two servers, no shared pool."""
-    twin = node("tf-b", "http://b:8000")                          # same served name, the row's twin
-    cfg = config(second_model=NVFP4, choices=f"[{NVFP4}, {NVFP4}@uncensored, {MLX}]")   # tf-a twin, tf-b original
-    assert {b.cluster for b in serving(snap(A, twin), cfg, None)} == {"tf-a"}
+    original's unnamed traffic. The fleet's OWN launch decides: node-a launched from the
+    original, node-b from its twin — two variants, two servers, no shared pool."""
+    twin = node("node-b", "http://b:8000")                          # same served name, the row's twin
+    cfg = config(second_model=NVFP4, choices=f"[{NVFP4}, {NVFP4}@uncensored, {MLX}]")   # node-a twin, node-b original
+    assert {b.cluster for b in serving(snap(A, twin), cfg, None)} == {"node-a"}
 
 
 def test_a_classic_server_is_still_offered_beside_them():
-    classic = Backend(url="http://c:8000", kind=VLLM, live=True, host_label="box-a-gpu", served_models=("x",))
-    assert {b.url for b in serving(snap(A, B, classic), config(), None)} == {"http://a:8000", "http://b:8000",
-                                                                             "http://c:8000"}
+    """A classic server its load balancer walks AS ONE with the node (`loose: [[node-a, box-c-classic]]`) is offered
+    beside it — and beside the node's replica."""
+    from vllm_lb.config import topology_of
+    text = fleet(second=True).replace("servers:\n", """  box-c:
+    hostname: box-c-host
+    label: box-c-gpu
+    platform: linux/arm64
+    cards:
+      - {index: 0, type: gb10, serves: true}
+servers:
+  box-c-classic: {load_balancer: chat, control: broker, url: http://c:8000, boxes: [box-c]}
+""").replace("loose: [node-a]", "loose: [[node-a, box-c-classic]]").replace(
+        "  box-b: {boxes: [box-b]}\n", "  box-b: {boxes: [box-b]}\n  box-c: {boxes: [box-c]}\n", 1)
+    f = parse_fleet(text, "fleet.yml", catalog=stated())
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", fleet=f, **topology_of(f))
+    classic = Backend(url="http://c:8000", kind=VLLM, live=True, host_label="box-c-gpu", served_models=("x",))
+    assert {b.url for b in serving(snap(A, B, classic), cfg, None)} == {"http://a:8000", "http://b:8000",
+                                                                        "http://c:8000"}
+
+
+def test_a_classic_server_no_load_balancer_lists_is_offered_no_loose_request():
+    """A backend the fleet file does not name is in no route: it is offered nothing."""
+    stray = Backend(url="http://c:8000", kind=VLLM, live=True, host_label="box-z-gpu", served_models=("x",))
+    assert {b.url for b in serving(snap(A, B, stray), config(), None)} == {"http://a:8000", "http://b:8000"}
 
 
 # ── a chosen request counts from the moment it is chosen ────────────────────────────────────────────────
@@ -248,7 +274,7 @@ def test_requests_chosen_before_any_engine_answers_are_split():
     hub, cfg = hub_of_two()
     pick = lambda snap: choose(snap, cfg)                                          # noqa: E731
     took = [hub.route(object(), pick)[1].cluster for _ in range(8)]
-    assert sorted(took) == ["tf-a"] * 4 + ["tf-b"] * 4
+    assert sorted(took) == ["node-a"] * 4 + ["node-b"] * 4
 
 
 def test_a_request_is_counted_once_whether_chosen_or_started_and_not_after_it_ends():
@@ -313,17 +339,17 @@ def test_a_drafter_folder_outside_the_models_directory_is_refused_and_never_reac
 
 def test_what_is_dropped_for_a_cluster_that_left_the_run_is_said(caplog):
     hub, cfg = hub_of_two()
-    hub.remove_cluster("tf-a")
+    hub.remove_cluster("node-a")
     with caplog.at_level("WARNING", logger="vllm_lb.hub"):
         hub.note_usage("http://box-a:8000", None)
     assert "http://box-a:8000" in caplog.text and "left the run" in caplog.text
 
 
 def test_depth_counts_what_is_chosen_not_only_the_tie_break():
-    a, b = node("tf-a", "http://a:8000", routed=3), node("tf-b", "http://b:8000", waiting=1)
-    assert choose(snap(a, b), config()).cluster == "tf-b"
-    a, b = node("tf-a", "http://a:8000", running=3, routed=3), node("tf-b", "http://b:8000", waiting=5)
-    assert choose(snap(a, b), config()).cluster == "tf-a", "an engine already running them is not counted twice"
+    a, b = node("node-a", "http://a:8000", routed=3), node("node-b", "http://b:8000", waiting=1)
+    assert choose(snap(a, b), config()).cluster == "node-b"
+    a, b = node("node-a", "http://a:8000", running=3, routed=3), node("node-b", "http://b:8000", waiting=5)
+    assert choose(snap(a, b), config()).cluster == "node-a", "an engine already running them is not counted twice"
 
 
 @pytest.mark.parametrize("ends", ["hangs up", "refuses", "answers"])
@@ -339,7 +365,7 @@ def test_a_request_however_it_ends_counts_against_no_server_afterwards(ends):
     from vllm_lb.state import LEASE_RUNNING, Lease
     b = FakeBackend()
     b.drop_before_headers = ends == "hangs up"
-    cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", b.url),), listen_host="127.0.0.1", listen_port=0,
+    cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", b.url),), listen_host="127.0.0.1", listen_port=0,
                  connect_timeout_s=2.0, cluster_hold_s=0)
     hub = Hub(cfg)
     back = hub.backend_for(b.url)
@@ -356,7 +382,7 @@ def test_a_request_however_it_ends_counts_against_no_server_afterwards(ends):
                      headers={"Content-Type": "application/json"})
         status = conn.getresponse().status
         assert (status == 200) == (ends == "answers"), status
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + HUNG_S
         while (seen := hub.snapshot().backends[0]).routed or seen.inflight:
             assert time.monotonic() < deadline, f"{ends}: routed {seen.routed}, inflight {seen.inflight} for good"
             time.sleep(0.005)
@@ -368,13 +394,13 @@ def test_a_request_however_it_ends_counts_against_no_server_afterwards(ends):
 
 def test_the_boot_launch_of_the_mlx_row_takes_images_too():
     f = parse_fleet(fleet().replace(f"model: {NVFP4}@uncensored", f"model: {MLX}"), "fleet.yml", catalog=stated())
-    assert f.clusters["tf-a"].launch.vision is True
-    assert f.clusters["tf-a"].launch.draft == "Qwen3.8-27B-DFlash2"
+    assert f.servers["node-a"].launch.vision is True
+    assert f.servers["node-a"].launch.draft == "Qwen3.8-27B-DFlash2"
 
 
 @pytest.mark.parametrize("pin", [0, -1, True, "60", 1.5])
 def test_the_fit_line_says_nothing_for_a_pool_that_is_no_number_of_bytes(pin):
-    c = parsed().clusters["tf-a"]
+    c = parsed().servers["node-a"]
     assert ENGINES["tensorfold"].fit_view(c.model, c, {"kv_cache_memory": pin}) is None
     assert "60 pool + 34 engine" in ENGINES["tensorfold"].fit_view(c.model, c, {})["text"]
 
@@ -391,25 +417,28 @@ INK = "inkling-2-mini-tensorfold-nvfp4"
 INK_UNC = INK + "@uncensored"
 
 
-def ink_fleet(pool_gib=37, seats=8, bound=128, uncensored=False, context=262144):
+def ink_fleet(pool_gib=37, seats=8, bound=114, uncensored=False, context=262144):
     pin = f"      kv_cache_memory: {pool_gib * GIB}\n" if pool_gib else ""
     model = INK_UNC if uncensored else INK
     return f"""panel:
   style: vibe
+gateway: {{box: box-a}}
+memory_free: {{ram_gib: {GB10_GIB - bound!r}, vram_gib: 0.5}}
+box_groups:
+  box-a: {{boxes: [box-a]}}
 boxes:
   box-a:
     hostname: box-a-host
     label: box-a-gpu
     platform: linux/arm64
-    gpu_ram_max_gib: {bound}
-    node_limits: {{memory_gib: 110, cpus: 16, pids: 4096, nice: 10}}
+    node_limits: {{memory_gib: 110, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}}
     cards:
       - {{index: 0, type: gb10, serves: true}}
-clusters:
-  tf-a:
+servers:
+  node-a:
+    load_balancer: chat
     control: local
-    run_at_boot: true
-    default: true
+    protocols: [anthropic_messages, openai_chat]
     model: {model}
     url: http://box-a:8000
     launch:
@@ -419,9 +448,9 @@ clusters:
       gpu_memory_utilization: 0.9
 {pin}      tool_call_parser: unused
       choices: [{INK}, {INK_UNC}]
-    ranks:
-      - {{box: box-a}}
-backends: {{}}
+    boxes: [box-a]
+load_balancers:
+  chat: {{port: none, task: chat, default: true, names: [], loose: [node-a]}}
 """
 
 
@@ -434,14 +463,16 @@ def ink_parsed(gib=23.0, **kw):
 
 
 def ink_env(f, overrides=None):
-    return dict(line.split("=", 1) for line in node_env(f, "tf-a", overrides or {}))
+    return dict(line.split("=", 1) for line in node_env(f, "node-a", overrides or {}))
 
 
-def test_the_inkling_row_runs_on_the_tensorfold_node_engine_and_states_no_memory_until_measured():
-    """The recipe's README figures are another box's: on unified memory a wrong one freezes the box."""
+def test_the_inkling_row_runs_on_the_tensorfold_node_engine_with_the_memory_measured_on_this_fleet():
+    """The recipe's README figures are another box's: on unified memory a wrong one freezes the box. Measured
+    2026-12-04 on one GB10 at the recipe's own settings: 65.23 GiB peak, 8 x 4.91 GiB of streams — 25.95 beside them."""
     row = ModelCatalog.load().get(INK)
     assert row.node_engine == "tensorfold"
-    assert row.engine_memory is None, "the shipped row states no engine_memory: a start is refused until one is measured"
+    assert row.engine_memory is not None and row.engine_memory.gib == 26.0 and row.engine_memory.max_num_seqs == 8
+    assert "measured 2026-12-04" in row.engine_memory.source
     assert row.vision is True, "the checkpoint's own inkling2_vision tower is on by the recipe's default"
     assert row.uncensored.default is True, "the Derisked twin has a published source: a Start that names no checkpoint launches it"
     assert row.served_name == "thinkingmachines/Inkling-2-Mini"
@@ -461,21 +492,21 @@ def test_the_inkling_uncensored_twin_is_the_derisked_folder():
 
 
 def test_the_inkling_fit_is_the_streams_kV_plus_what_the_engine_holds_beside_it():
-    c = ink_parsed().clusters["tf-a"]
+    c = ink_parsed().servers["node-a"]
     beside = c.model.spec.engine_memory.gib
     assert ENGINES["tensorfold"].pool_gib(c.model, c.serving_cards[0].type, c.launch) == pytest.approx(37 + beside)
-    with pytest.raises(ValueError, match="gpu_ram_max_gib"):
+    with pytest.raises(ValueError, match="kept free"):
         validate_launch(c, {"kv_cache_memory": 120 * GIB})
 
 
 def test_more_streams_than_the_inkling_figure_allows_are_refused():
     with pytest.raises(ValueError, match=r"1\.\.8, got 9"):
-        validate_launch(ink_parsed().clusters["tf-a"], {"max_num_seqs": 9})
+        validate_launch(ink_parsed().servers["node-a"], {"max_num_seqs": 9})
 
 
 def test_an_inkling_context_above_the_model_serving_limit_is_refused():
     with pytest.raises(ValueError, match=r"262,144"):
-        validate_launch(ink_parsed().clusters["tf-a"], {"max_model_len": 262145})
+        validate_launch(ink_parsed().servers["node-a"], {"max_model_len": 262145})
 
 
 def test_the_inkling_row_is_not_on_any_published_price_list():
@@ -483,3 +514,120 @@ def test_the_inkling_row_is_not_on_any_published_price_list():
 
     pricing = json.loads((Path(__file__).resolve().parents[1] / "vllm_lb" / "pricing.json").read_text())
     assert "unpriced" in pricing["own"][INK], "a price nobody published would be a number with no source"
+
+
+# ── a declared ref WITH its variant is a name of the server declaring it (one resolution) ─────────────
+
+def test_a_request_naming_the_declared_ref_with_its_variant_reaches_the_server_declaring_it():
+    """`<id>@uncensored` — what the fleet file declares — is that server's name like its served name and its catalog
+    id: never a loose name moved onto the default's model."""
+    from vllm_lb.load_balancers import NAMED
+    from vllm_lb.router import cluster_models, fleet_models, route
+    both = f"[{NVFP4}, {NVFP4}@uncensored, {MLX}]"
+    cfg, catalog = config(second_model=NVFP4, choices=both), ModelCatalog.load()     # node-a the twin, node-b the original
+    ref = f"{NVFP4}@uncensored"
+    s = snap(A, B)
+    for name, twin in (("node-a", True), ("node-b", False)):                 # what each node's launch named
+        s.extra["clusters"][name]["effective"] = {"model_choice": NVFP4, "uncensored": twin}
+    found = route(s, cfg, model=ref, protocol="openai_chat", catalog=catalog)
+    assert (found.kind, found.servers) == (NAMED, ("node-a",)), found
+    assert route(s, cfg, model=NVFP4, protocol="openai_chat", catalog=catalog).servers == ("node-b",), "the base"
+    # down, it is still a model of this fleet — one node-a can run — never a name nobody knows
+    solo = config()                                                       # node-b declares the twin too; a plain id none
+    assert ref in cluster_models(solo, catalog, "node-a") and ref in fleet_models(solo, catalog)
+
+
+def test_an_anthropic_turn_naming_the_declared_ref_of_an_openai_only_server_is_refused_400():
+    from dataclasses import replace
+    from vllm_lb.router import route
+    cfg, ref = config(), f"{NVFP4}@uncensored"
+    only = {row: ("openai_chat",) for row in cfg.fleet.servers["node-a"].protocols}
+    object.__setattr__(cfg.fleet, "servers", {n: replace(c, protocols=only) for n, c in cfg.fleet.servers.items()})
+    for path in ("/v1/messages", "/v1/messages/count_tokens"):
+        refused = route(snap(A, B), cfg, model=ref, protocol="anthropic_messages", path=path)
+        assert refused.error == "protocol_not_served" and f"({path})" in refused.message, refused
+
+
+# ── the startup reserve (2026-12-04: a one-box 27B node crash-looped "CUDA startup memory budget … 0 tokens") ──────
+#
+# TensorFold's start keeps a RESERVE free beside what it loads: max(4 GiB, a tenth of the memory's total) — or the
+# image's TENSORFOLD_MEMORY_RESERVE_GIB (tensorfold/cuda/capacity.py reserve_bytes, in every TensorFold image of the
+# matrix; the inkling2 image sets 9). On a unified box the start needs pool + engine + reserve FREE, so the fit holds
+# all three against the box's bound: the node's 62 GiB pool + 28 GiB engine passed a 95 GiB bound and then refused itself
+# every restart for want of the reserve on top.
+
+from vllm_lb.images import startup_reserve_gib  # noqa: E402
+
+
+def test_the_27b_reserve_is_a_tenth_of_the_gb10s_128_gib_and_the_inkling_image_states_9():
+    gb10 = parsed().servers["node-a"].serving_cards[0].type
+    assert startup_reserve_gib("tensorfold", ("Qwen3_5ForConditionalGeneration",), gb10)[0] == pytest.approx(12.8)
+    assert startup_reserve_gib("tensorfold", ("Inkling2LoopForConditionalGeneration",), gb10)[0] == pytest.approx(9)
+
+
+def test_a_pool_whose_reserve_does_not_fit_beside_it_is_refused_in_numbers():
+    """That node's own launch: 62 GiB pool + 28 GiB engine + 12.8 reserve = 102.8 > its box's 95."""
+    with pytest.raises(ValueError, match=r"62 GiB pool \+ 28 GiB engine \+ 12\.8 GiB startup reserve = 102\.8 GiB > "
+                                         r"box box-a's 95 GiB"):
+        validate_launch(parse_fleet(fleet(pool_gib=62, bound=95), "fleet.yml", catalog=stated(28.0)).servers["node-a"], {})
+
+
+def test_the_operators_54_gib_pool_fits_beside_the_reserve():
+    """The operator, 2026-12-04: a 54 GiB pool, which fits beside the box's other workers."""
+    c = parse_fleet(fleet(pool_gib=54, bound=95), "fleet.yml", catalog=stated(28.0)).servers["node-a"]
+    assert ENGINES["tensorfold"].fit_view(c.model, c, {})["text"] == (
+        "94.8 GiB = 54 pool + 28 engine + 12.8 startup reserve ≤ 95 GiB")
+
+
+def test_the_inkling_reserve_is_its_images_9_gib():
+    with pytest.raises(ValueError, match=r"37 GiB pool \+ 23 GiB engine \+ 9 GiB startup reserve = 69 GiB > box "
+                                         r"box-a's 68 GiB"):
+        validate_launch(ink_parsed(bound=68).servers["node-a"], {})
+    validate_launch(ink_parsed(bound=69).servers["node-a"], {})
+
+
+def test_every_tensorfold_build_states_its_startup_reserve_with_a_source():
+    from vllm_lb.images import images
+    for name, b in images()["tensorfold"].builds.items():
+        assert b.startup_reserve is not None and b.startup_reserve.known, name
+        assert "capacity.py" in b.startup_reserve.source or "TENSORFOLD_MEMORY_RESERVE_GIB" in b.startup_reserve.source
+
+
+def test_a_boot_launch_whose_reserve_does_not_fit_is_declared_unlaunchable_saying_the_numbers():
+    """The fleet file still loads (one server's refusal blocks only itself): a 62 GiB boot block reads unlaunchable."""
+    c = parse_fleet(fleet(pool_gib=62, bound=95, choices=f"[{NVFP4}@uncensored]"), "fleet.yml",
+                    catalog=stated(28.0)).servers["node-a"]
+    assert "12.8 GiB startup reserve = 102.8 GiB > box box-a's 95 GiB" in c.unlaunchable
+    assert "at most 54.2 GiB" in c.unlaunchable
+
+
+# ── the recipes' one-box targets (2026-12-04) ───────────────────────────────────────────────────────
+
+def _recipe(mid):
+    from vllm_lb import recipes
+    return recipes.load(Path(__file__).resolve().parents[1] / "vllm_lb/library/recipes")[mid]
+
+
+def test_the_27b_target_pins_the_operators_54_gib_pool():
+    t = _recipe(NVFP4).targets["1x-gb10"]
+    assert t.settings["kv_cache_memory"] == 54 * GIB == 57982058496
+    assert "54 GiB" in t.source_of("kv_cache_memory") and "startup reserve" in t.source_of("kv_cache_memory")
+
+
+# The published recipe's own memory budget (https://mia-ai.net/models/Inkling-2-Mini-DGX-Spark-TensorFold, "KV cache &
+# memory budget"; the same text in its repository's README @ 3c1c460c): active KV 36.7 GiB = 4.59 GiB a stream x 8 at
+# 262,144 tokens, fp8 target KV plus DFlash2's 40 MiB ring a stream. The recipe's pin is that figure in whole GiB
+# (TensorfoldEngine refuses a part GiB), rounded UP: a pin below what the engine allocates would let the fit pass a
+# start that then runs short on unified memory.
+
+def test_inkling_has_a_one_box_gb10_target_measured_at_the_recipes_own_settings():
+    r = _recipe(INK)
+    assert r.node_build == "inkling2"
+    t = r.targets["1x-gb10"]
+    assert t.estimated is False, "measured on a GB10 of this fleet at these settings (2026-12-04)"
+    s = t.settings
+    assert (s["max_num_seqs"], s["max_model_len"]) == (8, 262144)
+    assert s["kv_cache_memory"] == math.ceil(4.91 * 8) * GIB == 40 * GIB, "the engine's own 4.91 GiB a stream, whole GiB, up"
+    assert "4.91 GiB" in t.source_of("kv_cache_memory"), "the engine's start line on this fleet, not the page's 4.59"
+    assert "mia-ai.net/models/Inkling-2-Mini-DGX-Spark-TensorFold" in t.source_of("kv_cache_memory")
+    assert any("TENSORFOLD_KV_POOL_GIB" in v for v in t.source.values()), "the source says the native engine ignores it"

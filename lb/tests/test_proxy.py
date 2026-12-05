@@ -26,7 +26,7 @@ from vllm_lb.state import LEASE_RUNNING, Backend, Lease
 def _cfg(vllm: FakeBackend | None, other: FakeBackend | None, **over) -> Config:
     boxes = ((VllmBox("box-a-gpu", "box-a", vllm.url),) if vllm else ()) + (
         (VllmBox("box-b-gpu", "box-b", other.url),) if other else ())
-    return Config(broker_enabled=True, vllm_boxes=boxes, listen_host="127.0.0.1", listen_port=0,
+    return Config(endpoint_bind="", broker_enabled=True, vllm_boxes=boxes, listen_host="127.0.0.1", listen_port=0,
                   connect_timeout_s=2.0, first_byte_timeout_s=30.0, penalty_s=30.0, **over)
 
 
@@ -317,6 +317,37 @@ def test_a_broker_we_cannot_reach_is_not_waited_on(stack):
     t0 = time.monotonic()
     r = _post(proxy, "/v1/messages", {"model": "x"}, timeout=10)
     assert r.status == 503 and time.monotonic() - t0 < 2.0
+
+
+def test_a_backend_that_is_down_keeps_its_port_and_refuses():
+    """`down()` used to CLOSE the listener and with it free the port — which the next server any xdist worker starts
+    on port 0 may be handed. The proxy then reached another test's server at the "down" backend's address instead of
+    a refusal (seen as this file's 502 test timing out under `-n auto`, green with `-n 0`). A down backend still OWNS
+    its port: nobody else can bind it, a connection to it is refused, and it can come back on it."""
+    import errno
+    import socket
+    v = FakeBackend()
+    v.down()
+    try:
+        with socket.socket() as other:                 # no SO_REUSEADDR: as an automatic (port 0) bind is judged
+            with pytest.raises(OSError) as taken:
+                other.bind(("127.0.0.1", v.port))
+            assert taken.value.errno == errno.EADDRINUSE
+        with socket.socket() as client, pytest.raises(ConnectionRefusedError):
+            client.settimeout(5)
+            client.connect(("127.0.0.1", v.port))
+        again = FakeBackend(port=v.port)
+        try:
+            assert again.port == v.port
+            with socket.create_connection(("127.0.0.1", v.port), timeout=5):
+                pass
+        finally:
+            again.close()
+    finally:
+        v.close()
+    # closed for good: the socket that held the port is closed. Never a bind to the number afterwards — every worker
+    # shares the namespace, and a port given back is any other test's to be handed the same instant.
+    assert v._held.fileno() == -1
 
 
 def test_every_candidate_refusing_answers_502_with_who_was_tried(stack):

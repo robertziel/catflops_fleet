@@ -49,7 +49,7 @@ const clusterOf = (d) => ({ configured: true, task: 'transcription', tiles: ['sp
   choices: [choice(VW, 'vllm'), choice(FW, 'faster-whisper')], fit: { fit: { text: '2.59 GiB measured whole engine @ 4 requests ≤ 32 GiB' }, refused: '' },
   loading: {}, store_error: '', ram_tier: { max_gib: null, refused: 'unified' }, kv_cache_dtypes: {},
   engines: { vllm: ENGINE_DECLS['vllm/transcription'], 'faster-whisper': ENGINE_DECLS['faster-whisper/transcription'] } });
-const statusOf = (cluster) => ({ now: 2, cluster, backends: [], leases: [], hardware: {}, broker: { enabled: false },
+const statusOf = (cluster) => ({ now: 2, server: cluster, backends: [], leases: [], hardware: {}, broker: { enabled: false },
   config: {}, models: { cluster: [], classic: [] } });
 const html = (id) => byId(id).innerHTML;
 let checks = 0;
@@ -82,7 +82,7 @@ let checks = 0;
   checks += 18;
 }
 
-// 2. The vLLM choice of the same cluster: its speech knobs, none of faster-whisper's.
+// 2. The vLLM choice of the same server: its speech knobs, none of faster-whisper's.
 {
   const c = clusterOf(desired(VW, { max_model_len: 448, gpu_memory_utilization: 0.05, max_num_batched_tokens: null,
     kv_cache_memory: null }));

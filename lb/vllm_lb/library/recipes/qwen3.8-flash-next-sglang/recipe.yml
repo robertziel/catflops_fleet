@@ -1,0 +1,64 @@
+# THE RECIPE for qwen3.8-flash-next-sglang (vllm_lb/recipes.py; docs/design/recipes.md). How it is launched, independent of the hardware
+# (`launch`: engine, build, parsers, flags — library/recipes.json's row until 2026-12-03, minus the knobs that moved
+# into its targets), and per hardware shape it runs on (`targets.<boxes>x-<type>`) the stated settings for every knob a
+# Start takes, each with its source. A null knob is one the engine refuses: it is not sent. Every key is required.
+model: qwen3.8-flash-next-sglang
+name: flash-next-sglang
+node_engine: null
+node_draft_checkpoint: false
+launch:
+  cluster:
+    engine: sglang
+    build: fleet.4
+    kv_cache_dtype_refuses:
+      nvfp4: "the fleet's qsa-fp8-kv patch (myllmbox/sglang-27b-tp2:708f51e-fleet.4) widens only an FP8 pool to the BF16 the SM121 QSA kernel reads (\"unsupported SM121 QSA call: expected BF16 D=256 …\", generation 153); an FP4 pool is not widened"
+      fp4_mx_block16: "the fleet's qsa-fp8-kv patch (myllmbox/sglang-27b-tp2:708f51e-fleet.4) widens only an FP8 pool to the BF16 the SM121 QSA kernel reads (\"unsupported SM121 QSA call: expected BF16 D=256 …\", generation 153); an FP4 pool is not widened"
+    tool_call_parser: qwen3_coder
+    reasoning_parser: qwen3
+    speculative_config:
+      method: nextn
+      num_speculative_tokens: 4
+    # How SGLang ITSELF places the PLE table — sharded across the ranks, never replicated: a fact of this launch the
+    # memory estimate reads (memory_estimate.py), not the operator's knob, which SGLang refuses (settings.ple_replicate
+    # null). Stated here because the engine refuses the knob; a launch whose engine takes it states it in a target.
+    ple_replicate: false
+    mtp_prefix: ''
+    engine_args:
+      speculative_algorithm: NEXTN
+      speculative_num_steps: 3
+      speculative_eagle_topk: 1
+      mem_fraction_static: 0.74
+      kv_pool_calibration:
+        reference_bytes: 6993411168
+        pre_load_gib: 109.43
+        max_fraction: 0.85
+      mamba_slots_per_req: 10
+      linear_attn_prefill_backend: flashinfer
+      fp4_gemm_backend: flashinfer_cutlass
+      moe_runner_backend: flashinfer_cutlass
+      page_size: 64
+      cuda_graph_max_bs_decode: 32
+overrides: {}
+targets:
+  2x-gb10:
+    type: gb10
+    boxes: 2
+    cards_per_box: 1
+    link:
+    - roce
+    variant: null
+    settings:
+      max_num_seqs: 16
+      max_model_len: 262144
+      max_num_batched_tokens: 4096
+      num_speculative_tokens: 4
+      kv_cache_dtype: fp8_e4m3
+      kv_cache_memory: 18000000000
+      ple_replicate: null
+      kv_offload_gib: 0
+      long_prefill_token_threshold: null
+    source:
+      "max_num_seqs, max_model_len, max_num_batched_tokens, num_speculative_tokens": "MEASURED, 2026-10-05: a four-point sweep of 15-minute deep-research swarms on this profile. gen tok/s over each generation's own perf window: 6 seats/131,072 = 67.4 (400 s, 62 requests); 6/262,144 = 49.0 (891 s, 65); 16/262,144 = 96.2 (920 s, 109); 32/262,144 = 88.8 (893 s, 95). SIXTEEN WINS AND THE FULL 262,144 CONTEXT IS FREE: 16 seats at full context beat 6 seats at HALF context by 43%, so the 27% that looked like a context cost at 6 seats was the pair being decode-starved, not the context. THIRTY-TWO IS WORSE by 7.7%, and the KV pool says why: every seat costs ten GDN slots, so the pool fell from 1,720,000 tokens at 6 seats to 1,482,304 at 16 to 1,140,288 at 32 - at 32 it backs 4.35 requests of full context, so the extra seats buy queueing while taking memory from the cache that would have served them. The next lever is the POOL, not the seat count: mem_fraction_static 0.74 leaves about 24 GB free a box and raising it is untested. Peak 64/66 C at 32 seats, nowhere near the 83-85 C the community 2x-box recipe soaks at. DEPTH 0 IS NOT A TUNING RESULT: the profile keeps its nextn speculative_config because the drafter really is in the checkpoint, but it cannot load on either image - the MTP module allocates its MoE experts at full hidden size while the loader hands it the TP shard, and the start dies in eagle_worker_v2 on a 2560-against-1280 size mismatch (generation 149). Every number here was measured without it, so a default start must be too. Restore the depth when the drafter loads. BUDGET 4,096 is carried from the vLLM profile of these weights and was NOT swept here - it is the one number in this block nobody has measured on SGLang."
+      "kv_cache_dtype, kv_cache_memory": "the recipe row's own (library/recipes.json launch.cluster until 2026-12-03, moved here unchanged)"
+      kv_offload_gib: "off: what a Start that named none resolved to (cluster_exec.resolved_launch: None and 0 are both off, the launch with no flag) — the row stated none until 2026-12-03"
+    estimated: false

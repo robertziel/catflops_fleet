@@ -1,6 +1,6 @@
 # AN ANSWER SHEET — the standalone shape: ONE box (box-s) running the gateway and one GPU node on its RTX 5090, the node
 # requested by the gateway and applied by the box's own applier (control local; deploy/standalone). It renders
-# lb/.env, lb/fleet.yml, the node's server file deploy/standalone/.env (its EDGE_NODE_* lines from
+# lb/.env, lb/fleet/fleet.yml, the node's server file deploy/standalone/.env (its EDGE_NODE_* lines from
 # `python -m vllm_lb.fleet node-env`, so render it in the vllm-lb image) and the box's telemetry sender.
 #
 #   cp deploy/setup/answers.standalone.example.yml deploy/setup/answers.yml
@@ -21,6 +21,7 @@ box.node_memory_gib: {box-s: 24}
 box.node_cpus: {box-s: 16}
 box.node_pids: {box-s: 4096}
 box.node_nice: {box-s: 10}
+box.node_crash_restarts: {box-s: 5}
 
 box.cards:
   box-s:
@@ -28,6 +29,12 @@ box.cards:
 
 box.gpu_runtime: {box-s: nvidia}
 box.docker: {box-s: ready}
+
+gateway.box: box-s
+memory_free.ram_gib: 5
+memory_free.vram_gib: 0.5
+box_groups.names: [box-s]
+group.boxes: {box-s: [box-s]}
 box.container_toolkit: {box-s: present}
 
 broker.enabled: false
@@ -40,11 +47,18 @@ models.staged: [qwen3.8-27b-nvidia-nvfp4]
 
 clusters.names: [node]
 cluster.control: {node: local}
-cluster.ranks:
-  node:
-    - {box: box-s}
+cluster.boxes: {node: [box-s]}
 cluster.url: {node: "http://vllm-node:8000"}
 cluster.model: {node: qwen3.8-27b-nvidia-nvfp4}
+cluster.protocols: {node: [anthropic_messages, openai_chat]}
+
+load_balancers.names: [chat]
+load_balancer.task: {chat: chat}
+load_balancer.default: {chat: true}
+load_balancer.names: {chat: []}
+load_balancer.loose: {chat: [node]}
+load_balancer.port: {chat: none}
+cluster.load_balancer: {node: chat}
 
 cluster.image: {node: "vllm/vllm-openai@sha256:0000000000000000000000000000000000000000000000000000000000000000"}
 cluster.launch_choices: {node: [qwen3.8-27b-nvidia-nvfp4]}
@@ -61,6 +75,9 @@ cluster.node_network: {node: vllm-node-net}
 cluster.node_models_dir: {node: /srv/models}
 standalone.box: box-s
 standalone.lb_publish: "127.0.0.1:8010"
+standalone.lb_listen_port: 8010
+standalone.lb_endpoint_ports: 8020-8029
+standalone.lb_endpoint_bind: 127.0.0.1
 standalone.lb_proxy_hosts: [none]
 standalone.searxng_publish: "127.0.0.1:8811"
 standalone.searxng_container: searxng
@@ -74,6 +91,7 @@ checkpoint.uncensored: {qwen3.8-27b-nvidia-nvfp4: Qwen3.8-27B-NVFP4_uncensored}
 download.mode: staged
 
 exposure.scope: localhost
+exposure.lb_endpoint_urls: [loopback=http://127.0.0.1, docker=http://vllm-lb]
 
 search.searxng_secret: "placeholder-run-openssl-rand-hex-32"
 search.enabled: true
@@ -82,6 +100,7 @@ power.enabled: false
 
 telemetry.enabled: true
 telemetry.port: 48291
+telemetry.secret: "placeholder-run-python3-secrets-token-hex-32"
 telemetry.boxes: [box-s]
 sender.gpu_kind: {box-s: nvidia}
 sender.bridged: {box-s: true}
@@ -96,6 +115,8 @@ extras.crawl: false
 extras.dashboard: false
 
 panel.style: glass
+panel.fleet_backups_keep: 50
+models.recipes_root: /app/vllm_lb/library/recipes
 health.enabled: false
 
 clients.kinds: [claude-code]

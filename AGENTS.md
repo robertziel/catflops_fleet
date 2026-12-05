@@ -24,10 +24,11 @@ checking them.
 ## Test — docker, exact invocation (README.md "Tests")
 ```
 # lb — mount broker_parrot to run the broker tests (LB_BROKER_ENABLED=1); without it they SKIP, naming why
-cd lb && docker build -t vllm-lb:dev .
+cd lb && docker build -t vllm-lb:dev --build-context pins=../deploy/images --build-context standalone=../deploy/standalone .   # pins: recipes.unlit; standalone: node_remote
 docker run --rm -v "$PWD/lb":/app \
-  -v /path/to/broker_parrot:/opt/broker_parrot:ro \
+  -v "$PWD/lb/tests/vendor/broker_parrot":/opt/broker_parrot:ro \
   -w /app vllm-lb:dev python -m pytest
+# CI: deploy/ci/gates.sh lb-broker — the same run against the checked-in engine copy (lb/tests/vendor/VENDOR.md pins it), failing on a NO_ENGINE skip
 # power / usage-mcp: no broker mount needed
 docker run --rm -v "$PWD/power":/app -w /app vllm-power:dev python -m pytest
 # the publishability + deploy guards
@@ -89,18 +90,19 @@ an existing hardcoded case is a bug to migrate, not a precedent.
   reads `arch`/`gpu_runtime` through it. Images, measurements and recipe overrides are keyed by accelerator, never
   by product (docs/design/engines.md).
 - MODELS are a library, not a catalog file: `lb/vllm_lb/library/models.json` (facts read from config.json —
-  `python -m vllm_lb.model_facts`), `recipes.json` (engine + build, never an image or a path), `measurements.json`
+  `python -m vllm_lb.model_facts`), `recipes/<model-id>/recipe.yml` (engine + build, never an image or a path, and per
+  hardware shape the stated settings with their sources: docs/design/recipes.md), `measurements.json`
   (keyed engine × accelerator × TP), `images/<engine>.yml` (the image matrix), `engines/<engine>.yml`. WHERE a
   checkpoint sits is the fleet file's `checkpoints.<id>`. A moved key (`path`, `image`, `memory`, `tuned` …) is
   refused naming its new home; a leftover `catalog.json` refuses the catalog. A profile resolves per deployment or
   is refused naming the missing piece; an unmeasured target is refused unless the operator chooses the estimate.
 - TOPOLOGY is facts, not tp-rank constants: `lb/vllm_lb/executors.py` derives TP, nodes, GPUs, `link` (fleet
-  `clusters.<name>.link`), memory family and platform; the pair's argv is pinned by `tests/test_pair_launch_golden.py`.
+  `servers.<name>.link`), memory family and platform; the pair's argv is pinned by `tests/test_pair_launch_golden.py`.
 - BEHAVIOUR is a class per family: `UnifiedProfile`/`DiscreteProfile` + `UnifiedMemory`/`DiscreteMemory`
   (how a box's GPU memory is read, its `name`, and its machine-tile `rows`). Callers ask the model;
   nobody outside `hardware/` branches on `.unified` or names a type.
-- WHICH box has which cards and which SERVES is the fleet file (`lb/fleet.yml`, gitignored, mounted
-  read-only at `LB_FLEET`; examples `lb/fleet.example.yml`, `lb/fleet.one-host.example.yml`), and each box's
+- WHICH box has which cards and which SERVES is the fleet file (`lb/fleet/fleet.yml`, gitignored, its directory
+  mounted read-write — the gateway saves board changes to it, `vllm_lb/fleet_store.py` — at `LB_FLEET`; examples `lb/fleet.example.yml`, `lb/fleet.one-host.example.yml`), and each box's
   `platform` (linux/amd64 | linux/arm64 — the image's CPU, never inferred; a type stating `host_platform` must
   agree). A cluster's `control` is data (`fleet.CONTROLS`: ssh pair / local node / none) — its rules read the
   control's fields, never its name; a local node's intent is checked by `fleet.validate_launch`. The card a
@@ -111,7 +113,8 @@ an existing hardcoded case is a bug to migrate, not a precedent.
 - A NEW HARDWARE TYPE: (1) `types/<key>.yml` with every figure sourced or null + why; (2) a test in
   `lb/tests/test_hardware_profiles.py` pinning the source's own figures; (3) a new class ONLY for a new
   behaviour family (`FAMILIES`), with its tests — never an `if <type>:`; (4) name it on a box in the fleet
-  file. `python -m vllm_lb.fleet node-env <file> <cluster>` renders a standalone node's compose values.
+  file. `python -m vllm_lb.fleet node-env <file> <cluster>` renders a standalone node's compose values;
+  `python -m vllm_lb.fleet check <file>` validates a fleet file as the boot would, booting nothing.
 - GUARDS (`lb/tests/test_hardware_guard.py`) fail on a hardware identity or figure as a literal, a branch
   on a memory family outside `hardware/`, or a panel that asks which kind of box it draws. Its figures are
   derived from the type library; prove a new scanner rule against a planted violation, as it does.

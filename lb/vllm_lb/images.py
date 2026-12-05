@@ -18,6 +18,14 @@ its first kernel, far from here (accelerator.py says why the two are separate ke
 A BUILD states what it is (`source`) and one thing it can do that the engine alone does not say: `kv_evict`, whether
 it drops cached KV by LAST USE on request (SGLang's kv-evict-lru patch serves POST /cache/evict from build fleet.5 on;
 kv_engines.py asks this, never assumes it of an engine). Required on every build: `false` is said, not defaulted.
+And `protocols`: the API families its server answers (protocols.py), `{value, source}` — required, never assumed of an
+engine either: TensorFold's Python build has no /v1/messages, its native builds do.
+
+And what it SERVES (capabilities.py, 2026-12-03): the checkpoint `formats`, model `architectures` and `quant_formats` it
+is BUILT FOR — the engine-wide lists these replaced said yes to a model on a build never made for it; whether a
+combination RAN is measurements.json's, keyed engine × accelerator × TP — and its `links`: how two boxes
+running it have been joined (`roce`, `ethernet`; hardware/facts.py LINKS), null with why where it never ran on two.
+Each `{value, source}`, required: a build line without one is refused naming it.
 
 The file shape is ONE ENTRY PER LINE, keys in a fixed order (build, accelerator, platform, image, source): the deploy
 build scripts read a tag from these lines with grep on a host that has no YAML parser (deploy/images/build.sh),
@@ -31,15 +39,19 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 
-from vllm_lb import yamlfile
-from vllm_lb.hardware import PLATFORMS, accelerators, read_keys
+from vllm_lb import capabilities, protocols, yamlfile
+from vllm_lb.capabilities import Capabilities
+from vllm_lb.hardware import PLATFORMS, Fact, accelerators, read_fact, read_keys
 
 #: The image matrix this repo ships: one YAML file per engine, named by the catalog's engine word.
 IMAGES_DIR = Path(__file__).resolve().parent / "library" / "images"
 #: An entry's keys, in the one order a line states them (the deploy scripts' grep relies on it).
 ENTRY_KEYS = ("build", "accelerator", "platform", "image", "source")
 #: A build's keys.
-BUILD_KEYS = ("source", "kv_evict")
+BUILD_KEYS = ("source", "kv_evict", "protocols", *capabilities.FACTS, "links")
+#: Stated by a build whose engine's start keeps memory free beside what it loads (TensorFold: `startup_reserve`, read
+#: by `startup_reserve_gib`); an engine whose start keeps none states none.
+BUILD_OPTIONAL = ("startup_reserve",)
 
 
 class ImageMissing(ValueError):
@@ -64,11 +76,18 @@ class ImageEntry:
 
 @dataclass(frozen=True)
 class Build:
-    """One build of an engine: what it is, and whether it drops cached KV by last use (`kv_evict`)."""
+    """One build of an engine: what it is, whether it drops cached KV by last use (`kv_evict`), the API families
+    its server answers (`protocols`), what checkpoints it serves (`capabilities`) and the links two boxes running it
+    have been joined over (`links`) — each a sourced fact."""
 
     name: str
     source: str
     kv_evict: bool
+    protocols: Fact
+    capabilities: Capabilities
+    links: Fact
+    #: What its start keeps FREE beside what it loads (kind "reserve": facts.STOCK_RESERVE or GiB) — None where unstated.
+    startup_reserve: Fact | None = None
 
 
 @dataclass(frozen=True)
@@ -94,12 +113,18 @@ def _engine(engine: str, raw, source: str, accs) -> EngineImages:
     builds = {}
     for name, b in builds_raw.items():
         where = f"{source}: builds.{name}"
-        read_keys(where, b, BUILD_KEYS)
+        read_keys(where, b, BUILD_KEYS, BUILD_OPTIONAL)
         if not isinstance(b["kv_evict"], bool):
             raise ValueError(f"{where}.kv_evict must be true or false (does it drop cached KV by last use), "
                              f"got {b['kv_evict']!r}")
         name = _text(f"{source}: a build's name", name)
-        builds[name] = Build(name, _text(f"{where}.source", b["source"]), b["kv_evict"])
+        spoken = read_fact(f"{where}.protocols", b["protocols"], "words")
+        protocols.read(f"{where}.protocols.value", list(spoken.value) if spoken.known else None)
+        builds[name] = Build(name, _text(f"{where}.source", b["source"]), b["kv_evict"], spoken,
+                             capabilities.read(where, b, f"{engine} build {name}"),
+                             read_fact(f"{where}.links", b["links"], "links"),
+                             read_fact(f"{where}.startup_reserve", b["startup_reserve"], "reserve")
+                             if "startup_reserve" in b else None)
     if not isinstance(raw["images"], list) or not raw["images"]:
         raise ValueError(f"{source}: images must list at least one entry")
     entries, seen = [], set()
@@ -153,6 +178,47 @@ def build_of(engine: str, build: str, library: Mapping[str, EngineImages] | None
         raise ImageMissing(f"{engine} has no build {build!r}: its builds are {', '.join(m.builds)} "
                            f"(vllm_lb/library/images/{engine}.yml)")
     return m.builds[build]
+
+
+def startup_reserve_gib(engine: str, architectures, card, library: Mapping[str, EngineImages] | None = None
+                        ) -> tuple[float, str]:
+    """THE MEMORY A START OF `engine` KEEPS FREE beside what it loads, for a model of `architectures` on a card of type
+    `card` — `(GiB, why)`: the LARGEST reserve among the engine's builds that serve one of those architectures.
+
+    WHY BY THE MODEL'S BUILDS AND NOT THE LAUNCH'S IMAGE: a fleet launch pins its image by id, which names no build
+    (an id the matrix never lists), while the builds that can serve the model are known — and the largest of their
+    reserves bounds whichever of them runs. WHY THE CARD'S `memory_gb` AS GiB: the stock rule is a tenth of the
+    memory's total (MemTotal on a unified box, cudaMemGetInfo's total on a discrete card); a DRAM capacity is binary
+    (hardware/profiles.py `gpu_memory`), so the nameplate in GiB is at least the total the engine reads and the tenth an
+    upper bound of its reserve. ValueError where no build serves the model, a serving build states no reserve, or the
+    card states no memory — never a reserve assumed."""
+    from vllm_lb.hardware.facts import STOCK_RESERVE
+    lib = images() if library is None else library
+    m = lib.get(engine)
+    if m is None:
+        raise ImageMissing(f"no image matrix for engine {engine!r} (vllm_lb/library/images/<engine>.yml)")
+    archs = set(architectures or ())
+    serving = [b for b in m.builds.values() if b.capabilities.architectures.known
+               and archs & set(b.capabilities.architectures.value)]
+    if not serving:
+        raise ValueError(f"no {engine} build serves {', '.join(sorted(archs)) or 'an unknown architecture'} "
+                         f"(vllm_lb/library/images/{engine}.yml), so its startup reserve is unknown")
+    found = []
+    for b in serving:
+        r = b.startup_reserve
+        if r is None or not r.known:
+            raise ValueError(f"{engine} build {b.name} states no startup_reserve (vllm_lb/library/images/{engine}.yml"
+                             f"{': ' + r.source if r is not None else ''}): what its start keeps free is unknown")
+        if r.value == STOCK_RESERVE:
+            total = card.memory_gb
+            if not total.known:
+                raise ValueError(f"{engine} build {b.name} keeps a tenth of the memory free and {card.key} states no "
+                                 f"memory_gb ({total.source})")
+            found.append((max(4.0, total.value / 10), f"{b.name}: max(4 GiB, a tenth of {total.value:g} GiB)"))
+        else:
+            found.append((float(r.value), f"{b.name}: its image's TENSORFOLD_MEMORY_RESERVE_GIB {r.value:g}"))
+    gib, why = max(found)
+    return gib, why
 
 
 def evicts_by_last_use(engine: str, build: str) -> bool:

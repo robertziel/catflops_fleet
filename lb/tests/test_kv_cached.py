@@ -30,7 +30,7 @@ T0 = 1_791_762_772.0
 
 
 def cfg() -> Config:
-    return Config(cluster_name="node", cluster_hosts=(HOST,), cluster_url=NODE, cluster_control="none",
+    return Config(endpoint_bind="", cluster_name="node", cluster_hosts=(HOST,), cluster_url=NODE, cluster_control="none",
                   listen_host="127.0.0.1", listen_port=0, probe_interval_s=5)
 
 

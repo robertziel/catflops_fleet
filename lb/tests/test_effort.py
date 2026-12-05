@@ -22,7 +22,7 @@ from vllm_lb.config import Config
 from vllm_lb.router import rewrite_effort
 from vllm_lb.state import VLLM, Backend
 
-CFG = Config()
+CFG = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="")
 V = Backend(kind=VLLM, url="http://box-a:8000", host_label="box-a-gpu", box="box-a")
 
 

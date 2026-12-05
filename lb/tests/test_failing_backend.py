@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from tests.fakes import FakeBackend
+from tests.fakes import HUNG_S, FakeBackend
 from vllm_lb.config import Config, VllmBox
 from vllm_lb.hub import Hub
 from vllm_lb.proxy import Proxy
@@ -29,7 +29,7 @@ def stack():
         chosen while it is not penalised."""
         boxes = (VllmBox("box-a-gpu", "box-a", vllm.url),) + ((VllmBox("box-b-gpu", "box-b", other.url),)
                                                               if other else ())
-        cfg = Config(vllm_boxes=boxes, listen_host="127.0.0.1", listen_port=0, connect_timeout_s=2.0,
+        cfg = Config(endpoint_bind="", vllm_boxes=boxes, listen_host="127.0.0.1", listen_port=0, connect_timeout_s=2.0,
                      **({"cluster_max_num_batched_tokens": 8192} if "cluster_hosts" in over else {}), **over)
         hub = Hub(cfg)
         for b in (vllm, *([other] if other else [])):
@@ -63,7 +63,7 @@ def _post(proxy):
 def _released(hub):
     """The last answer's turn no longer counts against its server. The client has the answer before the proxy's thread
     releases it, and until then box-a is as deep as box-b: 44 of 3000 runs under load sent the next turn there."""
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + HUNG_S
     while any(b.inflight or b.routed for b in hub.snapshot().backends):
         assert time.monotonic() < deadline, "a finished turn was never released"
         time.sleep(0.001)

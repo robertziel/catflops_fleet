@@ -412,7 +412,7 @@ let checks = 0;
     return new Promise(() => {});                 // /lb/status and the estimate never answer here
   };
   const { api, byId } = load(fetchImpl);
-  const status = { cluster: C, setup_targets: S.setup_targets, now: 0 };
+  const status = { server: Object.assign({}, C, { switch: '/lb/servers/pair' }), setup_targets: S.setup_targets, now: 0 };
   api.setLastStatus(status);
   api.renderModelChoice(C, S, true);
   byId['cluster-seqs'].value = '16';
@@ -425,7 +425,7 @@ let checks = 0;
   api.toggleCluster();                           // never settles here: the re-poll it ends with hangs on purpose
   await new Promise((resolve) => setImmediate(resolve));
   assert.strictEqual(posts.length, 1, JSON.stringify(posts));
-  assert.strictEqual(posts[0].url, '/lb/cluster');
+  assert.strictEqual(posts[0].url, '/lb/servers/pair');
   const b = posts[0].body;
   assert.strictEqual(b.enabled, true);
   assert.strictEqual(b.model_choice, FLASH_SGLANG);

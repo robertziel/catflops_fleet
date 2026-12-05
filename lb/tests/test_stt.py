@@ -18,31 +18,39 @@ from dataclasses import replace
 
 import pytest
 
-from tests.fleet_files import PAIR, write
+from tests.fleet_files import PAIR, head_at, write
 from vllm_lb import catalog as catalog_mod
 from vllm_lb.catalog import document, NODE_ENGINES, TASKS, ModelCatalog
 from vllm_lb.config import Config
 from vllm_lb.fleet import ENGINES, node_env, parse_fleet, validate_launch
-from vllm_lb.router import TRANSCRIPTION_PATHS, choose, serving, task_of_path
+from tests.routing import serving
+from vllm_lb.router import TRANSCRIPTION_PATHS, choose, task_of_path
 from vllm_lb.state import CLUSTER, Backend, Snapshot
+from tests.wiring import WIRING
 
 VLLM_IMAGE = "vllm-audio@sha256:" + "3" * 64
 FW_IMAGE = "sha256:" + "4" * 64           # a local build, pinned by its image id
 STT = f"""
 panel:
   style: vibe
+gateway: {{box: apu}}
+memory_free: {{ram_gib: 5, vram_gib: 0.5}}
+box_groups:
+  apu: {{boxes: [apu]}}
 boxes:
   apu:
     hostname: apu-host
     label: apu-gpu
     platform: linux/amd64
-    gpu_ram_max_gib: 32
-    node_limits: {{memory_gib: 24, cpus: 16, pids: 4096, nice: 10}}
+    ram_gib: 37
+    node_limits: {{memory_gib: 24, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}}
     cards:
       - {{index: 0, type: radeon8060s, serves: true}}
-clusters:
+servers:
   stt:
+    load_balancer: transcription
     control: local
+    protocols: [openai_transcriptions]
     model: whisper-large-v3-turbo
     url: http://stt-node:8000
     launch:
@@ -51,9 +59,9 @@ clusters:
       max_num_seqs: 4
       gpu_memory_utilization: 0.05
       choices: [whisper-large-v3-turbo, faster-whisper-large-v3-turbo]
-    ranks:
-      - {{box: apu}}
-backends: {{}}
+    boxes: [apu]
+load_balancers:
+  transcription: {{port: none, task: transcription, default: true, names: [], loose: [stt]}}
 """
 
 
@@ -116,7 +124,7 @@ def test_the_fleets_engine_classes_are_the_catalogs_engine_names():
 
 def test_a_transcription_cluster_parses_with_one_image_per_engine():
     f = parse_fleet(STT, "fleet.yml")
-    stt = f.clusters["stt"]
+    stt = f.servers["stt"]
     assert stt.task == "transcription" and stt.unlaunchable == ""
     assert stt.launch.image == VLLM_IMAGE, "the boot model's engine's image"
 
@@ -165,7 +173,7 @@ def test_an_intent_moves_the_node_to_the_other_engine_and_its_image():
     assert env["EDGE_NODE_ENGINE"] == "faster-whisper" and env["EDGE_NODE_IMAGE"] == FW_IMAGE
     assert env["EDGE_NODE_MODEL"] == "faster-whisper-large-v3-turbo"
     assert "EDGE_NODE_SERVED_NAME" not in env, "vLLM's --served-model-name: the service names its model itself"
-    assert validate_launch(fleet.clusters["stt"], {"model": "faster-whisper-large-v3-turbo"}).image == FW_IMAGE
+    assert validate_launch(fleet.servers["stt"], {"model": "faster-whisper-large-v3-turbo"}).image == FW_IMAGE
 
 
 def test_the_faster_whisper_fit_is_its_measured_engine_memory():
@@ -174,13 +182,13 @@ def test_the_faster_whisper_fit_is_its_measured_engine_memory():
     fleet = parse_fleet(STT, "fleet.yml")
     seats = ModelCatalog.load().get("faster-whisper-large-v3-turbo").engine_memory.max_num_seqs
     with pytest.raises(ValueError, match=rf"1\.\.{seats}|measured"):
-        validate_launch(fleet.clusters["stt"], {"model": "faster-whisper-large-v3-turbo", "max_num_seqs": seats + 1})
-    stt = fleet.clusters["stt"]
+        validate_launch(fleet.servers["stt"], {"model": "faster-whisper-large-v3-turbo", "max_num_seqs": seats + 1})
+    stt = fleet.servers["stt"]
     fw = next(m for m in stt.choices if m.spec.node_engine == "faster-whisper")
     launch = validate_launch(stt, {"model": fw.ref})
-    with pytest.raises(ValueError, match="gpu_ram_max_gib 1"):
+    with pytest.raises(ValueError, match="box apu's 1 GiB"):
         ENGINES["faster-whisper"].fit("w", fw, stt.serving_cards[0].type, launch,
-                                      box=replace(stt.boxes[0], gpu_ram_max_gib=1))
+                                      box=replace(stt.boxes[0], pool_gib=1, pool_said="1 GiB stated here"))
     with pytest.raises(ValueError, match="kv_cache_memory"):
         ENGINES["faster-whisper"].fit("w", fw, stt.serving_cards[0].type, replace(launch, kv_cache_memory=1 << 30),
                                       box=stt.boxes[0])
@@ -201,7 +209,7 @@ def test_the_nemo_engine_is_the_services_but_for_ctranslate2s_compute_type():
         "nemo", "parakeet-tdt-0.6b-v3", "8")
     assert "EDGE_NODE_COMPUTE_TYPE" not in env
     with pytest.raises(ValueError, match="takes no compute_type"):
-        validate_launch(fleet.clusters["stt"], {"model": "parakeet-tdt-0.6b-v3", "compute_type": "int8"})
+        validate_launch(fleet.servers["stt"], {"model": "parakeet-tdt-0.6b-v3", "compute_type": "int8"})
 
 
 def test_a_chat_nodes_env_names_the_vllm_engine_and_its_tool_parser():
@@ -220,25 +228,25 @@ def test_the_audio_paths_are_the_transcription_task():
         assert task_of_path(path) == "chat"
 
 
-PAIR_STT = PAIR.replace("    control: ssh\n", "    control: ssh\n    run_at_boot: true\n    default: true\n").replace(
+PAIR_STT = PAIR.replace(
     "  gateway:\n    hostname: gateway-host\n    platform: linux/amd64\n    cards:\n"
     "      - {index: 0, type: radeon8060s, serves: false}\n",
     "  gateway:\n    hostname: gateway-host\n    label: gateway-gpu\n    platform: linux/amd64\n"
-    "    gpu_ram_max_gib: 32\n    node_limits: {memory_gib: 24, cpus: 16, pids: 4096, nice: 10}\n    cards:\n"
-    "      - {index: 0, type: radeon8060s, serves: true}\n").replace("backends:", STT.split("clusters:\n", 1)[1].split(
-    "backends:", 1)[0].replace("    control: local\n", "    control: local\n    run_at_boot: true\n").replace(
-    "{box: apu}", "{box: gateway}") + "backends:")
+    "    ram_gib: 37\n    node_limits: {memory_gib: 24, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}\n    cards:\n"
+    "      - {index: 0, type: radeon8060s, serves: true}\n").replace("load_balancers:", STT.split("servers:\n", 1)[1].split(
+    "load_balancers:", 1)[0].replace(
+    "boxes: [apu]", "boxes: [gateway]") + "load_balancers:") + STT.rsplit("\n", 2)[1] + "\n"     # its transcription LB
 HELD = {"configured": True, "held": True, "state": "running", "desired": {"mode": "cluster"}, "max_depth": 4}
 
 
 def _cfg(tmp_path) -> Config:
-    return replace(Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, PAIR_STT),
-                                    "LB_CLUSTER_STATE": str(tmp_path / "c.json")}), broker_enabled=False)
+    return replace(Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, PAIR_STT),
+                                    "LB_SERVER_STATE": str(tmp_path / "c.json")}), broker_enabled=False)
 
 
 def _snap(*backends) -> Snapshot:
     return Snapshot(now=100.0, backends=list(backends), leases=[], last_request_at=99.0, last_pressure_at=None,
-                    db_ok=True, extra={"cluster": HELD, "clusters": {"pair": HELD, "stt": HELD}})
+                    db_ok=True, extra={"cluster": HELD, "clusters": {"pair": HELD, "stt": HELD, "speech": HELD}})
 
 
 PAIR_HEAD = Backend(kind=CLUSTER, url="http://pair:8100", live=True, served_models=("Qwen/Qwen3.8-27B",),
@@ -257,43 +265,51 @@ def test_a_transcription_goes_to_the_transcription_node_whatever_model_it_names(
 
 #: A second speech cluster: Parakeet on the pair's second box, started by its own deployment (control none).
 SPEECH = """  speech:
+    load_balancer: transcription
     control: none
-    run_at_boot: true
+    protocols: [openai_transcriptions]
     model: parakeet-tdt-0.6b-v3
     url: http://192.0.2.11:18000
-    ranks:
-      - {box: node-2}
+    boxes: [node-2]
 """
 PARAKEET = "/models/parakeet-tdt-0.6b-v3"
 SPEECH_HEAD = Backend(kind=CLUSTER, url="http://192.0.2.11:18000", live=True, served_models=(PARAKEET,),
                       depth_known=True, cluster="speech")
 
 
-def _two_speech(tmp_path, stt_default: bool = True) -> Config:
-    text = PAIR_STT.replace("    control: local\n    run_at_boot: true\n",
-                            "    control: local\n    run_at_boot: true\n" + ("    default: true\n" if stt_default else "")
-                            ).replace("backends:", SPEECH + "backends:")
-    return replace(Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, text), "LB_CLUSTER_STATE": str(tmp_path / "c.json")}),
+def _two_speech(tmp_path, loose: str = "[stt]") -> Config:
+    """Two speech servers on the transcription load balancer; `loose`: the order an upload naming neither walks."""
+    text = PAIR_STT.replace("load_balancers:", SPEECH + "load_balancers:").replace("loose: [stt]", f"loose: {loose}")
+    return replace(Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, text), "LB_SERVER_STATE": str(tmp_path / "c.json")}),
                    broker_enabled=False)
 
 
 def test_two_speech_clusters_a_loose_name_goes_to_the_default_a_served_one_to_its_server(tmp_path):
-    from vllm_lb.router import exact_models
-    cfg = _two_speech(tmp_path)
-    assert (cfg.default_cluster, cfg.default_cluster_for("transcription")) == ("pair", "stt")
+    cfg, catalog = _two_speech(tmp_path), ModelCatalog.load()
+    assert (cfg.default_clusters_for("chat"), cfg.default_clusters_for("transcription")) == (("pair",), ("stt",))
     s = _snap(PAIR_HEAD, STT_HEAD, SPEECH_HEAD)
     for model in ("whisper-1", None):
-        assert serving(s, cfg, model, task="transcription") == [STT_HEAD], model
-    exact = exact_models(cfg, ModelCatalog.load(), "transcription")
-    assert PARAKEET in exact and "whisper-1" not in exact
-    assert serving(s, cfg, PARAKEET, exact=True, task="transcription") == [SPEECH_HEAD]
-    assert serving(_snap(PAIR_HEAD, STT_HEAD), cfg, PARAKEET, exact=True, task="transcription") == [], \
+        assert serving(s, cfg, model, task="transcription", catalog=catalog) == [STT_HEAD], model
+    assert serving(s, cfg, PARAKEET, task="transcription", catalog=catalog) == [SPEECH_HEAD]
+    assert serving(_snap(PAIR_HEAD, STT_HEAD), cfg, PARAKEET, task="transcription", catalog=catalog) == [], \
         "the named model's server is down: nothing, never the default's whisper in its place"
 
 
-def test_two_speech_clusters_need_one_default_between_them(tmp_path):
-    with pytest.raises(ValueError, match="2 transcription clusters declared .* exactly one says default: true"):
-        _two_speech(tmp_path, stt_default=False)
+def test_two_speech_servers_neither_listed_take_only_the_uploads_that_name_them(tmp_path):
+    """Which server takes a loose upload is the load balancer's `loose` order — no server need be it: with none
+    listed, an upload naming neither model is offered nobody, and a served name still reaches its server."""
+    cfg, catalog = _two_speech(tmp_path, loose="[]"), ModelCatalog.load()
+    assert cfg.default_clusters_for("transcription") == ()
+    s = _snap(PAIR_HEAD, STT_HEAD, SPEECH_HEAD)
+    assert serving(s, cfg, None, task="transcription", catalog=catalog) == []
+    assert serving(s, cfg, PARAKEET, task="transcription", catalog=catalog) == [SPEECH_HEAD]
+
+
+def test_the_loose_order_decides_which_speech_server_takes_an_unnamed_upload(tmp_path):
+    cfg, catalog = _two_speech(tmp_path, loose="[speech, stt]"), ModelCatalog.load()
+    assert serving(_snap(PAIR_HEAD, STT_HEAD, SPEECH_HEAD), cfg, None, task="transcription", catalog=catalog) == [SPEECH_HEAD]
+    assert serving(_snap(PAIR_HEAD, STT_HEAD), cfg, None, task="transcription", catalog=catalog) == [STT_HEAD], \
+        "the first listed is down: the next ready one takes it"
 
 
 def test_the_model_field_is_read_off_the_form():
@@ -368,8 +384,8 @@ def stt_live(tmp_path):
     from vllm_lb.proxy import Proxy
     pair, stt = FakeBackend(served=("Qwen/Qwen3.8-27B",)), FakeBackend(served=("openai/whisper-large-v3-turbo",))
     stt.reply_json = {"text": "she sells seashells"}
-    text = PAIR_STT.replace("http://192.0.2.10:8100", pair.url).replace("http://stt-node:8000", stt.url)
-    cfg = replace(Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, text), "LB_CLUSTER_STATE": str(tmp_path / "c.json")}),
+    text = head_at(PAIR_STT, pair.url).replace("http://stt-node:8000", stt.url)
+    cfg = replace(Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, text), "LB_SERVER_STATE": str(tmp_path / "c.json")}),
                   listen_host="127.0.0.1", listen_port=0, connect_timeout_s=2.0, first_byte_timeout_s=10.0,
                   broker_enabled=False, cluster_hold_s=0.0)
     hub = Hub(cfg)
@@ -432,7 +448,7 @@ def test_an_upload_that_is_not_a_form_is_a_400_never_sent(stt_live):
 def test_a_chat_request_naming_the_speech_model_is_refused_naming_only_chat_models_live(tmp_path):
     """The speech model is a catalog model only the stt cluster runs: on a chat path it is refused (never moved onto
     the pair), and the refusal lists what a CHAT request may name — not the speech model it cannot use."""
-    from vllm_lb.router import eligible
+    from tests.routing import eligible
     verdict = eligible(_snap(PAIR_HEAD, STT_HEAD), _cfg(tmp_path), model="openai/whisper-large-v3-turbo")
     assert verdict.backends == [] and "Qwen/Qwen3.8-27B" in verdict.why
     assert "live: Qwen/Qwen3.8-27B" in verdict.why and "live: " + "openai" not in verdict.why
@@ -447,11 +463,10 @@ def two_speech_live(tmp_path):
     pair, stt, speech = (FakeBackend(served=("Qwen/Qwen3.8-27B",)), FakeBackend(served=("openai/whisper-large-v3-turbo",)),
                          FakeBackend(served=(PARAKEET,)))
     stt.reply_json, speech.reply_json = {"text": "whisper"}, {"text": "parakeet"}
-    text = (PAIR_STT.replace("    control: local\n    run_at_boot: true\n", "    control: local\n    run_at_boot: true\n"
-                             "    default: true\n").replace("backends:", SPEECH + "backends:")
-            .replace("http://192.0.2.10:8100", pair.url).replace("http://stt-node:8000", stt.url)
+    text = (head_at(PAIR_STT.replace("load_balancers:", SPEECH + "load_balancers:"), pair.url)
+            .replace("http://stt-node:8000", stt.url)
             .replace("http://192.0.2.11:18000", speech.url))
-    cfg = replace(Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, text), "LB_CLUSTER_STATE": str(tmp_path / "c.json")}),
+    cfg = replace(Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, text), "LB_SERVER_STATE": str(tmp_path / "c.json")}),
                   listen_host="127.0.0.1", listen_port=0, connect_timeout_s=2.0, first_byte_timeout_s=10.0,
                   broker_enabled=False, cluster_hold_s=0.0)
     hub = Hub(cfg)

@@ -4,8 +4,8 @@ Never a runtime object: no LB module imports this one, the panel offers none, th
 one is refused at boot (fleet.RETIRED_FLEET_KEYS / RETIRED_CLUSTER_KEYS). Operator, 2026-10-30: "Blueprints meant to be
 only for agent to build their own fleet settings, not something user chooses" (docs/design/engines.md, "Blueprints").
 
-WHY A THIRD THING BESIDE THE LIBRARY. The model library (library/models.json, recipes.json, measurements.json, the image
-matrix, the accelerators) is MEASURED FACT: what a checkpoint is, how an engine launches it, what it was measured to
+WHY A THIRD THING BESIDE THE LIBRARY. The model library (library/models.json, recipes/<model-id>/recipe.yml, measurements.json, the
+image matrix, the accelerators) is MEASURED FACT: what a checkpoint is, how an engine launches it, what it was measured to
 take. It must not carry anybody's choice — the day the pair's live 12 seats × 131,072 became a library default, every
 other deployment would start at a figure chosen for one pair of boxes and nobody could tell it from a measurement. A
 blueprint is the choice, said as one: a model and EVERY knob its target's Start takes, the target it is for (an
@@ -42,15 +42,13 @@ from types import MappingProxyType
 from typing import Any, Mapping
 
 from vllm_lb import yamlfile
+#: THE KNOBS OF A CLUSTER START (recipes.CLUSTER_KNOBS: one tuple for a recipe target and a blueprint); the wizard's
+#: `cluster.first_start_settings` takes exactly these (deploy/setup/render.py reads this name).
+from vllm_lb.recipes import CLUSTER_KNOBS, check_cluster_knobs
 
 #: Where the shipped blueprints sit: one `<id>.yml` a blueprint, beside the rest of the library.
 BLUEPRINTS_DIR = Path(__file__).resolve().parent / "library" / "blueprints"
 
-#: THE KNOBS OF A CLUSTER START, in the order the switch takes them (`cluster.DesiredStore.set`): seats and context
-#: (always numbers in the switch), then every engine knob the POST /lb/clusters/<name> body names. The wizard's
-#: `cluster.first_start_settings` takes exactly these (deploy/setup/render.py reads this tuple).
-CLUSTER_KNOBS = ("max_num_seqs", "max_model_len", "max_num_batched_tokens", "num_speculative_tokens", "kv_cache_dtype",
-                 "kv_cache_memory", "ple_replicate", "kv_offload_gib", "long_prefill_token_threshold")
 #: The keys of a blueprint, all required — explicit-complete; a node's also names the parsers it was run with.
 KEYS = ("label", "source", "target", "model", "uncensored", "estimated", "knobs")
 NODE_KEYS = (*KEYS, "fixed")
@@ -58,8 +56,6 @@ NODE_KEYS = (*KEYS, "fixed")
 TARGET_KEYS = ("accelerator", "tp", "control")
 #: A blueprint id: the file's stem, what the wizard's `cluster.blueprint` answer names.
 ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,95}")
-#: The pool sized at each Start from what the boxes have left (cluster.KV_AUTO's word) — a value, not a size.
-KV_AUTO = "auto"
 
 
 @dataclass(frozen=True)
@@ -167,11 +163,14 @@ def parse(bid: str, raw: Any, where: str) -> Blueprint:
 
 @functools.cache
 def _library_rows() -> tuple[dict, dict, dict]:
-    """(models, recipes, measurements) of the shipped library, each by model id — read once, as `catalog.document` does."""
+    """(models, recipes, measurements) of the shipped library, each by model id — read once, as `catalog.document` does.
+    A recipe is the recipe library's (vllm_lb/recipes.py) as a mapping: its `launch` and `node_engine`."""
+    from vllm_lb import recipes as recipe_lib
     from vllm_lb.catalog import _by_model, _library
     models = {m["id"]: m for m in _library("models.json", "models") if isinstance(m, dict) and "id" in m}
-    return (models, _by_model(_library("recipes.json", "recipes"), "recipes.json"),
-            _by_model(_library("measurements.json", "measurements"), "measurements.json"))
+    rows = {mid: {"launch": {m: dict(p) for m, p in r.launch.items()}, "node_engine": r.node_engine}
+            for mid, r in recipe_lib.library().items()}
+    return models, rows, _by_model(_library("measurements.json", "measurements"), "measurements.json")
 
 
 def _value(fact: Any) -> Any:
@@ -211,7 +210,7 @@ def fixed_set(bp: Blueprint) -> tuple[str, ...]:
 def check_library(bp: Blueprint) -> None:
     """THE LIBRARY CHECK (module docstring, 1): ValueError naming the blueprint and what is wrong — the model and its
     twin, the knob set complete and nothing else, the null rule, the image matrix, measured-or-explicit-estimate."""
-    from vllm_lb.catalog import CLUSTER_MODE, ENGINE_REFUSES
+    from vllm_lb.catalog import CLUSTER_MODE
     from vllm_lb.fleet import ENGINES
     from vllm_lb.hardware import accelerators
     from vllm_lb.images import ImageMissing, image_for, images
@@ -229,10 +228,10 @@ def check_library(bp: Blueprint) -> None:
     engine = engine_of(bp)
     recipe = (recipes.get(bp.model) or {}).get("launch", {}).get(CLUSTER_MODE)
     if bp.node and engine not in ENGINES:
-        raise ValueError(f"{w}: {bp.model} names no node engine (library/recipes.json node_engine): a "
+        raise ValueError(f"{w}: {bp.model} names no node engine (library/recipes/<model-id>/recipe.yml node_engine): a "
                          f"{bp.target.control} node cannot run it")
     if not bp.node and recipe is None:
-        raise ValueError(f"{w}: {bp.model} has no cluster recipe (library/recipes.json launch.cluster)")
+        raise ValueError(f"{w}: {bp.model} has no cluster recipe (library/recipes/<model-id>/recipe.yml launch.cluster)")
     # THE KNOB SET, complete and nothing else.
     want = knob_set(bp)
     missing = [k for k in want if k not in bp.knobs]
@@ -247,29 +246,11 @@ def check_library(bp: Blueprint) -> None:
         raise ValueError(f"{w}: fixed names exactly {', '.join(fixed)} (the node's parsers, the fleet launch "
                          f"block's), got {', '.join(map(str, bp.fixed)) or 'none'}")
     if not bp.node:
-        # THE NULL RULE of a cluster Start: a value for every knob the engine takes; null — and only null — for one it
-        # does not, and for a PLE placement where the model has no PLE table.
-        refuses = ENGINE_REFUSES.get(engine, {})
-        no_table = recipe.get("ple_replicate") is None
-        for k in CLUSTER_KNOBS:
-            v = bp.knobs[k]
-            must_null = k in refuses or (k == "ple_replicate" and no_table)
-            if must_null and v is not None:
-                why = refuses.get(k) or f"{bp.model} has no PLE table to place"
-                raise ValueError(f"{w}: knobs.{k} must be null: {why}")
-            if not must_null and v is None:
-                raise ValueError(f"{w}: knobs.{k} is null — write the value it resolves to (an explicit-complete "
-                                 f"blueprint never changes when a library row does)")
-            if v is None:
-                continue
-            if k == "ple_replicate" and not isinstance(v, bool):
-                raise ValueError(f"{w}: knobs.ple_replicate must be true or false, got {v!r}")
-            if k == "kv_cache_dtype" and not isinstance(v, str):
-                raise ValueError(f"{w}: knobs.kv_cache_dtype must be a dtype name, got {v!r}")
-            if k == "kv_cache_memory" and v != KV_AUTO and not _whole(v):
-                raise ValueError(f"{w}: knobs.kv_cache_memory must be bytes or \"{KV_AUTO}\", got {v!r}")
-            if k not in ("ple_replicate", "kv_cache_dtype", "kv_cache_memory") and not _whole(v):
-                raise ValueError(f"{w}: knobs.{k} must be a whole number, got {v!r}")
+        from vllm_lb.recipes import has_ple_table
+        check_cluster_knobs(f"{w}: knobs", dict(bp.knobs), engine=engine,
+                            no_ple_table=not has_ple_table(measured.get(bp.model)),
+                            null_hint="write the value it resolves to (an explicit-complete blueprint never changes "
+                                      "when a library row does)")
     # THE MODEL'S OWN LIMITS (models.json `limits`) bound seats and context, wherever the target.
     limits = row.get("limits") or {}
     lo, hi = limits.get("max_num_seqs", [1, None])

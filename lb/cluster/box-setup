@@ -1,0 +1,295 @@
+#!/usr/bin/env bash
+# box-setup — see what a box offers a catflops fleet, give it its BOX IDENTITY, and remove the fleet's own labelled
+# containers from it (docs/design/box-setup.md; vllm_lb/box_setup.py drives it).
+#
+# Adding a box is one hand-written fleet-file entry (its hardware type and its `ssh`); the gateway's box setup does the
+# rest over that connection. Like lb/cluster/tp-rank, nothing is installed on the box: vllm_lb.box_setup sends this
+# file's bytes on stdin to `env BOX_…=… bash -s -- <verb> <args…>` on every call, so the copy that runs is always the
+# one the gateway was built with.
+#
+# * Five verbs, from argv only (every argument [A-Za-z0-9_.-], ids 16 lowercase hex):
+#     probe                       what the box has — docker and its runtimes, the GPU device nodes, the storage dirs
+#                                 (BOX_STORAGE_DIRS, colon-separated, `~/` = this account's home), its identity, its boot
+#                                 id, and every container labelled with fleet BOX_FLEET_ID. Read-only.
+#     stock                       what the box's DOCKER holds (vllm_lb/inventory.py): for each tag of BOX_STOCK_TAGS
+#                                 (space-separated) docker's id and size, or nothing; docker's root dir; how full the
+#                                 disk under each BOX_DISK_DIRS dir (colon-separated, `~/` = this account's home) and the
+#                                 docker root is (df's used %). Read-only. (An item's `.verified` stamp is read by
+#                                 inventory.Remote.markers, the one reader of stamps.)
+#     claim <fleet> <box>         write the identity (~/.catflops/box.json) when the box has none; the same one again is
+#                                 a success; ANOTHER one is refused (2), naming it — never overwritten.
+#     remove <fleet> <id>…        `docker rm -f` each container id — only one whose catflops.fleet label is <fleet>,
+#                                 re-read here: a container without our label is never touched, whatever was asked.
+#     teardown <fleet> <box>      remove every container labelled catflops.fleet=<fleet> AND catflops.box=<box>, then
+#                                 the identity if it is <fleet>/<box> (a box taken out of the fleet file), and its
+#                                 ~/.catflops when that leaves it empty. The host's
+#                                 identity is read FIRST: the removed box's last address may reach another box now
+#                                 (DHCP, re-cabling), and a host that says it is another box, or another fleet's, is
+#                                 refused (2) naming both — nothing removed, the teardown stays pending.
+# * It decides nothing. The gateway judges what the probe saw (a missing runtime, a missing dir, which container is
+#   unwanted); this script only reports and carries out, so the rules live in one tested place (box_setup.py).
+# * It never installs anything: no package, no runtime, no directory. A missing piece is REPORTED for the gateway to
+#   refuse naming it; making a storage dir here could write onto a mount point whose drive is not mounted.
+# * Nothing runs until the LAST line (a prefix of the script, cut off in transit, only defines functions).
+#
+# Output: ONE JSON line. Exit: 0 done · 1 could not be done here (docker) · 2 refused (bad request, foreign identity).
+set -euo pipefail
+export LC_ALL=C
+IFS=$' \t\n'
+
+readonly USAGE='probe | stock | claim <fleet> <box> | remove <fleet> <container id>... | teardown <fleet> <box>'
+#: A fleet or box id as vllm_lb/box_setup.py makes them (`new_id`): 16 lowercase hex.
+readonly ID='^[0-9a-f]{16}$'
+#: The identity file, one line in exactly this form — tp-rank reads the same (its IDENTITY_LINE) before it labels a
+#: rank, and tests/test_box_setup.py pins that both scripts and box_setup.IDENTITY_LINE spell it alike.
+readonly IDENTITY_LINE='^\{"fleet": "([0-9a-f]{16})", "box": "([0-9a-f]{16})"\}$'
+readonly LIST_FORMAT='{{.ID}}|{{.Names}}|{{.Label "catflops.box"}}|{{.Label "catflops.role"}}|{{.Label "catflops.server"}}|{{.State}}'
+
+# A JSON string literal, byte by byte (tp-rank's json_str: docker's text brings quotes and control bytes).
+json_str() {
+  local s=$1 out='' c code i
+  for ((i = 0; i < ${#s}; i++)); do
+    c=${s:i:1}
+    case $c in
+      \") out+='\"' ;;
+      \\) out+='\\' ;;
+      $'\n') out+='\n' ;;
+      $'\r') out+='\r' ;;
+      $'\t') out+='\t' ;;
+      [[:cntrl:]])
+        printf -v code '\\u%04x' "'$c"
+        out+=$code
+        ;;
+      *) out+=$c ;;
+    esac
+  done
+  printf '"%s"' "$out"
+}
+
+fail() {
+  local msg=$2
+  (( ${#msg} <= 2000 )) || msg="...${msg: -2000}"
+  printf '{"ok": false, "error": %s%s}\n' "$(json_str "$msg")" "${3:+, $3}"
+  exit "$1"
+}
+
+dock() {
+  DRC=0
+  DOUT=$(docker "$@" 2>&1) || DRC=$?
+}
+
+# Did docker say the container does not exist (tp-rank's no_such: 29.x and older wordings)? Nothing looser: "No such
+# file" from a broken docker wrapper is a failure, not an absent container.
+no_such() {
+  local said=${DOUT,,}
+  [[ $said == *"no such object"* || $said == *"no such container"* ]]
+}
+
+identity_path() { printf '%s/.catflops/box.json' "$HOME"; }
+
+# IDENTITY: the JSON the identity file stands for — null (no file), {"fleet", "box"}, or {"error"} for a file this
+# gateway did not write (never read as absent: that would let a claim overwrite it).
+read_identity() {
+  local path line
+  path=$(identity_path)
+  IDENTITY=null IDENTITY_FLEET='' IDENTITY_BOX=''
+  [[ -e $path ]] || return 0
+  if ! line=$(head -c 256 "$path" 2>&1); then
+    IDENTITY="{\"error\": $(json_str "unreadable: $line")}"
+    return 0
+  fi
+  line=${line%$'\n'}
+  if [[ $line =~ $IDENTITY_LINE ]]; then
+    IDENTITY_FLEET=${BASH_REMATCH[1]} IDENTITY_BOX=${BASH_REMATCH[2]}
+    IDENTITY="{\"fleet\": \"$IDENTITY_FLEET\", \"box\": \"$IDENTITY_BOX\"}"
+  else
+    IDENTITY="{\"error\": $(json_str "not a box identity: ${line:0:64}")}"
+  fi
+}
+
+# CONTAINERS: a JSON list of every container (running or not) labelled catflops.fleet=$1.
+list_ours() {
+  local fleet=$1 out='' id name box role server state
+  dock ps -a --no-trunc --filter "label=catflops.fleet=$fleet" --format "$LIST_FORMAT"
+  (( DRC == 0 )) || fail 1 "docker ps failed (exit $DRC): $DOUT"
+  while IFS='|' read -r id name box role server state; do
+    [[ -n $id ]] || continue
+    out+="${out:+, }{\"id\": $(json_str "$id"), \"name\": $(json_str "$name"), \"box\": $(json_str "$box"),"
+    out+=" \"role\": $(json_str "$role"), \"server\": $(json_str "$server"), \"state\": $(json_str "$state")}"
+  done <<<"$DOUT"
+  CONTAINERS="[$out]"
+}
+
+cmd_probe() {
+  local docker_json runtimes='' storage='' dir seen boot
+  if ! command -v docker >/dev/null 2>&1; then
+    docker_json='{"ok": false, "error": "no docker command on this box"}'
+  else
+    dock version --format '{{.Server.Version}}'
+    if (( DRC != 0 )); then
+      docker_json="{\"ok\": false, \"error\": $(json_str "docker version failed (exit $DRC): $DOUT")}"
+    else
+      docker_json="{\"ok\": true, \"version\": $(json_str "$DOUT")}"
+      dock info --format '{{range $k, $v := .Runtimes}}{{$k}} {{end}}'
+      (( DRC == 0 )) || fail 1 "docker info failed (exit $DRC): $DOUT"
+      for seen in $DOUT; do runtimes+="${runtimes:+, }$(json_str "$seen")"; done
+    fi
+  fi
+  local IFS=:
+  for dir in ${BOX_STORAGE_DIRS-}; do
+    [[ -n $dir ]] || continue
+    seen=${dir/#\~\//$HOME/}
+    storage+="${storage:+, }{\"dir\": $(json_str "$dir"), \"exists\": $([[ -d $seen ]] && echo true || echo false)}"
+  done
+  IFS=$' \t\n'
+  read_identity
+  CONTAINERS=null
+  if [[ ${BOX_FLEET_ID-} =~ $ID && $docker_json == '{"ok": true'* ]]; then
+    list_ours "$BOX_FLEET_ID"
+  fi
+  boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)
+  printf '{"ok": true, "hostname": %s, "boot_id": %s, "docker": %s, "runtimes": [%s], "devices": {"kfd": %s, "dri": %s}, "storage": [%s], "identity": %s, "containers": %s}\n' \
+    "$(json_str "$(hostname)")" "$(json_str "$boot")" "$docker_json" "$runtimes" \
+    "$([[ -e /dev/kfd ]] && echo true || echo false)" "$([[ -d /dev/dri ]] && echo true || echo false)" \
+    "$storage" "$IDENTITY" "$CONTAINERS"
+}
+
+# Did docker say the image is not there (`docker image inspect` of a tag it lacks)? Nothing looser, as no_such.
+no_such_image() {
+  local said=${DOUT,,}
+  [[ $said == *"no such image"* || $said == *"no such object"* ]]
+}
+
+# DISK: one {"dir", "used_pct"} for dir $1 (as the box sees it): df's used % of the filesystem under it, or nothing
+# when it is not there (the store probe reports the dir missing on its own).
+disk_of() {
+  local seen=${1/#\~\//$HOME/} pct
+  [[ -d $seen ]] || return 0
+  pct=$(df -P "$seen" 2>/dev/null | awk 'NR == 2 { sub(/%/, "", $5); print $5 }')
+  [[ $pct =~ ^[0-9]+$ ]] || return 0
+  DISK+="${DISK:+, }{\"dir\": $(json_str "$1"), \"used_pct\": $pct}"
+}
+
+cmd_stock() {
+  local dir docker_json images='' tag id size root='' IFS
+  IFS=:
+  DISK=''
+  for dir in ${BOX_DISK_DIRS-}; do [[ -n $dir ]] && disk_of "$dir"; done
+  IFS=$' \t\n'
+  if ! command -v docker >/dev/null 2>&1; then
+    docker_json='{"ok": false, "error": "no docker command on this box"}'
+  else
+    dock info --format '{{.DockerRootDir}}'
+    if (( DRC != 0 )); then
+      docker_json="{\"ok\": false, \"error\": $(json_str "docker info failed (exit $DRC): $DOUT")}"
+    else
+      root=$DOUT
+      [[ -z $root ]] || disk_of "$root"
+      for tag in ${BOX_STOCK_TAGS-}; do
+        dock image inspect -f '{{.Id}} {{.Size}}' "$tag"
+        if (( DRC != 0 )); then
+          no_such_image && continue
+          fail 1 "docker image inspect $tag failed (exit $DRC): $DOUT"
+        fi
+        read -r id size <<<"$DOUT"
+        images+="${images:+, }{\"tag\": $(json_str "$tag"), \"id\": $(json_str "$id"), \"bytes\": ${size:-0}}"
+      done
+      docker_json="{\"ok\": true, \"root\": $(json_str "$root"), \"images\": [$images]}"
+    fi
+  fi
+  printf '{"ok": true, "docker": %s, "disk": [%s]}\n' "$docker_json" "$DISK"
+}
+
+cmd_claim() {
+  local fleet=$1 box=$2 path dir
+  read_identity
+  if [[ $IDENTITY == null ]]; then
+    path=$(identity_path)
+    dir=${path%/*}
+    mkdir -p "$dir" && chmod 700 "$dir" || fail 1 "could not make $dir"
+    printf '{"fleet": "%s", "box": "%s"}\n' "$fleet" "$box" >"$path.tmp" && mv -f "$path.tmp" "$path" \
+      || fail 1 "could not write $path"
+    printf '{"ok": true, "action": "claimed", "identity": {"fleet": "%s", "box": "%s"}}\n' "$fleet" "$box"
+  elif [[ $IDENTITY_FLEET == "$fleet" && $IDENTITY_BOX == "$box" ]]; then
+    printf '{"ok": true, "action": "kept", "identity": %s}\n' "$IDENTITY"
+  else
+    fail 2 "this host already has a box identity ($(identity_path)): $IDENTITY" "\"identity\": $IDENTITY"
+  fi
+}
+
+# Remove container $2 only if docker still labels it catflops.fleet=$1 (and, given $3, catflops.box=$3). Appends to
+# REMOVED or SKIPPED.
+remove_one() {
+  local fleet=$1 id=$2 box=${3-}
+  dock inspect -f '{{index .Config.Labels "catflops.fleet"}}|{{index .Config.Labels "catflops.box"}}' "$id"
+  if (( DRC != 0 )); then
+    no_such && return 0                               # already gone: what was asked
+    fail 1 "docker inspect $id failed (exit $DRC): $DOUT"
+  fi
+  if [[ ${DOUT%%|*} != "$fleet" || ( -n $box && ${DOUT#*|} != "$box" ) ]]; then
+    SKIPPED+="${SKIPPED:+, }$(json_str "$id")"
+    return 0
+  fi
+  dock rm -f "$id"
+  (( DRC == 0 )) || no_such || fail 1 "docker rm -f $id failed (exit $DRC): $DOUT"
+  REMOVED+="${REMOVED:+, }$(json_str "$id")"
+}
+
+cmd_remove() {
+  local fleet=$1 id
+  shift
+  REMOVED='' SKIPPED=''
+  for id in "$@"; do remove_one "$fleet" "$id"; done
+  printf '{"ok": true, "action": "removed", "removed": [%s], "skipped": [%s]}\n' "$REMOVED" "$SKIPPED"
+}
+
+cmd_teardown() {
+  local fleet=$1 box=$2 ids=() id forgot=false
+  read_identity
+  if [[ $IDENTITY == '{"error"'* ]]; then
+    fail 2 "$(identity_path) is not one this gateway reads: $IDENTITY — nothing torn down" "\"identity\": $IDENTITY"
+  elif [[ $IDENTITY != null && ( $IDENTITY_FLEET != "$fleet" || $IDENTITY_BOX != "$box" ) ]]; then
+    fail 2 "this host is box $IDENTITY_BOX of fleet $IDENTITY_FLEET, not the removed box $box of fleet $fleet: its old address reaches another machine now — nothing torn down" "\"identity\": $IDENTITY"
+  fi
+  dock ps -a -q --no-trunc --filter "label=catflops.fleet=$fleet" --filter "label=catflops.box=$box"
+  (( DRC == 0 )) || fail 1 "docker ps failed (exit $DRC): $DOUT"
+  for id in $DOUT; do ids+=("$id"); done
+  REMOVED='' SKIPPED=''
+  for id in ${ids[@]+"${ids[@]}"}; do remove_one "$fleet" "$id" "$box"; done
+  if [[ $IDENTITY_FLEET == "$fleet" && $IDENTITY_BOX == "$box" ]]; then
+    rm -f "$(identity_path)" || fail 1 "could not remove $(identity_path)"
+    # the dir claim made goes too when nothing else is in it — a file of anyone else's keeps it
+    local dir; dir=$(dirname "$(identity_path)")
+    if [[ -d $dir && -z $(ls -A "$dir") ]]; then
+      rmdir "$dir" || fail 1 "could not remove the empty $dir"
+    fi
+    forgot=true
+  fi
+  printf '{"ok": true, "action": "torn_down", "removed": [%s], "skipped": [%s], "identity_removed": %s, "identity": %s}\n' \
+    "$REMOVED" "$SKIPPED" "$forgot" "$IDENTITY"
+}
+
+main() {
+  (( $# > 0 )) || fail 2 "no command; expected $USAGE"
+  local arg
+  for arg in "$@"; do
+    [[ $arg =~ ^[A-Za-z0-9_.-]+$ ]] || fail 2 "refused argument '${arg:0:64}': only [A-Za-z0-9_.-] is accepted"
+  done
+  local verb=$1
+  shift
+  case $verb in
+    probe) (( $# == 0 )) || fail 2 "probe takes no arguments"; cmd_probe ;;
+    stock) (( $# == 0 )) || fail 2 "stock takes no arguments"; cmd_stock ;;
+    claim|teardown)
+      (( $# == 2 )) || fail 2 "usage: $verb <fleet id> <box id>"
+      [[ $1 =~ $ID && $2 =~ $ID ]] || fail 2 "$verb: a fleet id and a box id are 16 lowercase hex each"
+      "cmd_$verb" "$1" "$2" ;;
+    remove)
+      (( $# >= 2 )) || fail 2 "usage: remove <fleet id> <container id>..."
+      [[ $1 =~ $ID ]] || fail 2 "remove: a fleet id is 16 lowercase hex"
+      cmd_remove "$@" ;;
+    *) fail 2 "unknown verb '${verb:0:32}'; expected $USAGE" ;;
+  esac
+}
+
+main "$@"

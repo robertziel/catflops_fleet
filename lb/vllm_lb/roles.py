@@ -64,7 +64,9 @@ def caller(headers: Mapping[str, str]) -> Member | None:
 MEMBER_POSTS = frozenset({"/v1/messages", "/v1/messages/count_tokens", "/v1/chat/completions", "/v1/completions",
                           "/v1/responses", "/v1/audio/transcriptions", "/v1/audio/translations"})
 #: What a member reads besides the page's static files: the page itself, the narrowed status and their models.
-MEMBER_READS = frozenset({"/", "/index.html", "/lb/status", "/lb/stream", "/v1/models"})
+#: `/auth/session`: the page's door (connect.LB_SESSION), asked at every load — answered for a member as for anyone,
+#: so their own page makes no request it is refused. (A gate in front answers it first; this is the gateway's own.)
+MEMBER_READS = frozenset({"/", "/index.html", "/lb/status", "/lb/stream", "/v1/models", "/auth/session"})
 #: Pages that are an admin's even though they are static files (the run history: everyone's requests, every box).
 ADMIN_PAGES = ("/benchmarks", "/sessions")
 
@@ -93,16 +95,49 @@ def member_may(method: str, path: str, is_static) -> bool:
     return method == "POST" and path in MEMBER_POSTS
 
 
-def turn_refusal(member: Member, model, served: bool) -> tuple[int, dict] | None:
-    """A member's turn: (status, body) when it may not go, None when it may. `served`: the model is a served name of
-    some live server right now (proxy `_exact_models`)."""
+def coverage(member: Member, names=(), weights=None):
+    """IS A NAME ONE OF THIS MEMBER'S MODELS — the one answer their turns (403), their /v1/models and their
+    /lb/status ask. A grant names a model, however it is named, and covers the names of EXACTLY those weights:
+
+      * the granted name itself;
+      * another name of a server that holds a granted name NOW (`names`: router.names_now — the one resolution
+        routing asks): a running server says which weights a name is, so a grant by ref covers the served name of
+        the server running that ref, and the other way round;
+      * with no server to say, the CATALOG's names of the weights the grants name (`weights(name)`: the refs a name
+        names, router.weights_of — an id or `<id>@<variant>` names itself, a served name every variant sharing
+        it): a name is covered when every set of weights it names is granted. So one variant's grant never covers
+        the served name it shares with its twin — nor the twin."""
+    granted = member.models
+    weights = weights or (lambda name: frozenset())
+    refs = frozenset(r for g in granted for r in weights(g))
+
+    def covered(model) -> bool:
+        if not isinstance(model, str) or not model:
+            return False
+        if model in granted or any(model in own and own & granted for own in names):
+            return True
+        named = weights(model)
+        return bool(named) and named <= refs
+    return covered
+
+
+def turn_refusal(member: Member, model, served: bool, covered=None, weights=None) -> tuple[int, dict] | None:
+    """A member's turn: (status, body) when it may not go, None when it may. `served`: a live server serves the model
+    as named right now (router.serving_now); `covered`: `coverage` of this member (None: the granted names alone);
+    `weights`: the catalog's refs of a name, for the 403's words."""
+    covered = covered or coverage(member)
+    grant = ", ".join(sorted(member.models))
     if not isinstance(model, str) or not model:
         return 400, {"error": {"type": "model_required",
                                "message": "name one of your models in `model`: "
-                                          + (", ".join(sorted(member.models)) or "none is granted to you yet")}}
-    if model not in member.models:
-        return 403, {"error": {"type": "model_not_granted",
-                               "message": f"{model} is not one of your models; ask an admin to grant it"}}
+                                          + (grant or "none is granted to you yet")}}
+    if not covered(model):
+        named = sorted(weights(model)) if weights is not None else []
+        held = sorted(r for g in member.models for r in weights(g) if r in named) if named else []
+        which = (f"{model} names {' and '.join(named)}, and your grant ({grant}) covers only {', '.join(held)}"
+                 if len(named) > 1 and held else
+                 f"{model} is not one of your models: your grant ({grant or 'nothing yet'}) does not cover it")
+        return 403, {"error": {"type": "model_not_granted", "message": f"{which}; ask an admin to grant it"}}
     if not served:
         return 503, {"error": {"type": "model_not_loaded",
                                "message": f"{model} is not loaded on any server now; ask an admin to start it"}}
@@ -116,14 +151,16 @@ def routed_elsewhere(model: str) -> tuple[int, dict]:
                            "message": f"no server of {model} could take this turn now; nothing was sent -- retry"}}
 
 
-def member_models(payload: dict, member: Member) -> dict:
-    """/v1/models for a member: the granted models only, as listed for an admin."""
-    return {**payload, "data": [d for d in payload.get("data", []) if d.get("id") in member.models]}
+def member_models(payload: dict, member: Member, covered=None) -> dict:
+    """/v1/models for a member: the models their grants cover (`coverage`), as listed for an admin."""
+    covered = covered or coverage(member)
+    return {**payload, "data": [d for d in payload.get("data", []) if covered(d.get("id"))]}
 
 
 def _cluster_models(cluster) -> set[str]:
-    """The served names a fleet cluster can load: its model choices."""
-    return {getattr(m.spec, "served_name", None) for m in getattr(cluster, "choices", ())} - {None}
+    """The names of the models a fleet cluster can load: its choices, by served name and by ref."""
+    return {n for m in getattr(cluster, "choices", ())
+            for n in (getattr(m.spec, "served_name", None), getattr(m, "ref", None))} - {None}
 
 
 #: what a member reads where /lb/status has an error's TEXT: that something failed, not why (an ssh error names a
@@ -134,7 +171,7 @@ WITHHELD = "withheld: the reason is an admin's"
 #: the keys of a backend row a member reads (an ALLOWLIST): not its `url` / `host_label` (the engine's address and
 #: name on the network) nor `last_error` (its text names them)
 MEMBER_BACKEND_KEYS = frozenset({
-    "kind", "box", "box_alive", "cluster", "live", "loaded", "parked", "penalised", "served_models", "max_model_len",
+    "kind", "box", "box_alive", "server", "live", "loaded", "parked", "penalised", "served_models", "max_model_len",
     "waiting", "running", "inflight", "depth_known", "depth_read_at", "throughput", "tokens_per_s", "history",
     "stalled_s", "failure_streak", "last_probe_at", "last_used_at", "gen_tokens_total", "prompt_tokens_total"})
 #: the keys of a server view a member reads (an ALLOWLIST): what it is, its state and its figures -- not its address,
@@ -192,7 +229,7 @@ def _member_box(box: dict) -> dict:
     return out
 
 
-def _member_server(view: dict, models: frozenset) -> dict:
+def _member_server(view: dict, covered) -> dict:
     out = {}
     for k, v in view.items():
         if k not in MEMBER_SERVER_KEYS:
@@ -202,32 +239,35 @@ def _member_server(view: dict, models: frozenset) -> dict:
         elif k == "boxes" and isinstance(v, dict):
             out[k] = {name: _member_box(box) for name, box in v.items()}
         elif k == "models" and isinstance(v, list):
-            out[k] = [m for m in v if isinstance(m, dict) and m.get("served_name") in models]
+            out[k] = [m for m in v if isinstance(m, dict) and covered(m.get("served_name"))]
         else:
             out[k] = v
     return out
 
 
-def member_status(status: dict, member: Member, fleet, cluster_name: str | None = None) -> dict:
+def member_status(status: dict, member: Member, fleet, cluster_name: str | None = None, covered=None) -> dict:
     """/lb/status for a member: what their models touch, nothing more. A server is theirs when it SERVES a granted
     model now or CAN LOAD one (a fleet cluster whose choices include it); its boxes are theirs to see. Everyone else's
     requests (the queue's rows carry prompt snippets), leases and runs are not -- those keys are kept, EMPTY, so the
-    page renders; every other key of /lb/status is left out (an allowlist). `cluster_name`: the one cluster `status["cluster"]` is (the LB's cluster_name), None for none."""
+    page renders; every other key of /lb/status is left out (an allowlist). `cluster_name`: the one cluster `status["server"]` is (the LB's cluster_name), None for none."""
     models = member.models
-    fleet_clusters = getattr(fleet, "clusters", {}) or {}
-    can_load = {n for n, c in fleet_clusters.items() if _cluster_models(c) & models}
+    # THEIRS is what their grants COVER (`coverage`: the one answer their turns and /v1/models get) — None: the
+    # granted names alone.
+    covered = covered or coverage(member)
+    fleet_clusters = getattr(fleet, "servers", {}) or {}
+    can_load = {n for n, c in fleet_clusters.items() if any(covered(m) for m in _cluster_models(c))}
 
     def serves_theirs(view: dict) -> bool:
         s = view.get("serves") or {}
-        return s.get("served_name") in models
+        return covered(s.get("served_name"))
 
-    clusters = {n: v for n, v in (status.get("clusters") or {}).items() if n in can_load or serves_theirs(v)}
+    clusters = {n: v for n, v in (status.get("servers") or {}).items() if n in can_load or serves_theirs(v)}
     backends = [b for b in status.get("backends", [])
-                if set(b.get("served_models") or ()) & models or b.get("cluster") in clusters]
+                if any(covered(m) for m in b.get("served_models") or ()) or b.get("server") in clusters]
     boxes = {b.get("box") for b in backends if b.get("box")}
     for n in clusters:
         boxes |= {x.name for x in getattr(fleet_clusters.get(n), "boxes", ())}
-    one = status.get("cluster") or {}
+    one = status.get("server") or {}
     queue = status.get("queue") or {}
     models_block = status.get("models") or {}
     # BUILT FROM AN ALLOWLIST: only these keys, so a key /lb/status gains tomorrow is the admin's until
@@ -242,14 +282,20 @@ def member_status(status: dict, member: Member, fleet, cluster_name: str | None 
         "granted_models": sorted(models),
         # the two periods the page draws time with (a history's buckets, the stream's "stale") — no deployment detail
         "config": {k: (status.get("config") or {}).get(k) for k in ("probe_interval_s", "tick_s")},
-        "backends": [_member_backend(b) for b in backends],
-        "clusters": {n: _member_server(v, models) for n, v in clusters.items()},
-        "cluster": _member_server(one, models) if cluster_name is not None and cluster_name in clusters
+        # `server`: only a server they are shown — a classic server the fleet does not name goes by its host label or
+        # its URL (router.server_name), which a member's row leaves out
+        "backends": [{**_member_backend(b), "server": b.get("server") if b.get("server") in clusters else None}
+                     for b in backends],
+        "servers": {n: _member_server(v, covered) for n, v in clusters.items()},
+        "retired_keys": status.get("retired_keys") or {},
+        "server": _member_server(one, covered) if cluster_name is not None and cluster_name in clusters
         else {"configured": False},
+        # the fleet's boxes they are shown a server on — never the whole fleet's list
+        "boxes": [b for b in status.get("boxes") or [] if b in boxes],
         "hardware": {k: {hk: hv for hk, hv in (v or {}).items() if hk in MEMBER_HARDWARE_KEYS}
                      for k, v in (status.get("hardware") or {}).items() if k in boxes},
-        "models": {"cluster": [m for m in models_block.get("cluster", []) if m.get("served_name") in models],
-                   "classic": [m for m in models_block.get("classic", []) if m.get("served_name") in models],
+        "models": {"cluster": [m for m in models_block.get("cluster", []) if covered(m.get("served_name"))],
+                   "classic": [m for m in models_block.get("classic", []) if covered(m.get("served_name"))],
                    "error": _said(models_block.get("error"))},
         "leases": [], "declared": [], "swarm": {"configured": False},
         "queue": {"inflight": [], "inflight_total": 0, "recent": [],

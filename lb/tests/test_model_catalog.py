@@ -150,7 +150,7 @@ def test_deepseek_v4_flash_nvfp4_is_a_vllm_choice_launched_the_way_the_b12x_2x_b
 
 
 def test_the_second_cluster_choice_is_nvidias_qwen38_27b_nvfp4_with_the_drafter_it_ships():
-    """nvidia/Qwen3.8-27B-NVFP4 (deploy/stage-qwen38-27b-nvfp4.sh): the dense 27B in ModelOpt mixed precision,
+    """nvidia/Qwen3.8-27B-NVFP4 (fetched by deploy/stage-checkpoint.sh from its library source): the dense 27B in ModelOpt mixed precision,
     with the model's own MTP head in the checkpoint — so it launches with a drafter and a drafter view, as
     Flash-Next does. It replaced the bf16 build, which was never started on the pair."""
     spec = shipped().get(DENSE)
@@ -671,9 +671,10 @@ def test_the_status_view_carries_what_both_pickers_need():
                                "kv_cache_memory_max": None,
                                # NOTHING BENCHED FOR THIS ONE, but the row still states the seats and context it
                                # is offered (the figures the gateway's former defaults gave it, said so in the
-                               # source); no budget and no depth, so the box's and the profile's own stand.
-                               "tuned": {"max_num_seqs": 6, "max_model_len": 262144, "max_num_batched_tokens": None,
-                                         "num_speculative_tokens": None,
+                               # source) and, since its recipe target (2026-12-03), the budget and depth it ran at:
+                               # the reference pair's fleet-level 8,192 and its speculative config's 4.
+                               "tuned": {"max_num_seqs": 6, "max_model_len": 262144, "max_num_batched_tokens": 8192,
+                                         "num_speculative_tokens": 4,
                                          "source": shipped().get(DENSE).profile(CLUSTER_MODE).tuned.source},
                                # vLLM takes every knob the panel has (SGLang's: tests/test_sglang_knobs.py).
                                "refuses": {},
@@ -681,7 +682,9 @@ def test_the_status_view_carries_what_both_pickers_need():
                                "kv_cache_dtype": "int4_per_token_head",       # 4-bit on Triton, generation 263
                                # Its depth is the LB's to set: only an engine that drafts by its own rule
                                # (TensorFold, tests/test_tensorfold_engine.py) says whether it drafts.
-                               "engine_drafts": None, "pool_per_seat": False}},
+                               "engine_drafts": None, "pool_per_seat": False,
+                               # Its recipe states settings for these cards (vllm_lb/recipes.py): lit.
+                               "unlit": ""}},
         # What turns a pool into tokens is the model's, and so is whether anyone measured it — and the engine's
         # block rule for its seats (816-token blocks of 28.4 MB, 18 fixed per request; generation 105).
         "kv_bytes_per_token": 36860, "calibrated": True,
@@ -710,7 +713,8 @@ def test_the_status_view_carries_what_both_pickers_need():
                                                            "num_speculative_tokens": 4,
                                                            "source": view[FLASH]["launch"]["cluster"]["tuned"]["source"]},
                                                  "refuses": {}, "kv_cache_dtype": "fp8_e4m3",
-                                                 "engine_drafts": None, "pool_per_seat": False}}
+                                                 "engine_drafts": None, "pool_per_seat": False,
+                                                 "unlit": ""}}
     assert "OPERATOR'S CHOICE 2026-10-05" in view[FLASH]["launch"]["cluster"]["tuned"]["source"]
     # The drafter depth the profile PUBLISHES is the one a default launch really uses: the tuned one where a
     # model has it (`LaunchProfile.num_speculative_tokens`), so the page can never offer a depth the launch
@@ -728,7 +732,8 @@ def test_the_status_view_carries_what_both_pickers_need():
                                                   # A classic profile has no start input to tune: the panel's
                                                   # knobs are the CLUSTER's (`_tuned` refuses one here).
                                                   "tuned": None,
-                                                  "refuses": {}, "kv_cache_dtype": None, "engine_drafts": None, "pool_per_seat": False}}
+                                                  "refuses": {}, "kv_cache_dtype": None, "engine_drafts": None, "pool_per_seat": False,
+                                                  "unlit": ""}}
     # A classic spec has no MemoryFootprint: no token figure is offered for it, and nothing was measured.
     assert (view[SEEDED]["kv_bytes_per_token"], view[SEEDED]["calibrated"]) == (None, False)
     # The picker's "48 GB · 1,302,224 tokens" is this arithmetic, per model. 36,860 B is MEASURED: generation 103
@@ -762,7 +767,7 @@ def test_the_lb_never_imports_broker_parrots_modelspec():
 def test_the_sglang_moe_row_defaults_to_an_18_gb_kv_pool_inside_its_measured_ceiling():
     """Operator, 2026-10-10: raise the SGLang Flash-Next row's default KV pool from 7 GB (535,565 tokens: two
     full-context requests). 28 GB does not fit: with generation 186 serving the uncensored twin, the LB's own
-    estimate (GET /lb/cluster/estimate, `auto`) put the largest pool at 18 GB — box-a binds, 27.1 GiB available
+    estimate (GET /lb/servers/pair/estimate, `auto`) put the largest pool at 18 GB — box-a binds, 27.1 GiB available
     at the 7 GB pool against its 12 GiB floor. 18 GB is also under the 19 GB generations 177-179 served at and
     inside the profile's 0.85 mem_fraction ceiling. The calibration's reference stays the 7 GB MEASUREMENT: it
     anchors the arithmetic, it is not the default."""
@@ -908,3 +913,22 @@ def test_the_flash_next_rows_share_the_flop_shape_stated_once():
         assert len({repr(r[key]) for r in rows.values()}) == 1, key
     for r in rows.values():
         assert (r["flops_per_token"], r["flops_per_logit"], r["experts"], r["top_k"]) == (3.995e9, 0.636e9, 512, 10)
+
+
+def test_a_catalog_document_without_its_library_is_refused_naming_the_key():
+    """`library` — every row of the library, staged here or not — is what a request's `model` is asked of. A document
+    that lacks it is not read as "the staged rows are the library": it fails, naming the key."""
+    doc = document()
+    assert doc["library"], "the assembled document states it"
+    del doc["library"]
+    with pytest.raises(ValueError, match=r"the catalog: missing \['library'\]"):
+        ModelCatalog.from_dict(doc)
+
+
+def test_a_catalog_built_with_no_library_knows_no_names():
+    """No second definition of the library: built from specs alone it has none of its own, never the specs' rows."""
+    shipped = ModelCatalog.load()
+    bare = ModelCatalog(shipped.specs, cluster_roots=shipped.cluster_roots)
+    assert bare.library == () and bare.names() == frozenset() and bare.names_of(CLUSTER_MODE) == ()
+    assert shipped.library and shipped.names()
+

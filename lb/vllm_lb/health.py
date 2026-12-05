@@ -2,8 +2,8 @@
 
 WHY. The panel draws every box's temperature, memory, power and error counters, and nobody watches a panel at 03:00.
 A finding is the LB saying, in one line, that a figure has been where it should not be for long enough to matter —
-and the alert sender (alerts.py) says it to the operator's phone. Not done here: a
-silent 85/90 °C when a setting is unusable, fixed watts and MB. Here every threshold is either a
+and the alert sender (alerts.py) says it to the operator's phone. sparkDash's HealthEvaluator is the reference; what is
+NOT copied: its silent 85/90 °C when a setting is unusable, its fixed watts and MB. Here every threshold is either a
 figure the hardware's own driver states (the GPU's temperature headroom), or OPERATOR POLICY the fleet file states —
 and a finding without one says so.
 
@@ -17,7 +17,7 @@ THE RULES (`KINDS`), each per box, judged on its latest sample (hw.py `snapshot`
                total — one policy value that scales from a 128 GB unified box to a small discrete host. On unified
                memory this is also the GPU's memory; the rule does not need to know which family a box is.
   low_power    the busiest card ≥ `busy_gpu_pct` while the box's GPUs draw ≤ their IDLE draw + `low_power_margin_w`:
-               a GPU that says it is busy at idle draw is wedged (no fixed wattage: the threshold is per card type). The
+               a GPU that says it is busy at idle draw is wedged (sparkDash's rule; its fixed 11 W is not copied). The
                idle draw is each card TYPE's measured `idle_gpu_power_w` (hardware/types/*.yml, read through the
                hardware profile), summed over the box's cards as the box's power is; a type with none is no data
                naming its source — so a wedged 400 W card is never judged against a GB10's 11 W.
@@ -425,6 +425,13 @@ class HealthMonitor:
         self._thread: threading.Thread | None = None
         self.errors = 0
         self.last_error = ""
+
+    def follow(self, cfg) -> None:
+        """THE LIVE FLEET SWAP (proxy.py `fleet_followers`): the rules read the swapped fleet's policy (`health:`) and
+        boxes from the next tick — the findings so far kept, so a pending one is not restarted by an unrelated edit."""
+        with self._lock:
+            self.evaluator.policy = cfg.fleet.health if cfg.fleet is not None else None
+            self.evaluator.fleet = cfg.fleet
 
     def tick(self) -> None:
         try:

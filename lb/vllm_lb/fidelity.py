@@ -245,7 +245,7 @@ def describe_cluster(name: str, view: dict, spec, mode: str = "cluster") -> dict
     kv = eff.get("kv_cache_dtype") or (getattr(profile, "kv_cache_dtype", None) if profile is not None else None)
     out["kv_cache_dtype"] = kv
     if kv is None:
-        why["kv_cache_dtype"] = "neither the running cluster nor its launch profile states a KV dtype"
+        why["kv_cache_dtype"] = "neither the running server nor its launch profile states a KV dtype"
     out["why"] = why
     return out
 

@@ -82,44 +82,13 @@ from vllm_lb import engine_metrics
 LB_URL = "http://127.0.0.1:8010"
 
 
-#: The LB's own settings (gitignored), where the operator's LB_CLUSTER_URL lives. The host runner is a
-#: systemd unit with no LB_CLUSTER_URL of its own, so it reads the SAME value the LB reads: the head it
-#: measures is the head the LB serves from. One definition, two readers — never a second address.
-LB_ENV_FILE = pathlib.Path(__file__).resolve().parent / ".env"
-
-
-def _env_file_value(path: pathlib.Path, name: str) -> str:
-    """`name`'s value in a compose-style .env file, by compose's own rules: blank and `#` lines skipped,
-    an `export ` prefix and surrounding quotes dropped, the LAST definition wins. "" when the file or the
-    name is absent. Only `name` is read out of the file; nothing else in it is kept."""
-    try:
-        lines = path.read_text().splitlines()
-    except OSError:
-        return ""
-    value = ""
-    for line in lines:
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        key, sep, raw = line.removeprefix("export ").partition("=")
-        if not sep or key.strip() != name:
-            continue
-        raw = raw.strip()
-        if raw[:1] in ("'", '"') and raw.endswith(raw[:1]) and len(raw) >= 2:
-            value = raw[1:-1]
-        else:
-            value = raw.split(" #", 1)[0].strip()
-    return value
-
-
 def default_metrics_url(environ=None) -> str | None:
-    """The head engine's own /metrics, derived from LB_CLUSTER_URL (the head rank's vLLM API on its own
-    port) — from the environment, else from the LB's own lb/.env (compose's precedence). Never through
-    the LB: guard C has to see the ENGINE's counter, not a proxy's idea of it. None when neither names
-    it: the session refuses to guess which host is the head."""
+    """The head engine's own /metrics, derived from LB_CLUSTER_URL (the head rank's vLLM API on its own port) — THE
+    ENVIRONMENT'S, the one place it is set (the runner's unit carries it: deploy/install-bench-queue-runner.sh).
+    Never a file beside it, never through the LB: guard C has to see the ENGINE's counter, not a proxy's idea of
+    it. None when it is not set: the session refuses, naming the variable, rather than guess which host is the head."""
     env = os.environ if environ is None else environ
-    base = (env.get("LB_CLUSTER_URL", "").strip()
-            or _env_file_value(LB_ENV_FILE, "LB_CLUSTER_URL").strip()).rstrip("/")
+    base = env.get("LB_CLUSTER_URL", "").strip().rstrip("/")
     return f"{base}/metrics" if base else None
 
 
@@ -513,7 +482,7 @@ def served_identity(lb_url: str) -> dict:
     if isinstance(first.get("max_model_len"), (int, float)) and first["max_model_len"] > 0:
         out["max_model_len"] = int(first["max_model_len"])
     status = fetch_json(f"{lb_url}/lb/status")
-    cluster = (status or {}).get("cluster")
+    cluster = (status or {}).get("server")
     cluster = cluster if isinstance(cluster, dict) else {}
     loaded = cluster.get("loaded_model") if isinstance(cluster.get("loaded_model"), dict) else {}
     desired = cluster.get("desired") if isinstance(cluster.get("desired"), dict) else {}
@@ -816,7 +785,7 @@ def parse(argv=None):
                    help="minutes of load; `timeout` ends the session at this")
     p.add_argument("--lb-url", default=LB_URL)
     p.add_argument("--metrics-url", default=default_metrics_url(),
-                   help="the HEAD engine's own /metrics (default: LB_CLUSTER_URL + /metrics, from the environment or lb/.env)")
+                   help="the HEAD engine's own /metrics (default: LB_CLUSTER_URL + /metrics, from the environment)")
     p.add_argument("--model", default=MODEL)
     p.add_argument("--state-dir", default=str(here / "state" / "benchq"))
     p.add_argument("--results-dir", default=str(repo / "worklog" / "bench" / "research"),
@@ -831,7 +800,7 @@ def parse(argv=None):
                    help="the hosts claude dials directly despite --https-proxy (the LB, the engine)")
     opts = p.parse_args(argv)
     if not opts.metrics_url:
-        p.error("no head engine to read: LB_CLUSTER_URL is set neither in the environment nor in lb/.env "
+        p.error("no head engine to read: LB_CLUSTER_URL is not set in the environment "
                 "(the head rank's vLLM URL, e.g. http://<head>:8100), and no --metrics-url was passed")
     return opts
 

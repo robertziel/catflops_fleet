@@ -4,7 +4,7 @@ An engine's image is the same recipe on every accelerator: an upstream image (BA
 overlay files. What differs per (build × accelerator) is data — the base, pinned by digest, the patches, the CPU
 platform — so it lives in `deploy/images/<engine>/<build>.<accelerator>.env` (KEY=VALUE, read line by line, never
 sourced), never in a Dockerfile or a script. A cell nobody has pinned has no file, and the build refuses it naming the
-file it looked for: never a nearest base. The tag is the LB's image matrix's (deploy/image-tag.sh), so a build lands
+file it looked for: never a nearest base. The tag is the LB's image matrix's (deploy/images/image-tag.sh), so a build lands
 under exactly the name a Start launches.
 
 The build is run for real with a fake `docker` and a fake `ssh` on PATH that record their argv and change nothing:
@@ -14,6 +14,7 @@ nothing here builds, pushes or dials anything.
 """
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import stat
@@ -28,15 +29,28 @@ BUILD = IMAGES / "build.sh"
 ENGINES = ("vllm", "sglang", "tensorfold")
 ACCELERATORS = {p.stem for p in (REPO / "lb/vllm_lb/hardware/accelerators").glob("*.yml")}
 #: Pin keys the build reads itself; every other key is handed to `docker build` as a --build-arg.
-NOT_BUILD_ARGS = ("PLATFORM", "TARGET", "BASE_ID")
+NOT_BUILD_ARGS = ("PLATFORM", "TARGET", "BASE_ID", "BASE_DIGEST")
 PIN_LINE = re.compile(r"[A-Z][A-Z0-9_]*=\S.*")
 DIGEST = re.compile(r"[a-z0-9./_-]+@sha256:[0-9a-f]{64}")
 #: A remote build runs under BuildKit, which builds only the stages its --target needs (the remote dockerd may predate
 #: BuildKit being its default).
 REMOTE_BUILD = "DOCKER_BUILDKIT=1 docker build"
+#: build.sh's WATCH: what every command it runs on a box is followed by (`exec 3<&0; <cmd> <&3 3<&- & $WATCH`) — read
+#: from the script,
+#: so the tests and lb/vllm_lb/provision.py BOX_WATCH are held to the one line it ships.
+WATCH = re.search(r"^WATCH='(.*)'$", BUILD.read_text(encoding="utf-8"), re.M).group(1)
+WATCHED = re.compile(r"exec 3<&0; (.*) <&3 3<&- & (.*)", re.S)
+
+
+def watched(command: str) -> str:
+    return f"exec 3<&0; {command} <&3 3<&- & {WATCH}"
 
 #: THE CURRENT PINS, as the per-image build scripts and Dockerfiles carried them before they were folded here.
 PINS = {
+    ("sglang", "fleet.2", "nvidia-sm121"): {
+        "PLATFORM": "linux/arm64",
+        "BASE": "lmsysorg/sglang@sha256:00205b89f74691f76a0ffbd6846376d9323971930a5d59bf63a65dadc7d67927",
+        "PATCHES": "anthropic-tool-order qwen3-coder-truncated-call anthropic-thinking-display"},
     ("sglang", "fleet.4", "nvidia-sm121"): {
         "PLATFORM": "linux/arm64",
         "BASE": "lmsysorg/sglang@sha256:00205b89f74691f76a0ffbd6846376d9323971930a5d59bf63a65dadc7d67927",
@@ -58,6 +72,7 @@ PINS = {
         "PLATFORM": "linux/arm64",
         "BASE": "tensorfold-qwen38fn:zig-db28187-ghcr",
         "BASE_ID": "sha256:5eb5d4d384773543109baa26783fc6ea38ad619dff330f01672e05c01721cfb0",
+        "BASE_DIGEST": "unknown",   # its registry digest is an operator value: the pin is incomplete (test_image_pins)
         "TF_REPO": "https://github.com/ashhart/TensorFold.git",
         "TF_REF": "db281878ddb836fd0df510d8771ecb7e0fe47d26",
         "RECIPE_REPO": "https://github.com/MiaAI-Lab/Qwen3.8-Flash-Dual-DGX-Sparks-TensorFold.git",
@@ -66,6 +81,17 @@ PINS = {
         "ZIG_PLATFORM": "aarch64-linux",
         "ZIG_SHA256": "9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8",
         "FLEET_PATCHES": "0013-anthropic-merge-late-system.patch 0014-work-counters.patch"},
+    ("tensorfold", "mia27b", "nvidia-sm121"): {
+        "PLATFORM": "linux/arm64", "TARGET": "mia27b",
+        # The MiaAI-Lab 27B recipe's published image the 27B's engine memory was measured on (tag v0.6.0-fb91a0019fdc).
+        "BASE": "ghcr.io/miaai-lab/qwen3.8-27b-dgx-spark-tensorfold@sha256:"
+                "043d192b9e1725f55c5439fc9672055de891433e5b31448ed8963918e3c460e9",
+        "TF_REPO": "https://github.com/ashhart/TensorFold.git",
+        "TF_REF": "c4646171139ee8a3c38103eaa1699dad226ec12b",   # v0.6.0
+        "RECIPE_REPO": "https://github.com/MiaAI-Lab/Qwen3.8-27B-DGX-Spark-TensorFold.git",
+        "RECIPE_REF": "c11ff138871cf43d12898d79dbfa4dc952d17ca4",   # c11ff13, image_hash fb91a0019fdc
+        "PATCHES_HASH": "fb91a0019fdc",
+        "FLEET_PATCHES": "none"},
     ("tensorfold", "inkling2", "nvidia-sm121"): {
         "PLATFORM": "linux/arm64", "TARGET": "inkling2",
         # The recipe's nvcr PyTorch base (its arm64 manifest 7531d90b under this index digest).
@@ -98,7 +124,7 @@ def read_pin(path: Path) -> dict[str, str]:
 
 
 def matrix_tag(engine: str, build: str, accelerator: str, platform: str) -> str:
-    r = subprocess.run(["bash", "deploy/image-tag.sh", engine, build, accelerator, platform], cwd=REPO,
+    r = subprocess.run(["bash", "deploy/images/image-tag.sh", engine, build, accelerator, platform], cwd=REPO,
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     return r.stdout.strip()
@@ -126,8 +152,13 @@ def stages(dockerfile: Path) -> dict[str, list[str]]:
     return out
 
 
+#: The line a fake writes after each call's argv in its log.
+END_OF_CALL = "@@end-of-call@@"
+
+
 class Fakes:
-    """`docker` and `ssh` on PATH that log each call's argv (one arg a line, a `--` line between calls), drain a
+    """`docker` and `ssh` on PATH that log each call's argv (one arg a line, an END_OF_CALL line between calls — not
+    `--`, which ssh is now given as an argument), drain a
     piped stdin (a build context, an image stream), and answer an `image inspect` with ID."""
 
     def __init__(self, tmp: Path, image_id: str = "sha256:" + "0" * 64):
@@ -142,7 +173,7 @@ class Fakes:
                 # build) runs two fakes at once, and line-by-line appends interleaved their argv in the log (a flaky
                 # RemoteBuild, 2026-10-30). The record is built first and written by one printf — one write(2) under
                 # O_APPEND, which does not interleave at this size.
-                f"rec=$(echo '{name}'; for a in \"$@\"; do printf '%s\\n' \"$a\"; done; echo --)\n"
+                f"rec=$(echo '{name}'; for a in \"$@\"; do printf '%s\\n' \"$a\"; done; echo {END_OF_CALL})\n"
                 f"printf '%s\\n' \"$rec\" >> '{self.log}'\n"
                 "cat >/dev/null\n"
                 f"case \"$*\" in *inspect*) echo '{image_id}' ;; esac\n")
@@ -153,7 +184,7 @@ class Fakes:
             return []
         out, cur = [], []
         for ln in self.log.read_text().splitlines():
-            if ln == "--":
+            if ln == END_OF_CALL:
                 out.append(cur)
                 cur = []
             else:
@@ -166,14 +197,27 @@ def remote(fakes: Fakes) -> list[tuple[str, str]]:
     out = []
     for c in fakes.calls():
         if c[0] == "ssh":
-            assert c[1:5] == ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8"] and len(c) == 7, c
-            out.append((c[5], c[6]))
+            # the box follows `--` (security review: a box word starting with `-` is never an ssh option)
+            assert c[1:6] == ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--"] and len(c) == 8, c
+            # EVERY command a box runs is watched: run in the background, its stdin handed on, stopped once the
+            # session's sshd is gone — stripped here, so the tests read the command itself
+            m = WATCHED.fullmatch(c[7])
+            assert m and m.group(2) == WATCH, f"an ssh call build.sh makes unwatched: {c[7]}"
+            out.append((c[6], m.group(1)))
     return out
 
 
+#: The ssh command a test's build.sh dials with (BOX_SSH: required, never a default line in the script).
+TEST_SSH = "ssh -o BatchMode=yes -o ConnectTimeout=8"
+
+
 def run(script: Path, args, fakes: Fakes | None, env=None, cwd=REPO):
-    clean = {"PATH": (f"{fakes.bin}:" if fakes else "") + "/usr/local/bin:/usr/bin:/bin", "HOME": "/home/tester"}
+    """`script args` with a clean env: the fakes first on PATH, BOX_SSH set to TEST_SSH (a key in `env` given as None
+    is left unset)."""
+    clean = {"PATH": (f"{fakes.bin}:" if fakes else "") + "/usr/local/bin:/usr/bin:/bin", "HOME": "/home/tester",
+             "BOX_SSH": TEST_SSH}
     clean.update(env or {})
+    clean = {k: v for k, v in clean.items() if v is not None}
     return subprocess.run(["bash", str(script), *args], env=clean, capture_output=True, text=True, timeout=60,
                           cwd=cwd, stdin=subprocess.DEVNULL)
 
@@ -217,8 +261,8 @@ class PinFiles(unittest.TestCase):
                 self.assertEqual(len(keys), len(set(keys)), "a key once")
                 pin = read_pin(p)
                 self.assertTrue({"BASE", "PLATFORM"} <= set(pin))
-                if "BASE_ID" not in pin:
-                    self.assertRegex(pin["BASE"], DIGEST, "a published base is pinned by digest")
+                if pin.get("BASE_DIGEST") != "unknown":
+                    self.assertRegex(pin["BASE"], DIGEST, "a base is pinned by digest (test_image_pins: the standard)")
                 matrix_tag(engine, build, accelerator, pin["PLATFORM"])
         self.assertEqual(seen, len(PINS))
 
@@ -325,7 +369,6 @@ class SharedBuild(unittest.TestCase):
         """A writable copy of what the build reads, so a test can plant a bad pin."""
         root = scratch(self)
         shutil.copytree(IMAGES, root / "deploy/images")
-        shutil.copy(REPO / "deploy/image-tag.sh", root / "deploy/image-tag.sh")
         shutil.copytree(REPO / "lb/vllm_lb/library/images", root / "lb/vllm_lb/library/images")
         return root
 
@@ -389,13 +432,78 @@ class RemoteBuild(unittest.TestCase):
         box, cmd = builds[0]
         self.assertEqual(box, "box-a")
         self.assertTrue(cmd.startswith(REMOTE_BUILD + " -q --platform linux/arm64 -t "), cmd)
-        self.assertTrue(cmd.endswith(" -"), "the context is the tar on stdin")
+        self.assertTrue(cmd.endswith(" -"), "the context is the tar on stdin (handed to the watched build): " + cmd)
         self.assertIn("FLEET_PATCHES=0013-anthropic-merge-late-system.patch\\ 0014-work-counters.patch", cmd,
                       "the remote shell gets each value quoted")
         self.assertNotIn("BASE_ID", cmd)
         base_checks = [box for box, cmd in calls if cmd.endswith(" " + pin["BASE"]) and "inspect" in cmd]
         self.assertEqual(base_checks, ["box-a", "box-b"])
         self.assertEqual([box for box, cmd in calls if cmd == "docker load"], ["box-b"])
+
+    def _raw(self, fakes, starts: str) -> str:
+        """The whole command line (watch included) of the one ssh call whose command starts with `starts`."""
+        [cmd] = [c[7] for c in fakes.calls() if c[0] == "ssh" and WATCHED.fullmatch(c[7])
+                 and WATCHED.fullmatch(c[7]).group(1).startswith(starts)]
+        return cmd
+
+    def _stopped_once_sshd_is_gone(self, cmd: str, root: Path) -> None:
+        """Run `cmd` as a box's shell would under a stand-in sshd, its docker a stand-in that runs until signalled;
+        SIGKILL the sshd (nothing else signalled) and require docker to get SIGTERM. Bounded: never a hang."""
+        import signal
+        import time
+        got = root / "docker.got"
+        bin_dir = root / "box-bin"
+        bin_dir.mkdir(exist_ok=True)
+        (bin_dir / "docker").write_text(f"#!/bin/sh\ntrap 'echo TERM > {got}; exit 143' TERM\n"
+                                        f"echo running > {got}\nwhile :; do sleep 0.1; done\n")
+        (bin_dir / "docker").chmod(0o755)
+        sshd = subprocess.Popen(["bash", "-c", 'bash -c "$CMD" </dev/null & wait'], start_new_session=True,
+                                env={"PATH": f"{bin_dir}:/usr/bin:/bin", "CMD": cmd})
+        try:
+            for _ in range(200):
+                if got.exists():
+                    break
+                time.sleep(0.05)
+            self.assertEqual(got.read_text().strip(), "running")
+            sshd.send_signal(signal.SIGKILL)
+            sshd.wait()
+            for _ in range(200):
+                if got.read_text().strip() == "TERM":
+                    break
+                time.sleep(0.05)
+            self.assertEqual(got.read_text().strip(), "TERM", f"ran on after its ssh session ended: {cmd}")
+        finally:
+            try:
+                os.killpg(sshd.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def test_a_docker_load_on_a_box_is_stopped_once_its_ssh_session_is_gone(self):
+        """Not only the build: every command build.sh runs on a box (`on`: the copy's docker save and docker load, the
+        store's save) is watched the same way."""
+        pin = PINS[("tensorfold", "native", "nvidia-sm121")]
+        root = scratch(self)
+        fakes = Fakes(root, image_id=pin["BASE_ID"])
+        run(BUILD, ["tensorfold", "native", "nvidia-sm121", "remote", "box-a", "box-b"], fakes)
+        self._stopped_once_sshd_is_gone(self._raw(fakes, "docker load"), root)
+
+    def test_a_watched_command_answers_its_own_output_and_exit_status(self):
+        """The watch changes nothing a caller reads: the command's stdout, its exit status, and it returns as the
+        command does (the watcher is ended, holding no stream of the session)."""
+        r = subprocess.run(["bash", "-c", watched("(echo said; exit 3)")], capture_output=True, text=True, timeout=10)
+        self.assertEqual((r.returncode, r.stdout), (3, "said\n"))
+        r = subprocess.run(["sh", "-c", watched("cat")], input="on stdin", capture_output=True, text=True, timeout=10)
+        self.assertEqual((r.returncode, r.stdout), (0, "on stdin"), "a POSIX sh runs it too; stdin reaches the command")
+
+    def test_the_boxs_build_is_stopped_once_its_ssh_session_is_gone(self):
+        """Without a pty a remote command is not signalled when its ssh dies: the box's shell watches its parent (the
+        session's sshd) and sends the build SIGTERM once it is gone — the docker CLI then stops the BuildKit build. The
+        shell the box runs is the command build.sh sends, run here under a stand-in parent killed as sshd would go."""
+        pin = PINS[("tensorfold", "native", "nvidia-sm121")]
+        root = scratch(self)
+        fakes = Fakes(root, image_id=pin["BASE_ID"])
+        run(BUILD, ["tensorfold", "native", "nvidia-sm121", "remote", "box-a"], fakes)
+        self._stopped_once_sshd_is_gone(self._raw(fakes, REMOTE_BUILD), root)
 
     def test_a_copy_whose_id_differs_is_refused(self):
         root = scratch(self)

@@ -24,7 +24,7 @@ import pytest
 import yaml
 
 from tests.fleet_files import one_box
-from tests.fakes import FakeBackend, FakeClusterExecutor, FakeProber
+from tests.fakes import HUNG_S, FakeBackend, FakeClusterExecutor, FakeProber
 from vllm_lb import router
 from vllm_lb.catalog import Availability
 from vllm_lb.cluster import (BoxObs, Desired, Down, Observed, ReleaseReservation, RankObs, Reserve, Up,
@@ -36,6 +36,7 @@ from vllm_lb.control import Controller
 from vllm_lb.hub import Hub
 from vllm_lb.proxy import Proxy
 from vllm_lb.state import CLUSTER, VLLM
+from tests.wiring import ENDPOINT_WIRING, WIRING
 
 LB = Path(__file__).resolve().parents[1]
 S1, S2, TP = "http://10.0.0.1:8000", "http://10.0.0.2:8000", "http://10.0.0.1:8100"
@@ -71,25 +72,25 @@ class Clock:
 
 
 def test_the_broker_is_off_unless_the_environment_turns_it_on():
-    assert Config().broker_enabled is False
-    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback"}).broker_enabled is False
+    assert Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="").broker_enabled is False
+    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_HW_SECRET": "s" * 40, **WIRING}).broker_enabled is False
 
 
 @pytest.mark.parametrize("raw", ["1", "true", "yes", "TRUE", "Yes", " 1 "])
 def test_one_true_or_yes_turns_it_on(raw):
-    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_BROKER_ENABLED": raw}).broker_enabled is True
+    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_BROKER_ENABLED": raw}).broker_enabled is True
 
 
 @pytest.mark.parametrize("raw", ["", "0", "false", "no", "off", "on", "2", "enabled"])
 def test_anything_else_is_off(raw):
-    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_BROKER_ENABLED": raw}).broker_enabled is False
+    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_BROKER_ENABLED": raw}).broker_enabled is False
 
 
 # ── routing: a live configured backend is ours to use ────────────────────────
 
 
 def _off_cfg(**over) -> Config:
-    return Config(broker_enabled=False, **over)
+    return Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", broker_enabled=False, **over)
 
 
 def _backend(kind, url, **kw):
@@ -108,14 +109,14 @@ def _snap(backends):
 def test_a_live_vllm_is_routable_without_a_lease():
     v = _backend(VLLM, S1, host_label="box-a-gpu", box="box-a")
     assert router.choose(_snap([v]), _off_cfg()).url == S1
-    assert router.choose(_snap([v]), Config(broker_enabled=True)) is None, "ON keeps the lease gate"
+    assert router.choose(_snap([v]), Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", broker_enabled=True)) is None, "ON keeps the lease gate"
 
 
 # ── the control loop asks the broker nothing ─────────────────────────────────
 
 
 def _loop_world(tmp_path, *, cluster: bool):
-    cfg = Config(broker_enabled=False,
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", broker_enabled=False,
                  vllm_boxes=(VllmBox("box-a-gpu", "box-a", S1), VllmBox("box-b-gpu", "box-b", S2)),
                  probe_interval_s=0, idle_release_s=600,
                  **({"cluster_name": "pair", "cluster_hosts": parse_hosts("box-a-gpu=box-a=user@10.0.0.1=10.9.200.1,"
@@ -268,7 +269,7 @@ def served():
     started: list[Proxy] = []
 
     def make(*, broker: bool, vllm: FakeBackend | None = None):
-        cfg = Config(broker_enabled=broker,
+        cfg = Config(endpoint_bind="", broker_enabled=broker,
                      vllm_boxes=(VllmBox("box-a-gpu", "box-a", vllm.url if vllm else "http://127.0.0.1:9"),),
                      listen_host="127.0.0.1", listen_port=0, admission_wait_s=30.0,
                      connect_timeout_s=2.0, first_byte_timeout_s=30.0)
@@ -347,14 +348,14 @@ _proxy.Proxy.start = _record
 port = None
 
 def get(path):
-    with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=3) as r:
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=30) as r:
         return json.loads(r.read())
 
 def watch():
     global port
     out = {}
     try:
-        deadline = time.time() + 15
+        deadline = time.time() + float(os.environ["PROBE_HUNG_S"])   # a hang's bound: the loops end on their condition
         while not _bound and time.time() < deadline:
             time.sleep(0.05)
         port = _bound[0]
@@ -370,7 +371,7 @@ def watch():
         req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/messages", method="POST",
                                      data=json.dumps({"model": "x", "max_tokens": 1}).encode(),
                                      headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urllib.request.urlopen(req, timeout=30) as r:
             out["status"] = r.status
             out["reply"] = json.loads(r.read())
         st = get("/lb/status")
@@ -397,9 +398,10 @@ def test_the_entrypoint_boots_serves_and_never_imports_the_engine():
         "PATH": os.environ.get("PATH", ""),
         # The engine on the path WHEN IT IS THERE: OFF must not import it even though it could.
         "PYTHONPATH": f"{LB}:/opt/broker_parrot",
+        "LB_RECIPES_ROOT": os.environ["LB_RECIPES_ROOT"],
         "LB_LISTEN": "127.0.0.1:0",
-        "LB_ALLOWED_HOSTS": "loopback",
-        "LB_FLEET": one_box(v.url),
+        "LB_ALLOWED_HOSTS": "loopback", "LB_HW_SECRET": "s" * 40, **ENDPOINT_WIRING,
+        "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": one_box(v.url),
         "LB_PROBE_INTERVAL_S": "0.2",
         "LB_PROBE_TIMEOUT_S": "1",
         "LB_TICK_S": "0.2",
@@ -411,10 +413,11 @@ def test_the_entrypoint_boots_serves_and_never_imports_the_engine():
         # LB_BROKER_ENABLED absent: OFF. And the broker's own settings present, to show they are not read.
         "LB_DB_BACKEND": "pg",
         "LB_BROKER_DB_URL": "postgresql://nobody:nothing@127.0.0.1:9/none",
+        "PROBE_HUNG_S": str(HUNG_S),
     }
     try:
         proc = subprocess.run([sys.executable, "-c", _PROBE], env=env, cwd=str(LB), capture_output=True,
-                              text=True, timeout=40)
+                              text=True, timeout=HUNG_S + 60)
     finally:
         v.down()
     lines = [l for l in proc.stdout.splitlines() if l.startswith("PROBE ")]
@@ -468,3 +471,13 @@ def test_the_broker_override_carries_the_mount_the_db_and_the_network():
 def test_the_env_example_documents_the_switch_and_the_override():
     text = (LB / ".env.example").read_text()
     assert "LB_BROKER_ENABLED" in text and "docker-compose.broker.yml" in text and "COMPOSE_FILE" in text
+
+
+def test_the_logs_say_the_broker_switch_as_it_was_set():
+    """Phase A F11 (2026-12-04): the boot and loop lines read the value LB_BROKER_ENABLED actually has — set to 0 is not
+    "unset"."""
+    from vllm_lb.config import Config, broker_words
+    env = {"LB_ALLOWED_HOSTS": "loopback", "LB_HW_SECRET": "s" * 40, **WIRING}
+    assert broker_words(Config.from_env(env)) == "off (LB_BROKER_ENABLED unset)"
+    assert broker_words(Config.from_env({**env, "LB_BROKER_ENABLED": "0"})) == "off (LB_BROKER_ENABLED=0)"
+    assert broker_words(Config.from_env({**env, "LB_BROKER_ENABLED": "1"})) == "on (LB_BROKER_ENABLED=1)"

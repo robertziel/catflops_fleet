@@ -1,7 +1,7 @@
 /* SEVERAL SERVERS AT ONCE (operator 2026-12-01: "two columns with stats and queue per server", "left sidebar should show
  * all loading status"): every running or starting server has its own engine card and its own request queue, side by
- * side; every DECLARED server has a row with its state and, while it loads, its own progress. One server: the page as it
- * was.
+ * side (every declared server's row with its state is the Recipe runner's now, recipe_runner.js). One server: the page
+ * as it was.
  *
  *   node tests/server_columns.node.js   (tests/test_server_columns_page.py runs it when node exists)
  */
@@ -42,7 +42,7 @@ const window = { addEventListener() {}, innerWidth: 1280, innerHeight: 800, matc
 
 const api = new Function('document', 'window', 'fetch', 'location', 'setInterval', 'setTimeout',
   'getComputedStyle', 'ResizeObserver', 'localStorage', 'navigator',
-  `var selectedCluster = "node-a"; ${src}\n;return { setTimeAxis, columnHeads, renderRequests, renderServerStates, serverStateRow, renderSaturation, liveRowOf };`)(
+  `var selectedCluster = "node-a"; ${src}\n;return { setTimeAxis, columnHeads, renderRequests, renderSaturation, liveRowOf };`)(
   document, window, () => new Promise(() => {}), { search: '', href: '' }, () => 0, () => 0,
   () => ({}), undefined, window.localStorage, { userAgent: 'node' });
 // these fixtures' probes are 5 s apart: 90 s of them is 18 columns (gateway.js setTimeAxis)
@@ -54,14 +54,14 @@ let checks = 0;
 const ok = (v, m) => { assert.ok(v, m); checks += 1; };
 const NOW = 1791016000;
 const U = { 'node-a': 'http://a:8100', 'node-b': 'http://b:8100' };
-const head = (n, live = true) => ({ kind: 'cluster', cluster: n, url: U[n], live, depth_known: true, running: 1, waiting: 0,
+const head = (n, live = true) => ({ kind: 'cluster', server: n, url: U[n], live, depth_known: true, running: 1, waiting: 0,
   depth_read_at: NOW - 1, history: { depth: [] } });
 const view = (n, state, more) => Object.assign({ name: n, configured: true, state, boxes: {} }, more);
 const row = (id, n) => ({ id, backend: U[n], state: 'streaming', age_s: 1, phase_s: 1, client: `client-${n}` });
 const status = (a, b, over) => Object.assign({ now: NOW, backends: [head('node-a'), head('node-b', b.state === 'running')],
-  clusters: { 'node-a': a, 'node-b': b },
+  servers: { 'node-a': a, 'node-b': b },
   declared: [{ name: 'node-a', active: true }, { name: 'node-b', active: true }, { name: 'pair', active: false,
-    blocked_by: [{ cluster: 'node-a', box: 'box-a' }] }],
+    blocked_by: [{ server: 'node-a', box: 'box-a' }] }],
   queue: { inflight: [row('r1', 'node-a'), row('r2', 'node-b')], recent: [], counts: {}, backends: {
     [U['node-a']]: { rows: { streaming: 1 }, running: 1, waiting: 0 },
     [U['node-b']]: { rows: { streaming: 1 }, running: 1, waiting: 0 } } } }, over);
@@ -69,9 +69,9 @@ const A = view('node-a', 'running'); const B = view('node-b', 'running');
 const LOADING = view('node-b', 'starting', { loading: { phase: 'loading', passes: [{ name: 'weights', completed: 3, total: 12 }] } });
 
 // ── 1. THE COLUMNS: every running or starting server's head, in the run's order, whichever tab is selected ──
-ok(api.columnHeads(status(A, B)).map((b) => b.cluster).join() === 'node-a,node-b', 'both running');
-ok(api.columnHeads(status(A, LOADING)).map((b) => b.cluster).join() === 'node-a,node-b', 'a starting one has its column');
-ok(api.columnHeads(status(A, view('node-b', 'off'))).map((b) => b.cluster).join() === 'node-a', 'an off one has none');
+ok(api.columnHeads(status(A, B)).map((b) => b.server).join() === 'node-a,node-b', 'both running');
+ok(api.columnHeads(status(A, LOADING)).map((b) => b.server).join() === 'node-a,node-b', 'a starting one has its column');
+ok(api.columnHeads(status(A, view('node-b', 'off'))).map((b) => b.server).join() === 'node-a', 'an off one has none');
 
 // ── 2. ITS OWN QUEUE: each server's rows in its own table, never another's ──
 {
@@ -91,23 +91,8 @@ ok(api.columnHeads(status(A, view('node-b', 'off'))).map((b) => b.cluster).join(
   ok(byId('lb-requests-cols').dataset.n === '1' && byId('lb-requests-more').innerHTML === '', 'one server: the page as it was');
 }
 
-// ── 3. THE SIDEBAR: every declared server, its state, and its own loading progress ──
-{
-  api.renderServerStates(status(A, LOADING));
-  const html = byId('server-states').innerHTML;
-  for (const n of ['node-a', 'node-b', 'pair']) ok(html.includes(`data-server="${n}"`), `${n} has a row`);
-  const line = (s, n) => strip(api.serverStateRow(s, s.declared.find((d) => d.name === n)));
-  ok(/running/.test(line(status(A, LOADING), 'node-a')), line(status(A, LOADING), 'node-a'));
-  ok(/starting/.test(line(status(A, LOADING), 'node-b')) && /3 \/ 12/.test(line(status(A, LOADING), 'node-b')), 'its shards');
-  ok(/not in this run/.test(line(status(A, LOADING), 'pair')), 'a declared server outside the run says so');
-  ok(/<progress value="3" max="12"/.test(html), 'a bar');
-  ok(!/<progress/.test(api.serverStateRow(status(A, B), { name: 'node-b', active: true })), 'a running one draws none');
-  const bad = api.serverStateRow(status(A, view('node-b', 'failed', { detail: '<img src=x>' })), { name: 'node-b', active: true });
-  const single = Object.assign(status(A, B), { declared: [{ name: 'node-a', active: true }] });
-  api.renderServerStates(single);
-  ok(byId('server-states').hidden && byId('server-states').innerHTML === '', 'one declared: no list, the server card under it already says its state and its load');
-  ok(!bad.includes('<img') && /failed/.test(bad), 'escaped');
-}
+// ── 3. (THE SIDEBAR's flat list of every declared server is the Recipe runner's load balancer tabs now: each server's
+//    state, loading percent included, is a row there — tests/recipe_runner.node.js) ──
 // ── 4. SATURATION per running server, each off its own view ──
 {
   const sat = (verdict, box) => ({ verdict, because: '', boxes: [{ box, rank: 0, role: 'head', sm_pct: 40 }], gpu_count: 1, history: {} });

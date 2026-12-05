@@ -31,7 +31,7 @@ const api = new Function('document', 'window', 'fetch', 'location', 'setInterval
 const server = (kind, running) => ({ kind, url: `http://${kind}:8000`, live: true, depth_known: true, running,
   waiting: 0, inflight: 0 });
 const status = (maxDepth) => ({ config: { vllm_max_depth: 2 }, broker: { enabled: false }, hardware: {},
-  cluster: { configured: true, held: true, state: 'running', max_depth: maxDepth } });
+  server: { configured: true, held: true, state: 'running', max_depth: maxDepth } });
 const label = (s, b) => api.statusOf(s, b).label;
 let checks = 0;
 

@@ -1,0 +1,12 @@
+# THE RECIPE for whisper-large-v3-turbo (vllm_lb/recipes.py; docs/design/recipes.md). How it is launched, independent of the hardware
+# (`launch`: engine, build, parsers, flags — library/recipes.json's row until 2026-12-03, minus the knobs that moved
+# into its targets), and per hardware shape it runs on (`targets.<boxes>x-<type>`) the stated settings for every knob a
+# Start takes, each with its source. A null knob is one the engine refuses: it is not sent. Every key is required.
+model: whisper-large-v3-turbo
+name: whisper-turbo
+node_engine: vllm
+node_draft_checkpoint: false
+launch:
+  fleet: true
+overrides: {}
+targets: {}

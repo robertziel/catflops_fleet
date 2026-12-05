@@ -38,18 +38,24 @@ DIGEST = "vllm/vllm-openai@sha256:" + "1" * 64
 LOCAL = f"""
 panel:
   style: vibe
+gateway: {{box: solo}}
+memory_free: {{ram_gib: 5, vram_gib: 0.5}}
+box_groups:
+  solo: {{boxes: [solo]}}
 boxes:
   solo:
     hostname: solo-host
     label: solo-gpu
     platform: linux/amd64
-    node_limits: {{memory_gib: 24, cpus: 16, pids: 4096, nice: 10}}
+    node_limits: {{memory_gib: 24, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}}
     cards:
       - {{index: 0, type: rtx3090, serves: false}}
       - {{index: 1, type: rtx5090, serves: true}}
-clusters:
+servers:
   node:
+    load_balancer: chat
     control: local
+    protocols: [anthropic_messages, openai_chat]
     model: qwen3.8-27b-nvidia-nvfp4@uncensored
     url: http://vllm-node:8000
     launch:
@@ -60,9 +66,9 @@ clusters:
       reasoning_parser: qwen3
       tool_call_parser: qwen3_coder
       choices: [qwen3.8-27b-nvidia-nvfp4@uncensored, qwen3.8-27b-nvidia-nvfp4]
-    ranks:
-      - {{box: solo}}
-backends: {{}}
+    boxes: [solo]
+load_balancers:
+  chat: {{port: none, task: chat, default: true, names: [], loose: [node]}}
 """
 #: The catalog's own words for the 27B row (the model library, vllm_lb/library): what a choice of it is served as and loaded from.
 SERVED, TWIN_DIR, ORIGINAL_DIR = "Qwen/Qwen3.8-27B", "Qwen3.8-27B-NVFP4_uncensored", "Qwen3.8-27B-NVFP4"
@@ -73,7 +79,7 @@ def _fleet(text: str):
 
 
 def _node():
-    return _fleet(LOCAL).clusters["node"]
+    return _fleet(LOCAL).servers["node"]
 
 
 # ── control: local ──────────────────────────────────────────────────────────────────────────────────
@@ -97,7 +103,7 @@ def test_ssh_and_none_are_unchanged():
 
 @pytest.mark.parametrize("old, new, says", [
     ("    platform: linux/amd64\n", "    platform: linux/amd64\n    ssh: op@192.0.2.20\n", "ssh"),   # nothing uses it
-    ("      - {box: solo}", "      - {box: solo, interconnect: 198.51.100.1}", "interconnect"),   # no peer
+    ("    label: solo-gpu\n", "    label: solo-gpu\n    interconnect: 198.51.100.1\n", "interconnect"),   # no peer
     ("    model: qwen3.8-27b-nvidia-nvfp4@uncensored\n", "", "model"),
     ("    launch:\n", "    boot:\n", "launch"),                                             # the boot default
     ("{index: 0, type: rtx3090, serves: false}", "{index: 0, type: rtx5090, serves: true}", "1 card"),
@@ -113,16 +119,18 @@ def test_a_local_node_missing_what_it_needs_is_refused_naming_it(old, new, says)
 def test_the_lb_drives_the_pair_and_a_local_node_in_parallel():
     """Parallel clusters (worklog/parallel-clusters.md): a pair the LB drives over SSH and a node it requests, each on
     its own card, each keyed by its name."""
-    two = PAIR.replace("    control: ssh\n", "    control: ssh\n    run_at_boot: true\n    default: true\n").replace("clusters:", """  solo:
+    two = PAIR.replace("box_groups:", """  solo:
     hostname: solo-host
     label: solo-gpu
     platform: linux/amd64
-    node_limits: {memory_gib: 24, cpus: 16, pids: 4096, nice: 10}
+    node_limits: {memory_gib: 24, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}
     cards:
       - {index: 0, type: rtx5090, serves: true}
-clusters:""").replace("backends:", """  node:
+box_groups:
+  solo: {boxes: [solo]}""").replace("load_balancers:", """  node:
+    load_balancer: chat
     control: local
-    run_at_boot: false
+    protocols: [anthropic_messages, openai_chat]
     model: qwen3.8-27b-nvidia-nvfp4
     url: http://vllm-node:8000
     launch:
@@ -133,11 +141,10 @@ clusters:""").replace("backends:", """  node:
       reasoning_parser: qwen3
       tool_call_parser: qwen3_coder
       choices: [qwen3.8-27b-nvidia-nvfp4]
-    ranks:
-      - {box: solo}
-backends:""")
+    boxes: [solo]
+load_balancers:""")
     f = _fleet(two)
-    assert [(c.name, c.control) for c in f.clusters.values()] == [("pair", "ssh"), ("node", "local")]
+    assert [(c.name, c.control) for c in f.servers.values()] == [("pair", "ssh"), ("node", "local")]
 
 
 def test_the_config_reaches_a_local_node_over_nothing():
@@ -150,7 +157,8 @@ def test_the_config_reaches_a_local_node_over_nothing():
 
 def test_a_local_node_and_a_classic_server_on_one_box_would_share_its_name():
     with pytest.raises(ValueError, match="both would be named"):
-        topology_of(_fleet(LOCAL.replace("backends: {}", "backends:\n  solo: {url: http://192.0.2.20:8001}")))
+        topology_of(_fleet(LOCAL.replace("load_balancers:\n", "  solo-classic: {load_balancer: chat, control: broker, "
+                                         "url: http://192.0.2.20:8001, boxes: [solo]}\nload_balancers:\n")))
 
 
 def test_node_env_renders_the_boot_default_and_the_boxes_platform():
@@ -200,7 +208,7 @@ def test_a_choice_that_cannot_fit_the_card_is_refused_at_load_with_the_numbers()
     """Refused for ITSELF: its Start names the numbers, the node's boot default still launches."""
     big = LOCAL.replace("qwen3.8-27b-nvidia-nvfp4@uncensored, qwen3.8-27b-nvidia-nvfp4]",
                         "qwen3.8-27b-nvidia-nvfp4@uncensored, qwen3.8-flash-next-hibrid48]")
-    node = _fleet(big).clusters["node"]
+    node = _fleet(big).servers["node"]
     why = "qwen3.8-flash-next-hibrid48: 98.1 GiB of weights > 0.90 × 32 GiB on rtx5090"
     assert why in node.refused["qwen3.8-flash-next-hibrid48"] and node.unlaunchable == ""
     with pytest.raises(ValueError, match=re.escape(why)):
@@ -208,9 +216,10 @@ def test_a_choice_that_cannot_fit_the_card_is_refused_at_load_with_the_numbers()
 
 
 def test_the_boot_default_is_fit_checked_too():
-    with pytest.raises(ValueError) as e:
-        _fleet(LOCAL.replace("gpu_memory_utilization: 0.9", "gpu_memory_utilization: 0.5"))
-    assert "20.4 GiB of weights > 0.50 × 32 GiB on rtx5090" in str(e.value)
+    # A launch the fit refuses makes its server DECLARED, NOT RUN (2026-12-03): kept as `unlaunchable`, never raised —
+    # it blocks only itself (cluster_run.py), the fleet's others run.
+    why = _fleet(LOCAL.replace("gpu_memory_utilization: 0.9", "gpu_memory_utilization: 0.5")).servers["node"].unlaunchable
+    assert "20.4 GiB of weights > 0.50 × 32 GiB on rtx5090" in why
 
 
 def test_the_live_5090_launch_fits_with_one_cards_kv_floor():
@@ -253,7 +262,7 @@ def test_a_launch_whose_weights_fit_but_not_one_request_is_refused_with_the_kv_i
 
 def test_a_choice_whose_row_states_no_single_card_block_rule_is_refused_not_scaled():
     node = _fleet(LOCAL.replace("qwen3.8-27b-nvidia-nvfp4@uncensored, qwen3.8-27b-nvidia-nvfp4]",
-                                "qwen3.8-27b-nvidia-nvfp4@uncensored, qwen3.8-27b-dflash2]")).clusters["node"]
+                                "qwen3.8-27b-nvidia-nvfp4@uncensored, qwen3.8-27b-dflash2]")).servers["node"]
     assert "single_card_kv_blocks" in node.refused["qwen3.8-27b-dflash2"]
     with pytest.raises(ValueError, match="single_card_kv_blocks"):
         validate_launch(node, {"model": "qwen3.8-27b-dflash2"})
@@ -296,9 +305,8 @@ def test_a_pinned_pool_does_not_skip_the_start_check():
 
 
 def test_a_launch_block_at_a_fraction_vllm_refuses_is_refused_at_load_in_the_same_words():
-    with pytest.raises(ValueError) as e:
-        _fleet(LOCAL.replace("gpu_memory_utilization: 0.9", "gpu_memory_utilization: 0.99"))
-    assert _start_refusal(0.99, "31.05") in str(e.value), str(e.value)
+    why = _fleet(LOCAL.replace("gpu_memory_utilization: 0.9", "gpu_memory_utilization: 0.99")).servers["node"].unlaunchable
+    assert _start_refusal(0.99, "31.05") in why, why
 
 
 def test_a_card_type_that_states_no_start_memory_cannot_be_start_checked_and_says_which(tmp_path):
@@ -315,9 +323,7 @@ def test_a_card_type_that_states_no_start_memory_cannot_be_start_checked_and_say
         (tmp_path / f.name).write_text(text)
     library = load_types(tmp_path)
     assert library["rtx5090"].free_at_start_gib.value is None, "the plant took"
-    with pytest.raises(ValueError) as e:
-        parse_fleet(LOCAL, "fleet.yml", library)
-    said = str(e.value)
+    said = parse_fleet(LOCAL, "fleet.yml", library).servers["node"].unlaunchable
     for want in ("visible_gib", "free_at_start_gib", "not measured on this card", "rtx5090", "cannot be checked",
                  "v1/worker/utils.py:761"):
         assert want in said, (want, said)
@@ -326,10 +332,9 @@ def test_a_card_type_that_states_no_start_memory_cannot_be_start_checked_and_say
 def test_an_intent_is_fit_checked_by_the_same_words():
     with pytest.raises(ValueError) as by_intent:
         validate_launch(_node(), {"gpu_memory_utilization": 0.5})
-    with pytest.raises(ValueError) as by_block:
-        _fleet(LOCAL.replace("gpu_memory_utilization: 0.9", "gpu_memory_utilization: 0.5"))
+    by_block = _fleet(LOCAL.replace("gpu_memory_utilization: 0.9", "gpu_memory_utilization: 0.5")).servers["node"]
     said = "qwen3.8-27b-nvidia-nvfp4@uncensored: 20.4 GiB of weights > 0.50 × 32 GiB on rtx5090"
-    assert said in str(by_intent.value) and said in str(by_block.value)
+    assert said in str(by_intent.value) and said in by_block.unlaunchable
 
 
 # ── an intent: the boot default, moved within the same bounds, by the same validator ────────────────
@@ -398,7 +403,7 @@ def test_an_intent_out_of_bounds_is_refused_with_the_launch_blocks_own_words(key
 def test_an_intent_naming_what_it_cannot_move_is_refused_naming_it(overrides, says):
     with pytest.raises(ValueError) as e:
         validate_launch(_node(), overrides)
-    assert says in str(e.value) and "clusters.node" in str(e.value)
+    assert says in str(e.value) and "servers.node" in str(e.value)
 
 
 #: The same node, observed: its own deployment launches it, so its launch block names its served name and no choices.
@@ -408,7 +413,7 @@ OBSERVED = LOCAL.replace("control: local", "control: none").replace(
 
 
 def test_an_intent_for_a_node_the_lb_only_observes_is_refused():
-    observed = _fleet(OBSERVED).clusters["node"]
+    observed = _fleet(OBSERVED).servers["node"]
     with pytest.raises(ValueError, match="only observes"):
         validate_launch(observed, {"max_num_seqs": 4})
     # Its node-env is unchanged: no EDGE_NODE_MODEL (its folder stays its own compose wiring), the rest the same.
@@ -430,7 +435,7 @@ MEASURED_CHUNK = 2048
 def test_the_prefill_chunk_is_optional_and_absent_is_vllms_own_default():
     assert CHUNKED != LOCAL
     assert _node().launch.max_num_batched_tokens is None, "absent: vLLM's own default, never a number of ours"
-    assert _fleet(CHUNKED).clusters["node"].launch.max_num_batched_tokens == 1024
+    assert _fleet(CHUNKED).servers["node"].launch.max_num_batched_tokens == 1024
     # Rendered either way: EMPTY when absent, so a server file's own value can never stand in for vLLM's default.
     assert "EDGE_NODE_MAX_NUM_BATCHED_TOKENS=" in node_env(_fleet(LOCAL), "node")
     assert "EDGE_NODE_MAX_NUM_BATCHED_TOKENS=1024" in node_env(_fleet(CHUNKED), "node")
@@ -438,7 +443,7 @@ def test_the_prefill_chunk_is_optional_and_absent_is_vllms_own_default():
 
 def test_an_intent_moves_the_prefill_chunk_and_null_gives_it_back_to_vllm():
     assert validate_launch(_node(), {"max_num_batched_tokens": 1024}).max_num_batched_tokens == 1024
-    chunked = _fleet(CHUNKED).clusters["node"]
+    chunked = _fleet(CHUNKED).servers["node"]
     assert validate_launch(chunked, {}).max_num_batched_tokens == 1024, "the boot default's, unmoved"
     assert validate_launch(chunked, {"max_num_batched_tokens": None}).max_num_batched_tokens is None
     assert "EDGE_NODE_MAX_NUM_BATCHED_TOKENS=" in node_env(_fleet(CHUNKED), "node", {"max_num_batched_tokens": None})
@@ -461,7 +466,7 @@ def test_a_chunk_vllm_would_refuse_is_refused_in_the_same_words_for_block_and_in
 
 def test_the_chunk_is_judged_against_the_seats_of_the_same_launch():
     with pytest.raises(ValueError, match="max_num_batched_tokens 16 is under max_num_seqs 24"):
-        validate_launch(_fleet(CHUNKED).clusters["node"], {"max_num_batched_tokens": 16, "max_num_seqs": 24})
+        validate_launch(_fleet(CHUNKED).servers["node"], {"max_num_batched_tokens": 16, "max_num_seqs": 24})
     assert validate_launch(_node(), {"max_num_batched_tokens": 24, "max_num_seqs": 24}).max_num_batched_tokens == 24
 
 
@@ -515,7 +520,7 @@ def test_an_overhead_measured_at_no_stated_chunk_refuses_an_explicit_one():
     doc = document()
     row = next(m for m in doc["models"] if m["id"] == "qwen3.8-27b-nvidia-nvfp4")
     del row["memory"]["single_card_overhead"]["chunk"]
-    node = parse_fleet(LOCAL, "fleet.yml", catalog=ModelCatalog.from_dict(doc)).clusters["node"]
+    node = parse_fleet(LOCAL, "fleet.yml", catalog=ModelCatalog.from_dict(doc)).servers["node"]
     assert validate_launch(node, {}).max_num_batched_tokens is None
     with pytest.raises(ValueError, match="no prefill chunk"):
         validate_launch(node, {"max_num_batched_tokens": 1024})
@@ -572,7 +577,7 @@ def test_a_discrete_cards_host_platform_is_its_boxes():
 
 
 def test_the_one_host_shape_still_parses():
-    assert _fleet(ONE_HOST).clusters["node"].control == "none"
+    assert _fleet(ONE_HOST).servers["node"].control == "none"
 
 
 # ── the KV POOL PINNED (vLLM --kv-cache-memory-bytes) and a KV TIER IN THE HOST'S RAM (--kv-offloading-size) ─────
@@ -598,7 +603,7 @@ RELAUNCH = {"max_model_len": 131072, "max_num_seqs": 16, "gpu_memory_utilization
 
 
 def _rammed():
-    return _fleet(RAMMED).clusters["node"]
+    return _fleet(RAMMED).servers["node"]
 
 
 def test_both_are_movable_and_absent_is_vllms_own_launch():
@@ -624,9 +629,9 @@ def test_the_relaunch_is_taken_and_rendered():
 def test_a_launch_block_may_name_them_too():
     boot = RAMMED.replace("      max_num_seqs: 8\n", "      max_num_seqs: 8\n      kv_offload_ram_gib: 16\n"
                                                        f"      kv_cache_memory: {WHOLE_CARD}\n")
-    launch = _fleet(boot).clusters["node"].launch
+    launch = _fleet(boot).servers["node"].launch
     assert (launch.kv_offload_ram_gib, launch.kv_cache_memory) == (16, WHOLE_CARD)
-    assert validate_launch(_fleet(boot).clusters["node"], {}).kv_offload_ram_gib == 16, "the boot default's"
+    assert validate_launch(_fleet(boot).servers["node"], {}).kv_offload_ram_gib == 16, "the boot default's"
     assert "EDGE_NODE_KV_OFFLOAD_RAM_GIB=16" in node_env(_fleet(boot), "node")
 
 
@@ -670,6 +675,10 @@ def test_a_ram_tier_on_unified_memory_is_refused_in_the_familys_words():
     unified = f"""
 panel:
   style: vibe
+gateway: {{box: box-a}}
+memory_free: {{ram_gib: 5, vram_gib: 0.5}}
+box_groups:
+  box-a: {{boxes: [box-a]}}
 boxes:
   box-a:
     hostname: box-a-host
@@ -677,9 +686,11 @@ boxes:
     platform: linux/arm64
     kv_offload_ram_max_gib: 32
     cards: [{{index: 0, type: gb10, serves: true}}]
-clusters:
+servers:
   node:
+    load_balancer: chat
     control: none
+    protocols: [anthropic_messages, openai_chat]
     model: qwen3.8-27b-nvidia-nvfp4
     url: http://vllm-node:8000
     launch:
@@ -691,15 +702,15 @@ clusters:
       kv_offload_ram_gib: 8
       reasoning_parser: qwen3
       tool_call_parser: qwen3_coder
-    ranks:
-      - {{box: box-a}}
-backends: {{}}
+    boxes: [box-a]
+load_balancers:
+  chat: {{port: none, task: chat, default: true, names: [], loose: [node]}}
 """
     with pytest.raises(ValueError) as e:
         _fleet(unified)
     said = str(e.value)
     assert "unified memory: the host RAM is the GPU's own pool" in said and "gb10" in said, said
-    assert _fleet(unified.replace("      kv_offload_ram_gib: 8\n", "")).clusters["node"].launch.kv_offload_ram_gib is None
+    assert _fleet(unified.replace("      kv_offload_ram_gib: 8\n", "")).servers["node"].launch.kv_offload_ram_gib is None
 
 
 def test_the_ram_tier_is_on_the_fit_line_and_never_in_the_cards_sum():

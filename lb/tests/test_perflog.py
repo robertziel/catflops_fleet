@@ -554,8 +554,8 @@ def test_a_started_recorder_writes_from_its_own_thread(tmp_path):
 
 
 def test_from_config_is_none_when_switched_off_and_never_raises(tmp_path):
-    assert PerfRecorder.from_config(Config(perf_enabled=False)) is None
-    started = PerfRecorder.from_config(Config(perf_dir=str(tmp_path / "p")))
+    assert PerfRecorder.from_config(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", perf_enabled=False)) is None
+    started = PerfRecorder.from_config(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", perf_dir=str(tmp_path / "p")))
     assert started is not None
     started.close()
 
@@ -677,7 +677,7 @@ class Recorded:
 
 
 def test_the_control_loop_shows_the_recorder_the_heads_probe_and_nothing_else():
-    cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", "http://10.0.0.9:8000"),),
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", "http://10.0.0.9:8000"),),
                  cluster_name="pair", cluster_hosts=parse_hosts(HOSTS), cluster_url=HEAD, probe_interval_s=0)
     scrape = Engine().scrape()
 
@@ -702,7 +702,7 @@ def served(tmp_path):
     started = []
 
     def make(recorder=None):
-        cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", "http://127.0.0.1:9"),),
+        cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", "http://127.0.0.1:9"),),
                      listen_host="127.0.0.1", listen_port=0, bench_dir=str(tmp_path / "bench"),
                      perf_dir=str(tmp_path / "perf"))
         proxy = Proxy(cfg, Hub(cfg), perf_recorder=recorder)

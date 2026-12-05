@@ -7,7 +7,7 @@
 # why the LB on such a server publishes no 48291/udp either.
 #
 # A bridged container has no host hostname to inherit, so the name on the wire is set here and must be
-# this server's box `hostname` in the LB's fleet file (lb/fleet.yml: boxes.<box>.hostname).
+# this server's box `hostname` in the LB's fleet file (lb/fleet/fleet.yml: boxes.<box>.hostname).
 # GPU access still comes from the gpu-*.yml it is combined with:
 #   COMPOSE_FILE=docker-compose.yml:gpu-nvidia.yml:bridged.yml
 # `!reset` (compose >= 2.24) removes the base file's `network_mode: host`. Compose refuses

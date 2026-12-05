@@ -84,7 +84,7 @@ const head = (url) => ({ kind: 'cluster', url, live: true, running: 1, waiting: 
   throughput: { source: 'metrics', generated: { tok_s: 62 }, prompt: {}, engine_totals: {} } });
 const status = (topology, boxes, saturation, b) => ({ now: NOW, backends: [b], leases: [], hardware: {},
   broker: { enabled: false }, config: {}, models: { cluster: [], classic: [] }, saturation,
-  cluster: Object.assign({ configured: true, state: 'running', held: true,
+  server: Object.assign({ configured: true, state: 'running', held: true,
     boxes: Object.fromEntries(boxes.map((x) => [x, { label: x, rank: { present: true, running: true }, hold: { blockers: [] } }])) },
   topology ? { topology } : {}) });
 

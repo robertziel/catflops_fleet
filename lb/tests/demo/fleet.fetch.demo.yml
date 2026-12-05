@@ -1,0 +1,84 @@
+# THE PROVISIONING DEMO FLEET: fleet.load.demo.yml with a model store on both pair boxes — box-a's a directory in the
+# gateway container, box-b's its own home's ~/models — for a recipe dropped on the pair whose model is on no box. up.sh
+# runs it with DEMO_FLEET=fleet.fetch.demo.yml DEMO_HUB=1; drop glm-5.3-flash-nvfp4 on the pair: the model is downloaded from the demo hub into MODELS_DIR,
+# copied into box-a's store, and box-b is refused by name (it does not see box-a's store). Point box-b's store at
+# box-a's (`docker exec demo-lb-<id> ln -s /tmp/demo-drive /tmp/demo-homes/demo_192.0.2.11/models`), press Retry, and
+# the job goes on to the Start — which fails where every demo Start fails: no host stands behind the pair.
+#
+panel:
+  style: vibe
+
+health:
+  hold_s: 20
+  temp_margin_c: 5
+  low_ram_fraction: 0.10
+  busy_gpu_pct: 90
+  low_power_margin_w: 2
+  counter_window_s: 3600
+  backend_down_s: 3600
+  disk_full_pct: 90
+
+boxes:
+  box-a:
+    hostname: box-a-host
+    ssh: demo@192.0.2.10
+    label: box-a-gpu
+    platform: linux/arm64
+    cards:
+      - {index: 0, type: gb10, serves: true}
+    interconnect: 198.51.100.1
+    storage: {models: /tmp/demo-drive, images: /tmp/demo-drive-images}
+    api_address: 127.0.0.1
+  box-b:
+    hostname: box-b-host
+    label: box-b-gpu
+    ssh: demo@192.0.2.11
+    platform: linux/arm64
+    cards:
+      - {index: 0, type: gb10, serves: true}
+    interconnect: 198.51.100.2
+    storage: {models: ~/models, images: ~/images}
+  box-c:
+    hostname: box-c-host
+    label: box-c-gpu
+    platform: linux/amd64
+    cards:
+      - {index: 0, type: rtx5090, serves: true}
+  box-d:
+    hostname: box-d-host
+    platform: linux/amd64
+    cards:
+      - {index: 0, type: radeon8060s, serves: false}
+
+gateway: {box: box-d}                # the box the load balancers run on (its group is the root cluster)
+memory_free: {ram_gib: 5, vram_gib: 0.5}
+box_groups:
+  pair:
+    boxes: [box-a, box-b]
+    link: roce
+    iface: eth0
+    ram_usable_fraction: 0.98
+    api_port: 8102
+    roce: {hcas: [mlx5_0, mlx5_1], gid_index: 3}   # NCCL_IB_HCA's RDMA devices, their RoCE v2 GID index (show_gids)
+  box-c: {boxes: [box-c]}
+  box-d: {boxes: [box-d]}
+
+load_balancers:                       # the gateway's routes (lb/fleet.example.yml documents every key)
+  chat: {port: none, task: chat, default: true, names: [], loose: [[pair, box-c-classic]]}
+
+servers:
+  pair:
+    load_balancer: chat
+    control: ssh
+    max_num_batched_tokens: 8192
+    boxes: [box-a, box-b]
+  box-c-classic:                      # a classic server the broker starts on demand, on its one box
+    load_balancer: chat
+    control: broker
+    url: http://127.0.0.1:8001
+    boxes: [box-c]
+
+checkpoints:
+  qwen3.8-27b-nvidia-nvfp4: {path: Qwen3.8-27B-NVFP4, uncensored: Qwen3.8-27B-NVFP4_uncensored}
+  qwen3.8-27b-dflash2: {path: dflash2-27b-tp2/Qwen3.8-27B-NVFP4-bf16head, draft: dflash2-27b-tp2/Qwen3.8-27B-DFlash2}
+  mai-ui-2b: {path: MAI-UI-2B}

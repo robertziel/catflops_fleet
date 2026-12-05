@@ -3,10 +3,10 @@
 The one-place rule (AGENTS.md, operator 2026-10-11): a standalone server's node (control: none) is started by its own
 compose project, so the LB cannot read its launch off a launch record of its own. The fleet file names it:
 
-  clusters.<name>.model    `<catalog id>[@<variant>]` — validated against the model catalog (lb/vllm_lb/library):
+  servers.<name>.model    `<catalog id>[@<variant>]` — validated against the model catalog (lb/vllm_lb/library):
                            an unknown id or variant is refused, naming it. Required for control: none; refused for
                            control: ssh, whose model is the operator's Start on the panel (a second definition).
-  clusters.<name>.launch   for control: none only — image (pinned by digest), served_name, max_model_len,
+  servers.<name>.launch   for control: none only — image (pinned by digest), served_name, max_model_len,
                            max_num_seqs, gpu_memory_utilization, reasoning_parser, tool_call_parser; every key when
                            the block is present, no other.
 
@@ -43,14 +43,14 @@ def _fleet(text: str):
 # ── the model ───────────────────────────────────────────────────────────────────────────────────────
 
 def test_a_node_names_its_catalog_row_and_variant():
-    model = _fleet(ONE_HOST).clusters["node"].model
+    model = _fleet(ONE_HOST).servers["node"].model
     assert (model.spec.id, model.variant, model.ref) == \
         ("qwen3.8-27b-nvidia-nvfp4", "uncensored", "qwen3.8-27b-nvidia-nvfp4@uncensored")
 
 
 def test_a_model_with_no_variant_is_the_original_checkpoint():
     f = _fleet(ONE_HOST.replace("qwen3.8-27b-nvidia-nvfp4@uncensored", "qwen3.8-27b-nvidia-nvfp4"))
-    assert (f.clusters["node"].model.variant, f.clusters["node"].model.ref) == (None, "qwen3.8-27b-nvidia-nvfp4")
+    assert (f.servers["node"].model.variant, f.servers["node"].model.ref) == (None, "qwen3.8-27b-nvidia-nvfp4")
 
 
 @pytest.mark.parametrize("ref, says", [
@@ -79,11 +79,11 @@ def test_a_pair_the_lb_drives_names_no_model_its_start_does():
 # ── the launch ──────────────────────────────────────────────────────────────────────────────────────
 
 def test_the_launch_block_is_read_whole():
-    launch = _fleet(NODE).clusters["node"].launch
+    launch = _fleet(NODE).servers["node"].launch
     assert (launch.image, launch.served_name, launch.max_model_len, launch.max_num_seqs,
             launch.gpu_memory_utilization, launch.reasoning_parser, launch.tool_call_parser) == \
         (DIGEST, "qwen3.8-27b-uncensored", 131072, 8, 0.9, "qwen3", "qwen3_coder")
-    assert _fleet(ONE_HOST).clusters["node"].launch is None, "no block: no launch named here"
+    assert _fleet(ONE_HOST).servers["node"].launch is None, "no block: no launch named here"
 
 
 @pytest.mark.parametrize("old, new, says", [
@@ -126,6 +126,7 @@ def test_node_env_renders_the_launch_and_takes_the_gpu_from_the_serving_card():
         "EDGE_NODE_MFU_PATCH=on",                       # on: its row's quant_method is modelopt_mixed
         # the container's limits, the box's node_limits (tests/test_node_guards.py)
         "EDGE_NODE_MEMORY=24g", "EDGE_NODE_CPUS=16", "EDGE_NODE_PIDS_LIMIT=4096", "EDGE_NODE_NICE=10",
+        "EDGE_NODE_CRASH_RESTARTS=5",                   # the crash guard (node_applier.crash_guard)
         "EDGE_NODE_PLATFORM=linux/amd64",
         "EDGE_NODE_ENGINE=vllm"]                        # its row's node_engine: node-engine.vllm.yml
 

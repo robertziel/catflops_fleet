@@ -206,7 +206,7 @@ _ZERO_MEANS = {"num_speculative_tokens": " (0 turns speculation off)", "kv_offlo
 
 def parse_settings(body: dict) -> tuple[dict, str]:
     """THE ONE PARSER of a selection's settings as a client posts them — `(settings, "")`, or `({}, the refusal)` for
-    the first value of the wrong type or out of range. Read by the switch (POST /lb/clusters/<name>, proxy
+    the first value of the wrong type or out of range. Read by the switch (POST /lb/servers/<name>, proxy
     `_switch_apply`) and by the deployment's saved default (saved_default.py), so a default can only hold what a Start
     could be sent. A key left out stays out (the switch keeps what it stores); null is the default. Only the TYPE and
     the page's range are checked here: whether the model takes a value is `DesiredStore.check`'s."""
@@ -290,7 +290,7 @@ class _Unchanged:
 
 
 #: `DesiredStore.set`'s "not given": keep what is stored. For the two engine knobs None is a VALUE — the
-#: default — so "not given" needs a name of its own (`POST /lb/cluster`: a key left out vs a key set to null).
+#: default — so "not given" needs a name of its own (`POST /lb/servers/<name>`: a key left out vs a key set to null).
 UNCHANGED = _Unchanged()
 
 QUEUED = "queued"
@@ -347,6 +347,9 @@ class ClusterHost:
     interconnect: str = ""
     #: Where its rank's disk tier is written; None = the fleet names none, so no tier starts here.
     kv_offload: KvOffload | None = None
+    #: Its models STORE as the box sees it (`boxes.<b>.storage.models`): where a store model — one provisioned in the
+    #: standard layout, `catalog.ModelSpec.in_store` — is looked for on this box. None = the fleet names none.
+    models_store: str | None = None
 
 
 def parse_hosts(spec: str) -> tuple[ClusterHost, ...]:
@@ -383,7 +386,7 @@ class Desired:
     #: THE OPERATOR'S ENGINE KNOBS. None is the default, resolved where it always has been and only at launch
     #: (`cluster_exec.resolved_launch`), so a pair nobody changed launches byte for byte as before:
     #:   * the prefill budget (vLLM --max-num-batched-tokens): the model's own (its tuned budget, SGLang's chunk),
-    #:     else the FLEET's — clusters.<name>.max_num_batched_tokens, sent as CLUSTER_MAX_NUM_BATCHED_TOKENS on
+    #:     else the FLEET's — servers.<name>.max_num_batched_tokens, sent as CLUSTER_MAX_NUM_BATCHED_TOKENS on
     #:     every call (cluster_run.tp_rank_env); tp-rank defaults none;
     #:   * the drafter's depth: the ModelChoice's catalog LaunchProfile (qwen3.8-flash-next: 4). This stored
     #:     choice is the ONLY thing that may override a model's speculation — never an environment variable
@@ -570,6 +573,12 @@ def _check_pin_ceiling(spec, pin) -> None:
         raise ValueError(f"kv_cache_memory: {spec.label}: {problem}")
 
 
+class NoModelToStart(ValueError):
+    """A Start that names no model, of a server with none stored and no default row to take: there is nothing to
+    start. Not an UnknownModelChoice — the caller chose nothing — so it is said as what it is, with what to do
+    first; the route names the server in front (`proxy._switch_apply`)."""
+
+
 class DesiredStore:
     """The switch, on disk. Atomic writes; a missing or unreadable file is the classic default.
 
@@ -703,6 +712,9 @@ class DesiredStore:
             else:
                 current, start_id = self._read()
             choice = current.model_choice if model_choice is None else model_choice
+            # (A catalog that could not be read says so itself, below: that is why there is no model.)
+            if enabled and choice is None and not self.catalog.error:
+                raise NoModelToStart("no model to start yet: start one from a recipe on the Fleet board (+ Add recipe)")
             # A CHANGED MODEL TAKES ITS OWN: every knob that is sized for ONE model goes back to that model's
             # default unless this call names it — its KV pool (and `auto`), where its PLE table sits, its
             # drafter's depth and its PREFILL BUDGET to null, and its concurrency and context, which are never
@@ -835,7 +847,7 @@ class DesiredStore:
                            stored.estimated))
             if enabled and current.mode == CLUSTER_MODE and not restart:
                 if changed:
-                    raise ValueError("stop the cluster before changing its model choice, checkpoint, concurrency, "
+                    raise ValueError("stop the server before changing its model choice, checkpoint, concurrency, "
                                      "context, prefill budget, speculative tokens, PLE placement, KV pool, KV cache "
                                      "dtype, disk offload or long-prefill threshold, or restart it at the new ones (both "
                                      "ranks would have to reload the model)")
@@ -927,6 +939,8 @@ class DesiredStore:
         """
         spec = self.catalog.get(model_choice)
         profile = spec.profile(CLUSTER_MODE) if spec is not None else None
+        # An UNLIT profile (its recipe states no settings for these cards) is offered nothing: no Start can take it.
+        profile = None if profile is not None and profile.unlit else profile
         tuned = profile.tuned if profile is not None else None
         stated = tuned.stated if tuned is not None else {}
         if profile is not None and not all(k in stated for k in ("max_num_seqs", "max_model_len")):
@@ -1024,6 +1038,50 @@ class RankObs:
     #: a post-mortem of a power cut (2026-09-19 08:07Z, 2026-10-10 20:12Z: 3.5 h of `failed` with both GB10 boxes
     #: reserved and idle, until the operator did the Stop+Start by hand).
     lost: bool = False
+    #: The fleet server it was LAUNCHED for, off its own `catflops.server` label (tp-rank's CLUSTER_SERVER). None: a rank
+    #: without that label (S9's `lb.cluster.server` is not read), or one labelled with something that is no server name.
+    server: str | None = None
+    #: "" when it is THIS server's rank; else why it is not (`owned_rank`): another server's name, or UNLABELED_RANK.
+    #: A foreign rank is reported NOT present — the planner never downs, halts or replaces it — and blocks a Start.
+    foreign: str = ""
+
+
+#: Why an unlabeled rank is nobody's: no one server's switch holds its boxes in mode cluster (or several do), so no
+#: server may claim it — the operator restarts it from the server it belongs to, which relabels it.
+UNLABELED_RANK = "unlabeled rank: restart it from its server"
+
+
+def owned_rank(rank: RankObs | None, server: str, *, unlabeled_owner: str | None) -> RankObs | None:
+    """`rank` as server `server` sees it: its own unchanged, or FOREIGN — not present, never acted on.
+
+    ONE CONTAINER NAME serves every ssh server (the boxes' GPU-container guard allows only `qwen38-cluster-vllm`), so
+    two servers declared on the same boxes see the same container. Until 2026-12-03 every server's loop read it as its
+    own, and the OFF one's `_plan_stop` downed the other's serving ranks. Now the rank carries its server's name:
+      * labelled with `server`: its own;
+      * labelled with another name: foreign ("server <name>'s rank");
+      * unlabeled (launched before the label): owned by `unlabeled_owner` — the one server whose switch holds these
+        boxes in mode cluster, else the one whose view still holds them (`ClusterRun.unlabeled_owner`) — and foreign
+        to every other; with no such server (None),
+        foreign to all, with UNLABELED_RANK as the reason.
+    A foreign rank keeps its `server` (for the words) and drops what the planner would act on: present, running, gen,
+    exit code, choice. None (an unobserved box) and an absent rank are returned as they are."""
+    if rank is None or not rank.present:
+        return rank
+    if rank.server is not None:
+        if rank.server == server:
+            return rank
+        why = f"server {rank.server}'s rank"
+    elif unlabeled_owner == server:
+        return rank
+    else:
+        why = UNLABELED_RANK
+    return RankObs(present=False, running=False, gen=None, exit_code=None, server=rank.server, foreign=why)
+
+
+def foreign_notes(obs: dict, boxes) -> list[str]:
+    """`box-a runs server alt's rank`: every box whose rank is another server's (or nobody's), in the box's order."""
+    return [f"{b} runs {o.rank.foreign}" if o.rank.server is not None else f"{b}: {o.rank.foreign}"
+            for b in boxes if (o := obs[b]).rank is not None and o.rank.foreign]
 
 
 @dataclass(frozen=True)
@@ -1491,14 +1549,33 @@ def plan(desired: Desired, observed: Observed, *, boxes: tuple[str, ...], labels
                          finishing_s, finishing_limit_s, broker=broker)
 
 
-def plan_observed(*, live: bool, error: str, box: str) -> Plan:
+#: HOW LONG AN OBSERVED NODE'S HOST MAY REFUSE IT BEFORE IT IS `off` (Phase A F3, 2026-12-04): long enough for an engine
+#: that is loading to open its port (minutes on a big checkpoint are the engine's own start; it answers its port well
+#: before the weights are in), short enough that a node that is gone stops holding its box for a recipe the same minute.
+OBSERVED_SETTLE_S = 60.0
+
+
+def actively_refused(error: str) -> bool:
+    """The probe's words (`probe.py`: `<exception type>: <message>`) say the node's host ANSWERED and refused the
+    connection — up, with nothing listening on the node's port. A timeout, no route, or an HTTP answer is not that."""
+    return error.startswith("ConnectionRefusedError:")
+
+
+def plan_observed(*, live: bool, error: str, box: str, refused_s: float = 0.0) -> Plan:
     """THE PLAN FOR A NODE THIS LB ONLY OBSERVES (control `none`, vllm_lb/topology.py): no action, because nothing here
     can start, stop or reconfigure it — its own compose service does, from its server file — and a state read off its
     HTTP API alone, the probe every backend gets. `running` (held: the router's gate) while it answers; `unknown` while
-    it does not, in the probe's own words: a node that refuses connections may be stopped, loading or gone, and from
-    outside those look the same, so none of them is claimed."""
+    it does not, in the probe's own words — a node that refuses connections may be stopped, loading or gone, and from
+    outside those look the same — but only for the probe window: ACTIVELY REFUSED (`actively_refused`: its host is up
+    and nothing listens) without a break for `refused_s` ≥ OBSERVED_SETTLE_S it is `off`, the detail saying how long and
+    why, so it stops holding its box (cluster_run: an observed node holds until seen `off`). A timeout or no route (a
+    partition: the node may still run behind it) stays `unknown` however long, and keeps holding — review r4789497196:
+    a second engine never lands on a box that may still run one. It answers again → `running` again."""
     if live:
         return Plan([], "running", f"TP=1 up on {box} (observed)", held=True)
+    if actively_refused(error) and refused_s >= OBSERVED_SETTLE_S:
+        return Plan([], "off", f"the node's host has refused it for {int(refused_s)} s — taken as off, its box free: "
+                               f"{error}")
     return Plan([], "unknown", f"the node does not answer: {error or 'not probed yet'}")
 
 
@@ -1548,7 +1625,7 @@ def plan_node_hold(*, up: bool, start: str | None, current: Reservation | None, 
     alive = current is not None and current.run_open and current.status in (QUEUED, RUNNING)
     if not up:
         if local.state == "off" and alive and kept_for:
-            return sweep, replace(local, detail=f"{local.detail}; {box}'s reservation is kept for cluster "
+            return sweep, replace(local, detail=f"{local.detail}; {box}'s reservation is kept for server "
                                                 f"{', '.join(kept_for)}, which shares the box")
         if local.state == "off" and (alive or sweep):
             return (sweep + ([ReleaseReservation(box, current.reservation_id, current.job_id)] if alive else []),
@@ -1610,7 +1687,12 @@ def plan_local(*, desired: dict | None, intent: dict | None, report: dict, live:
     if desired is None:
         return plan_observed(live=live, error=error, box=box)
     up = desired["state"] == UP
-    released = intent is not None and (intent["state"], intent["launch"]) == (desired["state"], desired["launch"])
+    # RELEASED: the intent says what the wish says — and, for an UP wish, was written after it: an up wish asked again
+    # at the same launch (a retry, servers_api.retry) is newer than the intent, so it is released and applied again
+    # (2026-12-04). A DOWN wish is never re-released over a down intent: a stopped node needs nothing more, and a second
+    # down intent would hold off the reservation's return until it is applied (test_node_reservation, 2026-12-05).
+    released = (intent is not None and (intent["state"], intent["launch"]) == (desired["state"], desired["launch"])
+                and (not up or intent.get("at", 0) >= desired.get("at", 0)))
     if not released:
         if live and busy > 0 and not desired["force"]:
             what = "restarted" if up else "stopped"
@@ -1641,18 +1723,28 @@ def plan_local(*, desired: dict | None, intent: dict | None, report: dict, live:
             Plan([], "off", f"{tag} applied: the node is stopped")
     if live:
         return Plan([], "running", f"TP=1 up on {box} ({tag})", held=True)
+    if report.get("unreachable"):
+        # Its box did not answer this pass (a gateway-applied node, node_remote.py): its container is unknown, never
+        # read as "loading" or "gone".
+        return Plan([], "unknown", f"{tag} applied; {report['unreachable']}")
     # A CRASH LOOP: the container restarts on its own (restart: unless-stopped) and reads `running` between attempts,
     # so its RestartCount against the count right after the command (`restarts_at_apply`) is what says so; a container
     # restarting, exited or dead says it outright. Either is FAILED — until a new intent — in the node's own words
     # (`root_cause`: vLLM's cause where its wrapper points up the log, else the last exception line), never the probe's
     # socket error.
+    gave_up = applied.get("gave_up")
+    if isinstance(gave_up, dict):
+        # THE CRASH GUARD stopped it (node_applier.crash_guard): the same refusal on every restart, in its own words.
+        return Plan([], "failed", f"{tag}: stopped after {gave_up.get('restarts')} restarts on one refusal: "
+                                  f"{gave_up.get('line')}", held=False)
     container = report.get("container") or {}
     at, now_restarts = applied.get("restarts_at_apply"), container.get("restarts")
     restarted = (now_restarts - at if isinstance(at, int) and isinstance(now_restarts, int) else 0)
-    words = root_cause(report.get("log"))
+    words = root_cause(report.get("log")) or last_error_line(report.get("log"))
     if restarted > 0:
-        return Plan([], "failed", f"{tag}: the node container restarted {restarted} time(s)"
-                                  + (f": {words}" if words else f" (exit {container.get('exit_code')})"))
+        # its count, its exit code and the node's own words — all three where known (the runner row shows this line)
+        return Plan([], "failed", f"{tag}: the node container restarted {restarted} time(s) "
+                                  f"(exit {container.get('exit_code')})" + (f": {words}" if words else ""))
     if container.get("status") in ("restarting", "exited", "dead"):
         return Plan([], "failed", f"the node container is {container.get('status')} (exit {container.get('exit_code')}, "
                                   f"{container.get('restarts')} restarts) after {tag}" + (f": {words}" if words else ""))
@@ -1673,6 +1765,24 @@ _ENGINE_CORE_ERROR = re.compile(r"\(EngineCore\w* pid=\d+\) ERROR \S+ \S+ \[[^\]
 _EXCEPTION = re.compile(r"(?:[a-z_]\w*\.)*[A-Z]\w*(?:Error|Exception)(?:: .*)?")
 #: A terminal colour code — vLLM colours its prefix on a tty (vllm/logger.py `_use_color`).
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+#: A line that says something went wrong in an engine's own words when it printed no exception (TensorFold refuses
+#: its arguments in a plain sentence: "… is neither a directory nor a Hugging Face repo id").
+_ERRORISH = re.compile(r"\b(error|failed|fatal|cannot|can't|not found|no such|neither|invalid|denied|refused|missing)\b",
+                       re.I)
+
+
+#: The most of that line a detail carries (one log line can be the whole tail: a minified dump).
+ERROR_LINE_MAX_CHARS = 300
+
+
+def last_error_line(log) -> str:
+    """The log's LAST line that reads as a failure (`_ERRORISH`), as printed — "" when none does (an INFO line is no
+    reason). Read only where `root_cause` finds no exception line."""
+    lines = [_ANSI.sub("", ln).strip() for ln in str(log or "").splitlines()]
+    line = next((ln for ln in reversed(lines) if ln and _ERRORISH.search(ln)), "")
+    return line if len(line) <= ERROR_LINE_MAX_CHARS else line[:ERROR_LINE_MAX_CHARS] + "…"   # one line can be the tail
 
 
 def root_cause(log) -> str:
@@ -1712,7 +1822,7 @@ def _plan_stop(obs: dict, boxes, actions: list, down, *, broker: bool = True) ->
             return Plan(actions, "unknown", _unobserved(obs, boxes))
         if present:
             return Plan(actions, "unloading", f"removing the rank on {_and(present)}")
-        return Plan(actions, "off", "no pair is running")
+        return Plan(actions, "off", "; ".join(["no pair is running", *foreign_notes(obs, boxes)]))
     known = all(obs[b].reservation_known for b in boxes)
     releases = []
     # Return the reservations only once NO box carries a rank: a TP pair is one unit, and a box handed
@@ -1736,7 +1846,8 @@ def _plan_stop(obs: dict, boxes, actions: list, down, *, broker: bool = True) ->
                  and not obs[b].reservation.run_open and obs[b].reservation.status in (QUEUED, RUNNING)]
     if returning:
         return Plan(actions, "releasing", f"broker_parrot is ending node_job {', '.join(map(_job8, returning))}")
-    return Plan(actions, "off", "no reservation: the pair's boxes are the classic fleet's")
+    return Plan(actions, "off", "; ".join(["no reservation: the pair's boxes are the classic fleet's",
+                                           *foreign_notes(obs, boxes)]))
 
 
 def _plan_cluster(desired: Desired, observed: Observed, obs: dict, boxes, label_of: dict, actions: list, down,
@@ -1764,6 +1875,12 @@ def _plan_cluster(desired: Desired, observed: Observed, obs: dict, boxes, label_
     unobserved = [b for b in boxes if obs[b].rank is None]
     if unobserved:
         return Plan(actions, "unknown", _unobserved(obs, boxes))
+    # ANOTHER SERVER'S RANK on a box (or one nobody owns, `owned_rank`): nothing is launched over it — tp-rank's `up`
+    # would replace the one container name both servers share — and nothing of it is downed. The start waits; the
+    # Start itself is refused while it stands (`ClusterRun.blockers`), so this is the race a tick can still see.
+    foreign = foreign_notes(obs, boxes)
+    if foreign:
+        return Plan(actions, "waiting", "; ".join(foreign) + " — the start waits until it is gone")
     if broker and observed.reservations_unsupported:
         # A row nothing can claim is a Start that silently never starts: refuse it, and say why.
         return Plan(actions, "failed", f"{observed.reservations_unsupported}; Stop")

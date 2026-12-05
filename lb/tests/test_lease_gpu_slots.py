@@ -70,7 +70,7 @@ def _ordinary_gpu_job():
 
 @needs_slots
 def test_the_vllm_lease_takes_the_whole_box(broker_db):
-    leases = BrokerLeases(Config())
+    leases = BrokerLeases(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind=""))
     lease = leases.create(avoid_boxes=())
     assert _row(lease.job_id)["gpu_slots"] == "all"
     assert leases.gpu_slots_state == "all: the lease holds the whole box"
@@ -82,7 +82,7 @@ def test_the_vllm_lease_takes_the_whole_box(broker_db):
 def test_nothing_else_is_claimable_on_the_box_our_lease_holds(broker_db):
     """THE POINT. A PAR-2 GB10 box claims our lease; the fleet's next ordinary row must NOT land
     there while we hold it — and must still land on the other GB10 box (the weight is per box)."""
-    leases = BrokerLeases(Config())
+    leases = BrokerLeases(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind=""))
     lease = leases.create(avoid_boxes=())
     got = _claim("box-a-gpu", box="box-a")
     assert got is not None and got["id"] == lease.job_id
@@ -101,7 +101,7 @@ def test_our_lease_waits_behind_fleet_work_instead_of_squeezing_in(broker_db):
     from queue_workflows import node_queue
     chat = _ordinary_gpu_job()
     assert _claim("box-a-gpu", box="box-a")["id"] == chat
-    lease = BrokerLeases(Config()).create(avoid_boxes=())
+    lease = BrokerLeases(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="")).create(avoid_boxes=())
     assert _claim("box-a-gpu", box="box-a") is None, "PAR 2: one running + a whole-box row > 2"
     node_queue.mark_completed(chat, context_delta={}, seconds=1.0)
     assert _claim("box-a-gpu", box="box-a")["id"] == lease.job_id
@@ -111,7 +111,7 @@ def test_our_lease_waits_behind_fleet_work_instead_of_squeezing_in(broker_db):
 
 @needs_no_slots
 def test_an_engine_without_0030_still_gets_a_lease_and_says_why(broker_db):
-    leases = BrokerLeases(Config())
+    leases = BrokerLeases(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind=""))
     lease = leases.create(avoid_boxes=())
     assert lease is not None and "gpu_slots" not in _row(lease.job_id)
     assert leases.gpu_slots_state == "unweighted: engine predates migration 0030"
@@ -125,7 +125,7 @@ def test_engine_ahead_of_the_db_is_reported_as_a_migration_gap_not_a_mystery(bro
     with db.connection() as conn, conn.cursor() as cur:
         cur.execute("ALTER TABLE workflow_node_jobs DROP COLUMN gpu_slots")
         conn.commit()
-    leases = BrokerLeases(Config())
+    leases = BrokerLeases(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind=""))
     assert leases.create(avoid_boxes=()) is None
     assert leases.db_ok is False
     assert "migration 0030" in leases.gpu_slots_state and "apply" in leases.gpu_slots_state
@@ -141,7 +141,7 @@ def test_the_weight_comes_back_the_moment_the_migration_lands(broker_db):
     to remember: the 0030 engine names `gpu_slots` in every INSERT, so a rejected enqueue re-states
     the gap and an accepted one PROVES the column is there."""
     from queue_workflows import db
-    leases = BrokerLeases(Config())
+    leases = BrokerLeases(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind=""))
     with db.connection() as conn, conn.cursor() as cur:
         cur.execute("ALTER TABLE workflow_node_jobs DROP COLUMN gpu_slots")
         conn.commit()
@@ -161,7 +161,7 @@ def test_the_weight_comes_back_the_moment_the_migration_lands(broker_db):
 def test_lb_status_shows_the_weight_state():
     from vllm_lb.hub import Hub
     from vllm_lb.proxy import Proxy
-    cfg = Config(broker_enabled=True, listen_host="127.0.0.1", listen_port=0)
+    cfg = Config(endpoint_bind="", broker_enabled=True, listen_host="127.0.0.1", listen_port=0)
     hub = Hub(cfg)
     hub.set_gpu_slots_state("all: the lease holds the whole box")
     proxy = Proxy(cfg, hub)

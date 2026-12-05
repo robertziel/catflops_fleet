@@ -177,6 +177,18 @@ def test_with_no_error_line_in_the_log_it_is_failed_in_its_numbers():
     assert p.state == "failed" and "restarted 1" in p.detail and "ConnectionRefusedError" not in p.detail
 
 
+def test_a_crash_loop_with_no_exception_line_says_its_count_exit_and_the_logs_last_error_line():
+    """An engine that refuses its arguments in plain words (TensorFold: no Python exception — the live run, 2026-12-04)
+    is failed with the restart count, the exit code AND that line — never "(exit 1)" alone."""
+    w, i, rep = looping(restarts=9, log="tensorfold: /models/M-NVFP4 is neither a directory nor a Hugging Face repo id "
+                                       "(owner/name)\nINFO retrying\n")
+    rep["container"]["exit_code"] = 1
+    p = plan(desired=w, intent=i, rep=rep, live=False, error="ConnectionRefusedError")
+    assert p.state == "failed", p
+    assert "restarted 9 time(s) (exit 1): tensorfold: /models/M-NVFP4 is neither a directory nor a Hugging Face repo id" \
+        in p.detail, p.detail
+
+
 def test_it_stays_failed_until_a_new_intent_and_a_node_that_answers_after_all_runs():
     w, i, rep = looping(restarts=5)
     assert plan(desired=w, intent=i, rep=rep, live=False).state == "failed"
@@ -286,3 +298,10 @@ def test_nobody_listening_never_strands_a_serving_node():
     p = plan(desired=w, intent=i, rep=rep, live=True)
     assert (p.state, p.held) == ("running", True)
     assert "not applied" in p.detail and "400 s" in p.detail
+
+
+def test_the_logs_last_error_line_is_clamped():
+    """One log line can be the whole 64 KiB tail (a minified dump): the detail carries at most 300 of it and '…'."""
+    from vllm_lb.cluster import last_error_line
+    line = last_error_line("INFO ok\nerror: " + "y" * 5000 + "\n")
+    assert line == ("error: " + "y" * 5000)[:300] + "…", len(line)

@@ -40,11 +40,11 @@ const speech = (over) => Object.assign({
   per_min: { finished: 12, silence: 1, failed: 0, rejected: 2 }, window_s: 300, why: null,
   seats: 4, queue_capacity: 10, running: 1, waiting: 0, gpu_memory_bytes: 2828525568 + 1417216,
   totals: { audio_seconds: 3464.6, finished: 12, silence: 1, failed: 0, rejected: 2 } }, over || {});
-const backend = (sp) => ({ kind: 'cluster', cluster: 'stt', url: 'http://stt-node:8000', live: true, running: 1,
+const backend = (sp) => ({ kind: 'cluster', server: 'stt', url: 'http://stt-node:8000', live: true, running: 1,
   waiting: 0, inflight: 1, depth_known: true, history: { depth: [0, 1] }, throughput: { speech: sp } });
 const view = (tiles, engine) => ({ configured: true, state: 'running', topology: { tp: 1, boxes: ['apu'], control: 'local' },
   tiles, engine, hardware: 'AMD Radeon 8060S (Ryzen AI Max+ 395) · rocm', desired: { mode: 'cluster', max_num_seqs: 4 } });
-const status = (c) => ({ now: 1000, clusters: { stt: c }, models: {}, hardware: {} });
+const status = (c) => ({ now: 1000, servers: { stt: c }, models: {}, hardware: {} });
 
 const FW = { name: 'faster-whisper', label: 'faster-whisper (CTranslate2)', tiles: ['speech'] };
 let html = api.serverCard(status(view(['speech'], FW)), backend(speech()));

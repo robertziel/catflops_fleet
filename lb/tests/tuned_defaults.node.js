@@ -60,7 +60,7 @@ const MODELS = [
     launch: { cluster: { engine: 'vllm', speculative: true, num_speculative_tokens: 4, speculative_method: 'mtp',
       kv_cache_memory: 48000000000, ple_replicate: null, tuned: null, refuses: {} } } },
 ];
-//: /lb/status `cluster` with the SGLang pair stored at its own measured-best, stopped (so everything is editable).
+//: /lb/status `server` with the SGLang pair stored at its own measured-best, stopped (so everything is editable).
 const C = {
   configured: true, state: 'off', held: false, models: MODELS,
   desired: { mode: 'classic', generation: 137, model_choice: SGLANG, max_num_seqs: 32, max_model_len: 262144,

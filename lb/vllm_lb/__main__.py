@@ -22,7 +22,7 @@ from vllm_lb import events, health, saved_default, topology
 from vllm_lb.alerts import AlertSender
 from vllm_lb.health import HealthEvaluator, HealthMonitor
 from vllm_lb.catalog import ModelCatalog
-from vllm_lb.config import Config
+from vllm_lb.config import Config, broker_words
 from vllm_lb.control import Controller
 from vllm_lb.hub import Hub
 from vllm_lb.hw import HwCollector
@@ -59,7 +59,7 @@ def engine_setup(cfg: Config) -> "callable":
 #: this box keeps vLLM's caches, whether its GPU is sampled, the pair's RoCE ports. Set once here,
 #: never per GB10 box, so both ranks launch alike. Forwarded as given when set — empty too, since empty is how
 #: the cache is switched off — and left out when unset, so tp-rank's defaults stay the only defaults. The prefill
-#: budget is NOT one of them (2026-10-29): it is the fleet file's `clusters.<name>.max_num_batched_tokens`, carried
+#: budget is NOT one of them (2026-10-29): it is the fleet file's `servers.<name>.max_num_batched_tokens`, carried
 #: on every call by `cluster_run.tp_rank_env`; CLUSTER_MAX_NUM_BATCHED_TOKENS in lb/.env is refused at boot.
 #:
 #: Everything a MODEL decides — image, checkpoint, served name, parsers, speculative config, KV pin, PLE
@@ -68,7 +68,7 @@ def engine_setup(cfg: Config) -> "callable":
 #: the operator never chose.
 #:
 #: THE OPERATOR IS NOT A STRAY VARIABLE. Two engine knobs are set from the gateway's cluster panel and
-#: stored with the switch (`cluster.Desired`, through POST /lb/cluster): the prefill budget, which then
+#: stored with the switch (`cluster.Desired`, through POST /lb/servers/<name>): the prefill budget, which then
 #: replaces the fleet's CLUSTER_MAX_NUM_BATCHED_TOKENS for that launch, and the drafter's depth
 #: (`num_speculative_tokens`, 0 = off), which then replaces the count in the ModelChoice's own speculative
 #: config. That is the operator CHOOSING, on the record, what the catalog only defaults — so it is a
@@ -91,6 +91,16 @@ def main() -> int:
     )
     try:
         cfg = Config.from_env()
+        # THE RECIPES ROOT (LB_RECIPES_ROOT, required): every recipe server, the board and the catalog read it, so a
+        # gateway naming none is refused here, one line naming the variable — never on the first board render.
+        from vllm_lb import recipes
+        recipes.root()
+        # WHERE EACH SERVER'S STATE SITS is part of the configuration: a state directory left under its old name, or
+        # the one-server layout (a switch file or node dir at the state root, where every server's is
+        # servers/<name>/ now), is refused here like any other value (`for_cluster`) — one line naming the move,
+        # never a traceback out of the Hub a moment later.
+        for declared in cfg.clusters:
+            cfg.for_cluster(declared.name)
     except ValueError as exc:
         # A configuration the LB cannot mean — a retired setting, a fleet file with a missing or unknown value — is
         # ONE line naming it and EX_CONFIG (78): `docker ps` shows "Restarting (78)", `docker logs` says why. Never a
@@ -123,11 +133,17 @@ def main() -> int:
     # instance the page's pickers are drawn from.
     # A node this LB only observes has no switch: its server file is (vllm_lb/topology.py). One switch per ssh
     # cluster, by name; `switch` is THE one cluster's — None when the fleet names several (the proxy's singular
-    # POST /lb/cluster then refuses, naming each cluster's route: worklog/parallel-clusters.md).
-    # THE RUN (vllm_lb/cluster_run.py): the boot clusters' views and backends are the Hub's from its first moment; the
-    # run adds their switches and, once the proxy listens, their loops — and takes the panel's activations later.
+    # POST /lb/servers/<name> then refuses, naming each cluster's route: worklog/parallel-clusters.md).
+    # THE RUN (vllm_lb/cluster_run.py): every launchable server's view and backend are the Hub's from its first moment;
+    # the run adds their switches and, once the proxy listens, their loops. An undeclared state dir whose wish is up
+    # and that has no boxes.json refuses the boot here (ClusterRun raises ValueError naming it) — one config line and
+    # 78, like every refusal above.
     hub = Hub(cfg)
-    run = ClusterRun(cfg, hub, catalog)
+    try:
+        run = ClusterRun(cfg, hub, catalog)
+    except ValueError as exc:
+        log.error("[config] refused: %s", exc)
+        return 78
     switches = run.boot_switches()
     # THE DEPLOYMENT'S SAVED DEFAULT (saved_default.py): stored as each pair's next start at every boot while
     # that pair is off — never started by it, never applied over a pair meant to run, refused loudly when it no longer
@@ -150,6 +166,22 @@ def main() -> int:
     # Its checkpoint folders: which fleet checkpoints each models-root folder a box sizes holds.
     hw = HwCollector(cfg, tiers=tiers, checkpoints=box_health.deployment_folders())
     hw.start()
+    # BOX SETUP (box_setup.py): every box with an `ssh` in the fleet file is checked and given its identity on first
+    # contact, its labelled containers reconciled on every reconnect, a removed one torn down. The run asks it which
+    # identity a rank is labelled with, so it is the run's before the run builds a loop; its thread starts once the
+    # proxy listens (nothing of it may cost the gateway its port).
+    box_setup = None
+    if cfg.fleet is not None:
+        from vllm_lb.box_setup import BoxSetup, Ledger, state_dir, telemetry_heard
+        from vllm_lb import inventory as inv
+        store_remote = inv.Remote(key_path=cfg.cluster_ssh_key, known_hosts=cfg.cluster_known_hosts)
+        # THE STORE SURVEY (Phase A F2): each box's models store asked at the standard paths on every contact
+        box_setup = BoxSetup(cfg.fleet, Ledger(state_dir(cfg)), key_path=cfg.cluster_ssh_key,
+                             known_hosts=cfg.cluster_known_hosts,
+                             heard=lambda box: telemetry_heard(hw.snapshot(), box),
+                             survey=lambda fleet, box: inv.survey_models(store_remote, inv.inventory_of(cfg), fleet,
+                                                                         box.name))
+        run.box_setup = box_setup
     # The real-traffic performance log: never raises, None when switched off (LB_PERF=0).
     recorder = PerfRecorder.from_config(cfg)
     # ── the activity feed (events.py), health findings (health.py), outbound alerts (alerts.py) ──
@@ -164,7 +196,25 @@ def main() -> int:
     health.install(monitor, alerts)
     monitor.start()
     proxy = Proxy(cfg, hub, hw=hw, cluster_switch=switch, perf_recorder=recorder, run=run)
+    # The parts built from the fleet here that read it again after a live fleet swap (POST /lb/fleet/reload).
+    proxy.fleet_followers += [hw.follow, monitor.follow]
+    proxy.box_setup = box_setup
+    if box_setup is not None:
+        proxy.fleet_followers.append(box_setup.follow)
+    # THE GATEWAY'S APPLIER for its one-box recipe servers (node_remote.py): the node applier's one pass, run on each
+    # one's box over its ssh with the identity box setup gave the box — never a host applier, never without box setup.
+    node_remote = None
+    if cfg.fleet is not None:
+        from vllm_lb.node_remote import GatewayApplier
+        node_remote = GatewayApplier(cfg.fleet, lambda name: hub.cluster_cfgs[name].cluster_state_path,
+                                     box_setup.identity if box_setup is not None else None,
+                                     key_path=cfg.cluster_ssh_key, known_hosts=cfg.cluster_known_hosts)
+        proxy.fleet_followers.append(node_remote.follow)
     proxy.start()                    # ← the only thing that must succeed at boot
+    if box_setup is not None:
+        box_setup.start()
+    if node_remote is not None:
+        node_remote.start()
     if cfg.broker_enabled:
         from vllm_lb.leases import BrokerLeases   # the broker's adapter: only on the path that uses it
         leases, ensure_engine = BrokerLeases(cfg), engine_setup(cfg)
@@ -188,7 +238,7 @@ def main() -> int:
         signal.signal(sig, on_signal)
     log.info("[main] vllm-lb up on %s:%s — boxes=%s clusters=%s broker_parrot=%s",
              cfg.listen_host, proxy.port, [b.host_label for b in cfg.vllm_boxes], [c.name for c in cfg.clusters],
-             "on" if cfg.broker_enabled else "off (LB_BROKER_ENABLED unset)")
+             broker_words(cfg))
     try:
         ctl.run_forever(stop)
         proxy.drain(cfg.drain_s)
@@ -200,6 +250,10 @@ def main() -> int:
         ctl.close()                  # no new probe; one still out ends on its own timeouts
         proxy.stop()
         hw.stop()
+        if box_setup is not None:
+            box_setup.stop()
+        if node_remote is not None:
+            node_remote.stop()
         if tiers is not None:
             tiers.stop()             # the last save
         monitor.stop()

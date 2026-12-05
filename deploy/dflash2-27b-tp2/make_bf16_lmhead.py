@@ -14,7 +14,7 @@ hard-linked, which costs no space and is safe because every rewrite here goes to
 file and lands with os.replace() -- a hard link is never written through.
 
 THE SOURCE DIRECTORY IS NEVER WRITTEN. Verify it afterwards with
-  deploy/stage-qwen38-27b-nvfp4.sh check
+  deploy/stage-checkpoint.sh check qwen3.8-27b-nvidia-nvfp4 weights <ssh> <store>
 
 THE DEQUANTIZATION IS vLLM'S OWN, not arithmetic written here:
 vllm.model_executor.layers.quantization.utils.nvfp4_emulation_utils.dequantize_to_dtype

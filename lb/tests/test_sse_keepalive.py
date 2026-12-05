@@ -28,6 +28,7 @@ from vllm_lb.config import Config, VllmBox
 from vllm_lb.hub import Hub
 from vllm_lb.proxy import Proxy
 from vllm_lb.state import LEASE_RUNNING, Lease
+from tests.wiring import WIRING
 
 KEEPALIVE = b": keepalive\n\n"
 
@@ -37,7 +38,7 @@ def stack():
     created = []
 
     def make(v: FakeBackend, **over):
-        cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", v.url),), 
+        cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", v.url),), 
                      listen_host="127.0.0.1", listen_port=0, connect_timeout_s=2.0,
                      first_byte_timeout_s=30.0, **over)
         hub = Hub(cfg)
@@ -182,10 +183,10 @@ def test_the_upstream_socket_probes_a_backend_that_vanished_without_a_word(stack
     assert seen == [{"on": 1, "idle": 60, "interval": 10, "count": 6}]
     # ~2 min from the last byte to a dead peer reported: far inside the 30-min stall budget, and a
     # live-but-silent backend still ACKs every probe, so a long prefill is never cut by it.
-    assert 60 + 10 * 6 <= 180 < Config().stall_timeout_s
+    assert 60 + 10 * 6 <= 180 < Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="").stall_timeout_s
 
 
 def test_the_keepalive_interval_comes_from_the_environment():
-    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_SSE_KEEPALIVE_S": "5"}).sse_keepalive_s == 5.0
-    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_SSE_KEEPALIVE_S": "0"}).sse_keepalive_s == 0.0
-    assert Config().sse_keepalive_s == 15.0, "inside the client's 20 s before its banner"
+    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_HW_SECRET": "s" * 40, **WIRING, "LB_SSE_KEEPALIVE_S": "5"}).sse_keepalive_s == 5.0
+    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_HW_SECRET": "s" * 40, **WIRING, "LB_SSE_KEEPALIVE_S": "0"}).sse_keepalive_s == 0.0
+    assert Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="").sse_keepalive_s == 15.0, "inside the client's 20 s before its banner"

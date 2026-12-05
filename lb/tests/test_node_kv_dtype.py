@@ -24,7 +24,7 @@ CUDA = "vllm/vllm-openai@sha256:514cd42702d29a7b8efe20b0a916523ac473ecebdec8d53b
 
 
 def _node(image: str):
-    return _fleet(LOCAL.replace(DIGEST, image)).clusters["node"]
+    return _fleet(LOCAL.replace(DIGEST, image)).servers["node"]
 
 
 def test_both_node_images_are_in_the_one_library_by_their_pinned_refs():
@@ -54,7 +54,7 @@ def test_absent_or_null_is_vllms_own_and_the_line_is_empty():
 def test_absent_on_an_image_the_file_does_not_state_is_still_todays_launch():
     """No list is needed to launch WITHOUT a dtype: the placeholder image the tests pin is in no file."""
     assert DIGEST not in LIB.images
-    assert validate_launch(_fleet(LOCAL).clusters["node"], {"max_num_seqs": 2}).kv_cache_dtype is None
+    assert validate_launch(_fleet(LOCAL).servers["node"], {"max_num_seqs": 2}).kv_cache_dtype is None
 
 
 def test_nvfp4_on_the_cuda_build_reaches_node_env():
@@ -80,14 +80,14 @@ def test_anything_but_one_of_the_images_values_is_refused(value):
 
 def test_a_value_for_an_image_the_file_does_not_state_is_refused_never_guessed():
     with pytest.raises(ValueError) as e:
-        validate_launch(_fleet(LOCAL).clusters["node"], {KV_DTYPE: "fp8_e4m3"})
+        validate_launch(_fleet(LOCAL).servers["node"], {KV_DTYPE: "fp8_e4m3"})
     assert DIGEST in str(e.value) and kv_dtype.LIBRARY_PATH.name in str(e.value)
 
 
 def test_a_launch_block_may_name_it_as_the_boot_default_checked_the_same_way():
     block = LOCAL.replace(DIGEST, CUDA).replace("      tool_call_parser: qwen3_coder\n",
                                                 "      tool_call_parser: qwen3_coder\n      kv_cache_dtype: nvfp4\n")
-    node = _fleet(block).clusters["node"]
+    node = _fleet(block).servers["node"]
     assert node.launch.kv_cache_dtype == "nvfp4"
     assert validate_launch(node, {}).kv_cache_dtype == "nvfp4", "the boot default carries into an intent"
     assert validate_launch(node, {KV_DTYPE: None}).kv_cache_dtype is None, "null gives it back to vLLM"

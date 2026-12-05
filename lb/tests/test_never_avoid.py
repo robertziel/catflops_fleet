@@ -53,7 +53,7 @@ def test_a_second_lease_is_still_created():
 
 def test_two_leases_on_the_same_box_are_allowed_and_do_not_loop():
     """The KILL condition: with no avoid_box, max_leases is the only thing capping growth."""
-    cfg = Config(max_leases=2)
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", max_leases=2)
     s = _pressed([lease(1, box="box-a", host_label="box-a-gpu"),
                   lease(2, box="box-a", host_label="box-a-gpu")])
     assert not [a for a in plan_actions(s, cfg) if isinstance(a, Create)]

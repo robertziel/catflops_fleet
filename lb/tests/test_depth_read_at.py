@@ -9,13 +9,13 @@ moment the /metrics body was read, and null whenever no running / waiting were r
 """
 from __future__ import annotations
 
-from tests.fakes import FakeBackend, free_port
+from tests.fakes import FakeBackend, held_port
 from tests.test_throughput_status import T0, Fleet, HEAD
 from vllm_lb.config import Config
 from vllm_lb.probe import probe_backend
 from vllm_lb.state import VLLM, Backend
 
-CFG = Config(probe_timeout_s=0.5)
+CFG = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", probe_timeout_s=0.5)
 
 
 def test_a_probe_that_read_the_depth_says_when():
@@ -27,7 +27,7 @@ def test_a_probe_that_read_the_depth_says_when():
 
 
 def test_a_probe_that_read_nothing_has_no_read_time():
-    out = probe_backend(Backend(kind=VLLM, url=f"http://127.0.0.1:{free_port()}"), CFG, now=1.0)
+    out = probe_backend(Backend(kind=VLLM, url=f"http://127.0.0.1:{held_port()}"), CFG, now=1.0)
     assert out["depth_known"] is False and out["depth_read_at"] is None
 
 

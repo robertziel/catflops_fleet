@@ -1,0 +1,414 @@
+"""LOAD BALANCERS — the gateway's routes, and the ONE resolver of "who may answer this request"
+(docs/design/load-balancers.md).
+
+The gateway is one port. Behind it:
+
+  LoadBalancer   a named ROUTE of one task (chat | transcription): the `names` it claims beyond what its servers
+                 serve (exact, or `prefix*`), whether it is its task's `default` (takes a request naming no model, or
+                 a name nothing claims), and `loose` — the ORDER such a request walks its servers in, or None: refuse.
+                 An entry is one server, or SEVERAL walked as one (`[[a, b], c]`: a and b beside each other — depth
+                 decides between them — then c).
+  Server         one engine behind one URL, attached to ONE load balancer or to none (declared, started, benchmarked,
+                 never routed). What routing knows of it: its task, its declared model (`ref`, `<id>[@variant]` — two
+                 servers declaring the same one answer as one) and the names it CAN run (`can_run`).
+  Table          every load balancer and server of a deployment, and every model it declares (`models`). `check`
+                 holds its invariants — at load and on every edit, one validator.
+
+A request is NAMED — its model is served live by an attached server of its task — or LOOSE: everything else.
+`resolve` is pure (a table and what each server serves now → a `Route`), in this order:
+
+  1  a served name            exactly the servers serving it, whatever their load balancers; none answering the
+                              request's protocol → `protocol_not_served`, naming the path that works
+                              (a live server running an unknown variant of it, or an `exact` turn nobody serves →
+                              `model_not_served`)
+  2  a claimed name           LOOSE on the load balancer claiming it
+  3  a name the fleet KNOWS,  REFUSED `model_not_served`, naming each server that knows it and what would make it
+     unserved                 answer (start it; attach it), or that no server can run it, or that the row has no such
+                              variant. Never walked loose: another model answering under that name is a substitution
+  4  anything else            LOOSE on the task's default load balancer; load balancers but no default →
+                              `model_required`; no load balancer of the task → nobody (the caller says so)
+  5  LOOSE on L               `loose: refuse` → `model_required`. Else the FIRST listed server that is READY takes
+                              it, with every server of L declaring the same model. None ready → every listed one is
+                              offered to WAIT for. A server not answering the protocol is skipped, and said.
+
+NO FALLBACK: a server outside the list is never used and the gateway reorders nothing. A list of one is the single
+default of before; a longer one is the operator's own order, written down.
+
+This module knows no Backend, no Config and no engine: `router.py` builds the `Candidate`s from a snapshot and maps a
+Route's server names back; `fleet.py` builds the Table.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Iterable, Mapping
+
+from vllm_lb import protocols as protocol_words
+
+NAMED, LOOSE = "named", "loose"
+#: The tasks a load balancer may route (catalog.TASKS, by their protocols).
+TASKS = tuple(protocol_words.OF_TASK)
+#: A claimed name: an exact model name, or a prefix ending in ONE trailing `*`.
+_NAME = re.compile(r"[^\s*]+\*?")
+#: The model every classic server of a deployment declares: they answer as one (`derived`).
+CLASSIC_REF = "classic"
+
+
+@dataclass(frozen=True)
+class LoadBalancer:
+    name: str
+    task: str
+    default: bool
+    #: Names it claims beyond what its servers serve: exact, or `prefix*`.
+    names: tuple[str, ...] = ()
+    #: The order a loose request walks its servers in — each entry the servers walked AS ONE (a 1-tuple for one
+    #: server; a bare name is taken as one); None = refuse (`loose: refuse`).
+    loose: tuple[tuple[str, ...], ...] | None = ()
+    #: ITS OWN ENDPOINT: the TCP port the gateway listens on for this load balancer alone — a request
+    #: arriving there is routed through it and nothing else (`resolve(..., lb=)`). None = no endpoint (`port: none`):
+    #: it is reached only through the gateway's main port, by the model a request names.
+    port: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.loose is not None:
+            object.__setattr__(self, "loose", tuple((e,) if isinstance(e, str) else tuple(e) for e in self.loose))
+
+    @property
+    def listed(self) -> tuple[str, ...]:
+        """Every server `loose` lists, in order."""
+        return tuple(n for entry in self.loose or () for n in entry)
+
+    def claims(self, model: str | None) -> bool:
+        return model is not None and any(
+            model.startswith(n[:-1]) if n.endswith("*") else model == n for n in self.names)
+
+    def view(self) -> dict:
+        return {"name": self.name, "task": self.task, "default": self.default, "names": list(self.names),
+                "loose": None if self.loose is None else [e[0] if len(e) == 1 else list(e) for e in self.loose],
+                "port": self.port}
+
+
+@dataclass(frozen=True)
+class Server:
+    """What routing knows of one server."""
+
+    name: str
+    task: str
+    #: The load balancer it is attached to; None = detached: no request reaches it.
+    load_balancer: str | None
+    #: Its declared model (`<catalog id>[@variant]`); None = its Start names it (it is nobody's replica).
+    ref: str | None = None
+    #: Every name it can run, by id and served name.
+    can_run: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class Table:
+    load_balancers: Mapping[str, LoadBalancer]
+    servers: Mapping[str, Server]
+    #: Every model name this deployment declares — the servers' and the catalog's launchable rows.
+    models: frozenset[str] = frozenset()
+
+    def of_task(self, task: str) -> list[LoadBalancer]:
+        return [lb for lb in self.load_balancers.values() if lb.task == task]
+
+    def default_for(self, task: str) -> LoadBalancer | None:
+        return next((lb for lb in self.of_task(task) if lb.default), None)
+
+    def attached(self, lb: str) -> list[Server]:
+        return [s for s in self.servers.values() if s.load_balancer == lb]
+
+    def group(self, lb: LoadBalancer, entry: tuple[str, ...]) -> tuple[str, ...]:
+        """The servers of one `loose` entry and every server attached to `lb` declaring the same model as one of
+        them: they answer as one."""
+        refs = {self.servers[n].ref for n in entry if n in self.servers} - {None}
+        return (*entry, *(s.name for s in self.attached(lb.name) if s.ref in refs and s.name not in entry))
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """One server as a request finds it: what it serves now (its /v1/models), whether it is `live`, whether it is
+    READY to take a request (live, and held where something holds it), and the protocols it states (None: none
+    stated — never filtered; (): stated per model, and none for the model it serves now — it answers no protocol)."""
+
+    server: str
+    served: tuple[str, ...]
+    live: bool
+    ready: bool
+    protocols: tuple[str, ...] | None = None
+    #: What it serves now AS THE FLEET NAMES IT: the catalog row's ref with the variant it runs — `<id>` is the base
+    #: weights, `<id>@uncensored` the twin; a request naming one names what it serves (`serves`).
+    rows: tuple[str, ...] = ()
+    #: The build it runs (an image, a build of the image matrix) — for a refusal's words; None: nothing states it.
+    build: str | None = None
+    #: The catalog rows (by id) it serves an UNKNOWN VARIANT of: neither `<id>` nor `<id>@<variant>` is its name —
+    #: a request naming one is refused saying so, never routed on a guess.
+    unknown: tuple[str, ...] = ()
+    #: A LAUNCH IN FLIGHT on a server that is down: the names of the model being brought up (its ref, its served
+    #: name). While there is one, THOSE are its names — a turn naming that model waits for it, and the names it
+    #: listed before (another model's) are nobody's.
+    coming: tuple[str, ...] = ()
+
+    def serves(self, model: str | None) -> bool:
+        """THE ONE NAME RESOLUTION: is `model` this server's — one of the names its /v1/models lists (its last word,
+        where it is down: a turn naming it waits for it), or the ref (`<id>[@variant]`) of the row it serves, exactly
+        as it runs it? Down with a launch in flight: the model that launch brings up, and no other."""
+        if model is None:
+            return False
+        if self.coming and not self.live:
+            return model in self.coming
+        return model in self.served or model in self.rows or model in self.coming
+
+    def awaits(self, model: str | None) -> bool:
+        """Is `model` this server's only as THE LAUNCH IN FLIGHT while it still answers as another model (a
+        switch's drain)? Then a turn naming it waits for that launch — it is never sent here now."""
+        return self.live and model in self.coming and not (model in self.served or model in self.rows)
+
+    @property
+    def names(self) -> frozenset[str]:
+        """Every name of the model this server holds now: what it answers as while live (a launch in flight is not
+        yet its model), the launch's while down with one."""
+        return frozenset(self.coming if self.coming and not self.live else (*self.served, *self.rows))
+
+
+@dataclass(frozen=True)
+class Route:
+    """`resolve`'s answer: the servers the request may go to, or why none (`error`: "" | `protocol_not_served` |
+    `model_not_served` | `model_required` | — on a load balancer's own port (`resolve(..., lb=)`) —
+    `task_not_served` | `load_balancer_unknown`, with its `message`)."""
+
+    kind: str
+    load_balancer: str | None
+    servers: tuple[str, ...] = ()
+    error: str = ""
+    message: str = ""
+    #: LOOSE with nobody ready: `servers` are the listed ones a request may wait for. NAMED: the model is being
+    #: launched on `servers`, which still answer as another — the turn waits, nothing is sent now.
+    waiting: bool = False
+    #: Listed servers left out because they do not answer the request's protocol.
+    skipped: tuple[str, ...] = field(default=())
+
+
+def _overlap(a: str, b: str) -> bool:
+    """Do two claimed names claim a common model name?"""
+    pa, pb = a.rstrip("*"), b.rstrip("*")
+    if a.endswith("*") and b.endswith("*"):
+        return pa.startswith(pb) or pb.startswith(pa)
+    if a.endswith("*"):
+        return pb.startswith(pa)
+    if b.endswith("*"):
+        return pa.startswith(pb)
+    return a == b
+
+
+def check(table: Table, source: str = "load balancers") -> Table:
+    """`table`, or ValueError naming the first invariant it breaks (docs/design/load-balancers.md §2)."""
+    lbs = table.load_balancers
+    for lb in lbs.values():
+        if lb.task not in TASKS:
+            raise ValueError(f"{source}: load_balancers.{lb.name}.task {lb.task!r} is no task: {', '.join(TASKS)}")
+    for s in table.servers.values():
+        w = f"{source}: servers.{s.name}"
+        if s.load_balancer is None:
+            continue
+        lb = lbs.get(s.load_balancer)
+        if lb is None:
+            raise ValueError(f"{w}.load_balancer {s.load_balancer!r} is no load balancer of this fleet: "
+                             f"{', '.join(lbs) or 'it declares none'} — or `none` for a server no request reaches")
+        if lb.task != s.task:
+            raise ValueError(f"{w} serves {s.task}, and load balancer {lb.name} routes {lb.task}: a load balancer "
+                             f"routes one task")
+    for lb in lbs.values():
+        w = f"{source}: load_balancers.{lb.name}"
+        for n in lb.names:
+            if not isinstance(n, str) or not _NAME.fullmatch(n) or n == "*":
+                raise ValueError(f"{w}.names: {n!r} is no claimed name — an exact model name, or `prefix*` (one "
+                                 f"trailing star after at least one character)")
+        if len(set(lb.names)) != len(lb.names):
+            raise ValueError(f"{w}.names lists a name twice")
+        for entry in lb.listed:
+            s = table.servers.get(entry)
+            if s is None:
+                raise ValueError(f"{w}.loose: {entry!r} is no server of this fleet")
+            if s.load_balancer != lb.name:
+                raise ValueError(f"{w}.loose lists {entry}, which is attached to "
+                                 f"{s.load_balancer or 'no load balancer'}: a load balancer walks its own servers")
+        if len(set(lb.listed)) != len(lb.listed) or any(not e for e in lb.loose or ()):
+            raise ValueError(f"{w}.loose lists a server twice, or an entry with no server")
+    held: dict[int, str] = {}
+    for lb in lbs.values():
+        if lb.port is None:
+            continue
+        w = f"{source}: load_balancers.{lb.name}.port"
+        if isinstance(lb.port, bool) or not isinstance(lb.port, int) or not 0 < lb.port < 65536:
+            raise ValueError(f"{w} must be a TCP port (1-65535) or `none` for no endpoint, got {lb.port!r}")
+        if lb.port in held:
+            raise ValueError(f"{w} {lb.port} is load balancer {held[lb.port]}'s: one port routes one load balancer")
+        held[lb.port] = lb.name
+    for task in TASKS:
+        group = table.of_task(task)
+        defaults = [lb.name for lb in group if lb.default]
+        if len(defaults) > 1:
+            raise ValueError(f"{source}: {', '.join(defaults)} all say default: true for {task}; at most one load "
+                             f"balancer a task takes its requests naming no model")
+        for i, a in enumerate(group):
+            for b in group[i + 1:]:
+                clash = next(((x, y) for x in a.names for y in b.names if _overlap(x, y)), None)
+                if clash:
+                    raise ValueError(f"{source}: load balancers {a.name} and {b.name} both claim a name "
+                                     f"({clash[0]} / {clash[1]}): a name belongs to one")
+    return table
+
+
+def _live_names(cands: Iterable[Candidate]) -> str:
+    live = sorted({m for c in cands if c.live for m in c.served})
+    return ", ".join(live) if live else "nothing"
+
+
+def resolve(table: Table, candidates: Iterable[Candidate], *, task: str, model: str | None,
+            protocol: str | None = None, exact: bool = False, path: str | None = None,
+            lb: str | None = None) -> Route:
+    """Who may answer a request of `task` naming `model` over `protocol` (None: a path of none), given what each
+    server serves now (`candidates`). `exact`: served as named or not at all (a member's turn). `path`: the path
+    asked, for a refusal's words (None: the protocol's first).
+
+    `lb`: the request arrived on THAT load balancer's own port — it is routed through it alone: its task
+    (another task's path → `task_not_served`), its attached servers for a served name, its `loose` order for
+    everything else (no claim and no default moves it elsewhere). A model only ANOTHER load balancer serves is
+    refused `model_not_served` in exactly the words a model nobody serves gets, naming no other load balancer and no
+    port — never relayed across (a server the client did not choose answering is a substitution nobody asked for),
+    and never told (security review 2026-12-04: a LAN client probing an endpoint must not learn the others; this
+    replaces the first draft's `model_on_other_load_balancer`, which named them)."""
+    candidates = list(candidates)
+    lb_of = lambda c: table.servers[c.server].load_balancer                                  # noqa: E731
+    scope = None
+    if lb is not None:
+        scope = table.load_balancers.get(lb)
+        if scope is None:
+            return Route(LOOSE, None, error="load_balancer_unknown", message=(
+                f"load balancer {lb!r} is no load balancer of this gateway any more, so its port routes nothing — "
+                f"see GET /lb/load-balancers"))
+        if scope.task != task:
+            return Route(LOOSE, lb, error="task_not_served", message=(
+                f"load balancer {lb} routes {scope.task}, and this path asks for {task}: send it to a {task} load "
+                f"balancer's port, or to the gateway's main port"))
+    everyone = [c for c in candidates
+                if (s := table.servers.get(c.server)) is not None and s.task == task and s.load_balancer is not None]
+    cands = everyone if scope is None else [c for c in everyone if lb_of(c) == scope.name]
+    speaks = lambda c: protocol_words.speaks(c.protocols, protocol)                           # noqa: E731
+
+    # 1 — a served name
+    hits = [c for c in cands if c.serves(model)]
+    able = [c for c in hits if speaks(c)]
+    if able:
+        # A server still answering as another model while this one's launch is in flight (`awaits`) takes it only
+        # when no server serves it now — and then the turn WAITS for the launch.
+        now = [c for c in able if not c.awaits(model)]
+        return Route(NAMED, lb_of((now or able)[0]), tuple(c.server for c in now or able), waiting=not now)
+    mute = [c for c in hits if c.live]
+    if mute:
+        # LIVE, and none answers this protocol: refused. A server that is DOWN refuses nothing — the name it last
+        # listed is nobody's now, so the request goes on as one naming a model nobody serves.
+        return Route(NAMED, lb_of(mute[0]), error="protocol_not_served", message=protocol_words.refusal(
+            model, protocol, {c.server: (c.protocols or (), c.build) for c in mute}, path))
+    vague = [(c.server, row) for c in cands if c.live for row in c.unknown
+             if model is not None and (model == row or model.startswith(row + "@"))]
+    if vague:
+        # A VARIANT NOBODY CAN VOUCH FOR: the server runs this row, as the base weights or as a variant — unknown —
+        # so it is no hit for either ref, and the request is not sent on to anyone else's model either.
+        return Route(NAMED, None, error="model_not_served", message=(
+            f"model {model!r} is not served as named: "
+            + "; ".join(f"{server} runs an unknown variant of {row}" for server, row in vague)
+            + " — a ref names exact weights (no variant: the base), so name the server's served name, or start it "
+              "from this gateway so its variant is known"))
+    unserved = (f"model {model!r} is not served by any server on this gateway right now; "
+                f"live: {_live_names(cands)}") if scope is None else (
+        f"model {model!r} is not served on this endpoint right now; live here: {_live_names(cands)}")
+    if exact:
+        return Route(NAMED, None, error="model_not_served", message=unserved)
+    if scope is not None and model is not None and any(
+            c not in cands and c.live and c.serves(model) for c in everyone):
+        # SERVED BY ANOTHER LOAD BALANCER ONLY: refused in the words a fleet model nobody here runs gets (step 3) —
+        # never walked loose onto this one's servers (a substitution), and naming no other load balancer or port.
+        return Route(NAMED, scope.name, error="model_not_served", message=(
+            unserved + f"; no server of load balancer {scope.name} can run it"))
+
+    def loose(lb: LoadBalancer) -> Route:
+        # 5 — LOOSE on `lb`: the first listed server that is ready, with the servers declaring its model
+        if lb.loose is None:
+            return Route(LOOSE, lb.name, error="model_required", message=(
+                f"load balancer {lb.name} takes only a model one of its servers serves (loose: refuse); "
+                f"live: {_live_names(c for c in cands if lb_of(c) == lb.name)}"))
+        offered: list[str] = []
+        skipped: list[str] = []
+        for entry in lb.loose:
+            group = table.group(lb, entry)
+            here = [c for c in cands if c.server in group]
+            skipped += [c.server for c in here if not speaks(c) and c.server not in skipped]
+            here = [c for c in here if speaks(c)]
+            if any(c.ready for c in here):
+                return Route(LOOSE, lb.name, tuple(c.server for c in here), skipped=tuple(skipped))
+            offered += [c.server for c in here if c.server not in offered]
+        return Route(LOOSE, lb.name, tuple(offered), waiting=True, skipped=tuple(skipped))
+
+    of_task = table.of_task(task)
+    # 2 — a claimed name (on a load balancer's own port: no claim moves it — it is that one's)
+    claiming = next((lb for lb in of_task if lb.claims(model)), None) if scope is None else None
+    if claiming is not None:
+        return loose(claiming)
+    mine = (lambda n: True) if scope is None else (lambda n: table.servers[n].load_balancer == scope.name)  # noqa: E731
+    # 3 — a name the CATALOG or a server of this fleet KNOWS (a row's id, served name or `<id>@<variant>`; a name a
+    # server can run, or lists now) that nobody attached serves: REFUSED, naming each server that knows it and what
+    # would make it answer (start it; attach it) — or that no server of this fleet can run it, or that the row has
+    # no such variant. Never walked loose: the
+    # client named exact weights, and a server running something else answering under that name is a substitution
+    # nobody chose. Step 4 is for a name NOTHING knows.
+    knowing = dict.fromkeys(
+        [s.name for s in table.servers.values() if s.task == task and model is not None and model in s.can_run
+         and mine(s.name)]
+        + [c.server for c in candidates if c.serves(model) and c.server in table.servers
+           and table.servers[c.server].task == task and mine(c.server)])
+    base, _, variant = (model or "").partition("@")
+    if model is not None and (model in table.models or knowing or (variant and base in table.models)):
+        def how(n: str) -> str:
+            # WHAT WOULD MAKE IT ANSWER, in that server's own terms — never an action its routes refuse.
+            if table.servers[n].load_balancer is None:
+                return f"{n} serves it but is attached to no load balancer (attach it to route its model)"
+            if table.servers[n].ref == CLASSIC_REF:
+                return (f"{n} serves it once it is up (a classic server: no switch on this gateway — the "
+                        f"broker's lease, or its operator, starts it)")
+            return f"{n} can run it; start it"
+        why = [how(n) for n in sorted(knowing)]
+        if model not in table.models and not knowing:
+            why = [f"{base} has no {variant} checkpoint (the catalog knows no such weights)"]
+        why = why or ["no server of this fleet can run it" if scope is None
+                      else f"no server of load balancer {scope.name} can run it"]
+        return Route(NAMED, None, error="model_not_served", message=unserved + "".join(f"; {w}" for w in why))
+    # 4 — no model, or a name nothing claims (on a load balancer's own port: that one's loose order)
+    if scope is not None:
+        return loose(scope)
+    default = table.default_for(task)
+    if default is not None:
+        return loose(default)
+    if of_task:
+        return Route(LOOSE, None, error="model_required", message=(
+            f"this request names no model a server serves, and no {task} load balancer is the default: name one "
+            f"of the live models — {_live_names(cands)}"))
+    return Route(LOOSE, None)
+
+
+def derived(clusters: Iterable[tuple], classic: Iterable[str] = (), models: Iterable[str] = (),
+            classic_models: Iterable[str] = ()) -> Table:
+    """TODAY'S FLEET AS LOAD BALANCERS — the table a fleet that states none amounts to: per task ONE load balancer,
+    named by the task and its default, whose `loose` is ONE entry — that task's default cluster and (chat) the classic
+    servers, beside each other as they always were; every cluster attached to its task's. `clusters`: (name, task, default, ref, can_run) each; `classic`: the classic
+    servers' names — they declare one model (`CLASSIC_REF`), so they answer as one."""
+    clusters, classic = list(clusters), tuple(classic)
+    servers = {name: Server(name, task, task, ref, frozenset(can_run)) for name, task, _, ref, can_run in clusters}
+    servers.update({n: Server(n, "chat", "chat", CLASSIC_REF, frozenset(classic_models)) for n in classic})
+    lbs = {}
+    for task in dict.fromkeys([t for _, t, *_ in clusters] + (["chat"] if classic else [])):
+        first = tuple(name for name, t, default, *_ in clusters if t == task and default)
+        beside = first + (classic if task == "chat" else ())
+        lbs[task] = LoadBalancer(task, task, True, (), (beside,) if beside else ())
+    return Table(lbs, servers, frozenset(models) | frozenset(m for s in servers.values() for m in s.can_run))

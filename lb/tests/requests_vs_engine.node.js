@@ -63,7 +63,7 @@ let checks = 0;
 
 const NOW = 1791016000;
 const URL = 'http://engine:8100';
-const HEAD = { kind: 'cluster', cluster: 'pair', url: URL, live: true, depth_known: true, running: 2, waiting: 0,
+const HEAD = { kind: 'cluster', server: 'pair', url: URL, live: true, depth_known: true, running: 2, waiting: 0,
   inflight: 1, depth_read_at: NOW - 3.2, history: { depth: [] } };
 
 // ── 1. ONE DEFINITION: the head's engine figures are the QUEUE tile's own fields ───────────────────────
@@ -123,7 +123,7 @@ const ENDED = { id: 'z9', backend: URL, started_at: NOW - 3.2, ended_at: NOW - 2
     ['z9'], 'only the just-ended');
   assert.deepStrictEqual(api.lingerOf([ENDED], NOW, new Set(['z9'])), [], 'still live: a live row, not a linger');
   assert.deepStrictEqual(api.lingerOf([ENDED], null, new Set()), [], 'no server clock: no linger guessed');
-  const s = (now, inflight, recent) => ({ now, backends: [HEAD], clusters: {},
+  const s = (now, inflight, recent) => ({ now, backends: [HEAD], servers: {},
     queue: { inflight, inflight_total: inflight.length,
       counts: { streaming: inflight.length, prefill: 0, queued: 0, sent: 0, held: 0, recent: recent.length },
       engine: { running: 2, waiting: 0, backends: 1 }, recent,

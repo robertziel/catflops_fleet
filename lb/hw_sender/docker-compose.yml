@@ -34,6 +34,8 @@ services:
     environment:
       # The LB's LB_HW_PORT. Required: the sender has no default port.
       HW_SENDER_PORT: "${HW_SENDER_PORT:?set in lb/hw_sender/.env}"
+      # The gateway's LB_HW_SECRET: every datagram is HMAC-signed with it (fleet_telemetry/signing.py). Required.
+      HW_SENDER_SECRET: "${HW_SENDER_SECRET:?set in lb/hw_sender/.env}"
       # Host networking: /proc/net/dev is the box's, so the recorder sends its NIC counters (bridged.yml: none).
       HW_SENDER_NETWORK: host
       # The host paths whose disks the panel shows, and the models roots whose folders it sizes (or `none`).

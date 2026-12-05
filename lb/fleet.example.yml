@@ -1,14 +1,16 @@
-# THE FLEET FILE — what this deployment IS: its boxes, every card in each, which cards serve, its clusters and its
-# plain classic servers. vllm_lb/fleet.py validates it at start and REFUSES the start, naming the value, on anything
+# THE FLEET FILE — what this deployment IS: its boxes, every card in each, which cards serve, its servers and the
+# load balancers that route to them. vllm_lb/fleet.py validates it at start and REFUSES the start, naming the value, on anything
 # missing, unknown or inconsistent: no defaults, no auto-detection.
 #
-#   cp fleet.example.yml fleet.yml && $EDITOR fleet.yml     # lb/fleet.yml is gitignored, like lb/.env
+#   mkdir -p fleet && cp fleet.example.yml fleet/fleet.yml && $EDITOR fleet/fleet.yml   # lb/fleet/ is gitignored
 #
-# docker-compose.yml mounts lb/fleet.yml read-only at /etc/vllm-lb/fleet.yml (LB_FLEET); a missing file fails the
-# start. How the deployment is WIRED (ports, the broker DB, secrets) stays in lb/.env. A value lives in ONE place.
+# docker-compose.yml mounts its directory, lb/fleet/, read-write at /etc/vllm-lb (LB_FLEET=/etc/vllm-lb/fleet.yml); a
+# missing directory fails the start. The gateway SAVES every board change to this file — your comments and every line
+# it did not change are kept, the result is validated before it is written, and the old file is kept as
+# lb/fleet/backups/fleet.<UTC>.yml (vllm_lb/fleet_store.py). How the deployment is WIRED (ports, the broker DB, secrets) stays in lb/.env. A value lives in ONE place.
 #
-# This example: a TP=2 pair of DGX Sparks the LB drives over SSH, a classic server on one of them, and a box that
-# only sends hardware telemetry. lb/fleet.one-host.example.yml: one box with two cards and a one-host cluster.
+# This example: a TP=2 pair of DGX Sparks the LB drives over SSH (one box group), a classic server on each, and the
+# gateway's own box, which only sends hardware telemetry (a group of its own). lb/fleet.one-host.example.yml: one box with two cards and a one-host server.
 # Addresses are documentation ranges (RFC 5737); names are placeholders.
 
 panel:                              # the gateway panel (its web UI)
@@ -36,7 +38,12 @@ boxes:                              # every box: its name is what leases, parks 
     hostname: box-a-host            # as the hardware sender reports it (the box's own hostname)
     label: box-a-gpu                # its GPU lane: what its servers are called and a broker claim stamps
     platform: linux/arm64           # the CPU its images are built for (linux/amd64 | linux/arm64); a GB10 is Arm
-    ssh: operator@192.0.2.10        # how the LB reaches it — only a box an ssh-controlled cluster runs on
+    ssh: operator@192.0.2.10        # how the LB reaches it — only a box an ssh-controlled server runs on
+    interconnect: 198.51.100.1      # its address on its group's link — only in a group of two or more boxes
+    api_address: 192.0.2.10         # where the gateway dials a server HEADED here (on its group's api_port)
+    storage:                        # OPTIONAL — where recipe models and engine images live, as THIS box sees them:
+      models: /srv/models           #   the Hugging Face cache layout under it (hub/models--<org>--<repo>/snapshots/<rev>)
+      images: /srv/images           #   two boxes naming one shared drive see one store: nothing is fetched twice
     cards:                          # EVERY card, by nvidia-smi index; a type is a file in vllm_lb/hardware/types/
       - {index: 0, type: gb10, serves: true}
   box-b:
@@ -44,43 +51,106 @@ boxes:                              # every box: its name is what leases, parks 
     label: box-b-gpu
     platform: linux/arm64
     ssh: operator@192.0.2.11
+    interconnect: 198.51.100.2
+    api_address: 192.0.2.11
+    storage: {models: /mnt/box-a/models, images: /mnt/box-a/images}   # box-a's drive, mounted here: the same store
     cards:
       - {index: 0, type: gb10, serves: true}
   box-c:
-    hostname: box-c-host            # telemetry only: no server runs here, so no card serves
-    platform: linux/amd64
+    hostname: box-c-host            # the gateway's host: telemetry only, no server runs here, so no card serves
+    platform: linux/amd64           # (a box with no GPU at all says `cards: []`)
     cards:
       - {index: 0, type: radeon8060s, serves: false}
 
-clusters:                           # one engine across ranks; TP is the serving cards of its ranks' boxes
-  pair:
-    control: ssh                    # ssh: the LB starts and stops it (lb/cluster/tp-rank over SSH); none: routes only;
-    iface: bond0                     # the NIC the ranks talk over (NCCL_SOCKET_IFNAME); its address is each rank's interconnect
-    link: roce                       # how the ranks' GPUs are joined: roce (NCCL over RDMA) or ethernet (NCCL sockets) — tp-rank opens
-                                     # /dev/infiniband only for roce
-                                    # local: one host's node the LB requests and that host applies (no SSH)
-    url: http://192.0.2.10:8100     # the head rank's API
-    ram_usable_fraction: 0.98   # what a start may take of each box's MemTotal; the rest is the one reserve
-    max_num_batched_tokens: 8192    # the prefill budget (vLLM --max-num-batched-tokens, 2048-65536) a launch uses when
-                                    # neither the panel's knob nor the model's catalog row (tuned / engine_args) says
-    # default: true                 # PER TASK (chat; transcription): of a task's SEVERAL clusters exactly one says
-                                    # so — where a request of that task naming no model, or a name no cluster serves,
-                                    # goes (alone; an upload's name is its form's `model`). A task's one cluster is its
-                                    # default; leave the key out. run_at_boot (true/false) is required per cluster when
-                                    # several.
-    ranks:                          # HEAD FIRST: rank 0 serves the API
-                                    # kv_offload (OPTIONAL, per rank): where its KV disk tier (kv_offload_gib) is written.
-                                    # Absent: a Start with a tier is refused. dir: its folder there; mount: the filesystem
-                                    # that must be MOUNTED under it ("/" = the box's root); disk: the box whose disk it
-                                    # is — ranks on one disk need the SUM of their tiers free; ram_gb (SGLang only, required
-                                    # there): the GB of pinned RAM its pages pass through. Another box's, over a mount:
-                                    #   kv_offload: {dir: /mnt/box-a/kv-tier, mount: /mnt/box-a, disk: box-a, ram_gb: 8}
-      - {box: box-a, interconnect: 198.51.100.1}   # the address the ranks talk over (ssh clusters only)
-      - {box: box-b, interconnect: 198.51.100.2}
+gateway: {box: box-c}               # the box the load balancers run on; its group is the ROOT cluster on the board
+# MEMORY KEPT FREE on every box, never given to a server's pool (required, no default). A box's SHARED POOL — what
+# the servers on it may need together — is its memory less this: a unified box's RAM (its card type's memory_gb, e.g.
+# a GB10's 128 GB = 119.21 GiB → 114.21 GiB; an APU states its own `ram_gib` on the box) less ram_gib; a one-card
+# discrete box's VRAM less vram_gib. A box group may state its own `memory_free` (it wins for that group's boxes).
+memory_free: {ram_gib: 5, vram_gib: 0.5}
 
-backends:                           # plain classic servers the LB dials: one per box, on that box's serving cards
-  box-a: {url: http://192.0.2.10:8000}
-  box-b: {url: http://192.0.2.11:8000}
+# THE BOX GROUPS — the boxes connected together (the panel calls one a cluster). Written by hand: nothing detects
+# them (docs/design/box-groups.md is the standard). Every box is in exactly one group; a server's boxes lie in one.
+# A group of two or more boxes is the ONE home of how they are joined:
+#   link      roce (NCCL over RDMA) | ethernet (NCCL sockets) — one its serving cards' hardware types have run over
+#             (hardware/types/<type>.yml `links`); tp-rank opens /dev/infiniband only for roce
+#   iface     the NIC the ranks talk over (NCCL_SOCKET_IFNAME), the same name on every box; each box's address on it
+#             is its `interconnect`
+#   roce      exactly when the link is roce: {hcas: [NCCL_IB_HCA's RDMA devices], gid_index: their RoCE v2 GID index}
+# and, on a group an ssh server runs across (on any group: allowed):
+#   ram_usable_fraction  the share of each box's MemTotal a start may take; the rest is the one reserve
+#   api_port             the head rank's API port (one rank container per box: one port per group)
+# A one-box group states none of link, iface, roce: it joins nothing.
+box_groups:
+  pair:
+    boxes: [box-a, box-b]           # HEAD FIRST
+    link: roce
+    iface: bond0
+    roce: {hcas: [mlx5_0, mlx5_1], gid_index: 3}   # show_gids: the index whose GID is RoCE v2 and IPv4-mapped
+    ram_usable_fraction: 0.98
+    api_port: 8100
+  box-c: {boxes: [box-c]}
+
+# THE GATEWAY'S ROUTES. The gateway listens on ONE port; a load balancer is a named route of one task behind it. A
+# request goes to the server that SERVES the model it names — whichever load balancer that server is attached to.
+# What is left (no model, a name nothing serves) is the load balancers' to settle:
+#   task     chat | transcription — the one task it routes
+#   default  true | false — does it take a request of its task naming NO model, or a name nothing claims? At most one
+#            per task; with none such a request is refused (400 model_required, naming the live models)
+#   names    extra names it claims beyond what its servers serve: exact, or `prefix*` ([claude-*]); [] = none
+#   loose    the ORDER such a request walks its servers in: the first that is ready takes it. An entry is a server, or
+#            a list of servers walked as one ([[pair, box-a-classic]]). `refuse` = it takes served names only.
+load_balancers:
+  chat: {port: none, task: chat, default: true, names: [], loose: [[pair, box-a-classic, box-b-classic]]}
+
+servers:                            # every engine: TP is the serving cards of its boxes
+  pair:
+    load_balancer: chat             # the load balancer it is attached to — or `none`: started, never routed
+    control: ssh                    # ssh: the LB starts and stops it (lb/cluster/tp-rank over SSH); none: routes only;
+                                    # broker: a classic server the broker starts on demand (below);
+                                    # local: one host's node the LB requests and that host applies (no SSH)
+    max_num_batched_tokens: 8192    # the prefill budget (vLLM --max-num-batched-tokens, 2048-65536) a launch uses when
+                                    # neither the panel's knob nor the model's catalog row (tuned / engine_args) says.
+                                    # Left out — and refused — where every row in `choices` runs an engine that chooses
+                                    # its own prompt chunk (TensorFold): nothing would read it.
+    # Every server the fleet can launch is in the run from boot; only its switch (a stored wish) starts it.
+    boxes: [box-a, box-b]           # HEAD FIRST: rank 0 serves the API — at http://<box-a api_address>:<pair api_port>.
+                                    # Its group (pair) is derived; its link, iface, roce, RAM share and port are the group's.
+    # kv_offload (OPTIONAL, ssh): per box, where that rank's KV disk tier (kv_offload_gib) is written. Absent: a Start
+    # with a tier is refused. dir: its folder there; mount: the filesystem that must be MOUNTED under it ("/" = the
+    # box's root); disk: the box whose disk it is — ranks on one disk need the SUM of their tiers free; ram_gb (SGLang
+    # only, required there): the GB of pinned RAM its pages pass through. Another box's, over a mount:
+    #   kv_offload:
+    #     box-b: {dir: /mnt/box-a/kv-tier, mount: /mnt/box-a, disk: box-a, ram_gb: 8}
+    # label (OPTIONAL): the board's name for it, display only.
+  # A RECIPE SERVER — what the board writes when a recipe is dropped on a lane (POST /lb/servers): `recipe` (a
+  # vllm_lb/library/recipes/<model-id>/recipe.yml) and `target` (its <boxes>x-<type> shape, matching these boxes). It offers
+  # that one model and runs that target's settings, so it states no choices, kv_cache_dtypes or max_num_batched_tokens.
+  #   flash-next:
+  #     load_balancer: chat
+  #     control: ssh
+  #     boxes: [box-a, box-b]
+  #     recipe: qwen3.8-flash-next-tensorfold-nvfp4
+  #     target: 2x-gb10
+  # One box (a one-box target) is a local node the GATEWAY starts over the box's ssh: control local, its launch,
+  # protocols and url derived too. Its box names ssh, api_address, node_limits, storage and `node_ports: {first, last}`
+  # (ports free on its api_address, outside its group's api_port); the entry states its own `port` in that range (the
+  # board's drop writes the lowest free one), and its url is the box's api_address on that port:
+  #   qwen27b-tf:
+  #     load_balancer: chat
+  #     control: local
+  #     boxes: [box-a]
+  #     recipe: qwen3.8-27b-tensorfold-nvfp4
+  #     target: 1x-gb10
+  #     port: 8200
+  #     translate: [anthropic_messages]   # OPTIONAL: its build answers openai_chat only (TensorFold mia27b), so the
+  #                                       # gateway gives it /v1/messages turns translated (vllm_lb/messages_via_chat.py),
+  #                                       # every field mapped exactly or refused naming it. Without it: refused 400.
+
+  # CLASSIC servers — the broker starts one on demand and the gateway leases it (control: broker): one per box, on
+  # that box's serving cards. It states its box and its URL; its model is the broker's.
+  box-a-classic: {load_balancer: chat, control: broker, url: http://192.0.2.10:8000, boxes: [box-a]}
+  box-b-classic: {load_balancer: chat, control: broker, url: http://192.0.2.11:8000, boxes: [box-b]}
 
 # WHERE EACH MODEL'S FILES SIT in this deployment, relative to the models roots (lb/.env MODELS_SEARCH_DIRS; a
 # standalone node's EDGE_MODELS_DIR). The model library (vllm_lb/library) says what a model IS and how it launches;

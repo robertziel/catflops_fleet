@@ -1,0 +1,51 @@
+# THE RECIPE for glm-5.3-flash-nvfp4 (vllm_lb/recipes.py; docs/design/recipes.md). How it is launched, independent of the hardware
+# (`launch`: engine, build, parsers, flags — library/recipes.json's row until 2026-12-03, minus the knobs that moved
+# into its targets), and per hardware shape it runs on (`targets.<boxes>x-<type>`) the stated settings for every knob a
+# Start takes, each with its source. A null knob is one the engine refuses: it is not sent. Every key is required.
+model: glm-5.3-flash-nvfp4
+name: glm53-flash
+node_engine: vllm
+node_draft_checkpoint: false
+launch:
+  cluster:
+    build: glm53
+    tool_call_parser: glm47
+    reasoning_parser: glm45
+    speculative_config:
+      method: mtp
+      num_speculative_tokens: 4
+    gpu_memory_utilization: 0.84
+    mtp_prefix: ''
+    kv_cache_dtype_refuses:
+      nvfp4: "GLM-5.3-Flash attends through MLA (kv_lora_rank 512), and this vLLM refuses an nvfp4 KV cache with MLA (config/vllm.py:2539-2549 validate_nvfp4_kv_cache_with_mla @487ecf187)"
+    block_size: 2304
+    moe_backend: marlin
+    enforce_eager: true
+    skip_mm_profiling: true
+    limit_mm_per_prompt:
+      image: 4
+      video: 1
+overrides: {}
+targets:
+  2x-gb10:
+    type: gb10
+    boxes: 2
+    cards_per_box: 1
+    link:
+    - roce
+    variant: null
+    settings:
+      max_num_seqs: 8
+      max_model_len: 262144
+      max_num_batched_tokens: 4096
+      num_speculative_tokens: 4
+      kv_cache_dtype: fp8_e4m3
+      kv_cache_memory: 5400000000
+      ple_replicate: null
+      kv_offload_gib: 0
+      long_prefill_token_threshold: 0
+    source:
+      "max_num_seqs, max_model_len, max_num_batched_tokens, num_speculative_tokens": "NOT MEASURED ON THIS PAIR — Classmethod's 2x DGX Spark run of this checkpoint (dev.classmethod.jp/en/articles/dgx-spark-2node-glm-5-3-flash-nvfp4-vllm, 2026-09-02; himorishige/glm53-flash-2x-dgx-spark-recipe @9993555 docs/measurements.md): the shared 8-slot profile at 262,144 with MTP 4 drafts, 76.2 gen tok/s at 8 concurrent (57.7 at 4); MTP 3 is the single-stream best (26.5 tok/s at 2 slots). MiaAI-Lab's multimodal launch (README @aed98a1, MTP 4, 8 seats): 23-30 tok/s at 1 stream, 72 tok/s in all at 8. BUDGET 4,096: 8,192 OOMed the GB10 driver (docs/pitfalls.md). Replace with this pair's own minutes after its first start."
+      "kv_cache_dtype, kv_cache_memory": "the recipe row's own (library/recipes.json launch.cluster until 2026-12-03, moved here unchanged)"
+      "kv_offload_gib, long_prefill_token_threshold": "off: what a Start that named none resolved to (cluster_exec.resolved_launch: None and 0 are both off, the launch with no flag) — the row stated none until 2026-12-03"
+    estimated: false

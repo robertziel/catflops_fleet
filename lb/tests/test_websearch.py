@@ -312,7 +312,7 @@ def test_a_searxng_that_never_answers_gives_up_instead_of_hanging():
     lsock = socket.socket()
     lsock.bind(("127.0.0.1", 0))
     lsock.listen(1)
-    cfg = Config(search_url=f"http://127.0.0.1:{lsock.getsockname()[1]}/search",
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", search_url=f"http://127.0.0.1:{lsock.getsockname()[1]}/search",
                  search_timeout_s=0.5)
     t0 = _time.monotonic()
     try:
@@ -336,7 +336,7 @@ def stack():
 
     def make(*, backend: FakeBackend, searcher=None, **over):
         opts = {"search_url": "http://searxng:8080/search", **over}
-        cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", backend.url),), listen_host="127.0.0.1", listen_port=0,
+        cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", backend.url),), listen_host="127.0.0.1", listen_port=0,
                      connect_timeout_s=2.0, first_byte_timeout_s=10.0, **opts)
         hub = Hub(cfg)
         b = hub.backend_for(backend.url)

@@ -458,7 +458,7 @@ def served(tmp_path):
         bench.mkdir(exist_ok=True)
         for name, body in files.items():
             (bench / name).write_text(body if isinstance(body, str) else json.dumps(body, indent=1))
-        cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", "http://127.0.0.1:9"),),
+        cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", "http://127.0.0.1:9"),),
                      listen_host="127.0.0.1", listen_port=0, bench_dir=str(bench))
         proxy = Proxy(cfg, Hub(cfg))
         proxy.start()

@@ -72,7 +72,7 @@ def stack():
         """box-a at `vllm_url` and, given, a second leased server (box-b at `other`) one request deeper, so box-a
         is tried first and box-b is where a failover lands."""
         boxes = (VllmBox("box-a-gpu", "box-a", vllm_url),) + ((VllmBox("box-b-gpu", "box-b", other),) if other else ())
-        cfg = Config(vllm_boxes=boxes, listen_host="127.0.0.1", listen_port=0, connect_timeout_s=1.0, **over)
+        cfg = Config(endpoint_bind="", vllm_boxes=boxes, listen_host="127.0.0.1", listen_port=0, connect_timeout_s=1.0, **over)
         hub = Hub(cfg)
         for url in [vllm_url] + ([other] if other else []):
             b = hub.backend_for(url)

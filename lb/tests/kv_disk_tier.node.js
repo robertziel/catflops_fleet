@@ -74,7 +74,7 @@ const pair = (offload, disk) => ({
   history: { at: [100, 105], running: [2, 2], depth: [2, 2], gen_tok_s: [40, 40], kv_pct: [20, 21],
              kv_ram_pct: [99, 99.16476], kv_store_bytes_s: [null, 1e8], kv_reload_bytes_s: [null, null] },
 });
-const status = (gib) => ({ now: 106, cluster: { configured: true, state: 'running', topology: { tp: 2 },
+const status = (gib) => ({ now: 106, server: { configured: true, state: 'running', topology: { tp: 2 },
                                                 effective: gib === undefined ? {} : { kv_offload_gib: gib } } });
 
 const tileOf = (html, label) => {
@@ -139,7 +139,7 @@ const unescape = (t) => t.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace
 // ── a rate not measured yet: the total stands, the rate is "—" ──────────────────────────────────────────────────────
 {
   const first = { ...DISK, written: { tokens: 83648, tok_s: null, window_s: null, why: 'first sample' } };
-  const w = cell(cellsOf(api.kvDiskRow(pair(OFFLOAD, first), status(64).cluster)), 'written');
+  const w = cell(cellsOf(api.kvDiskRow(pair(OFFLOAD, first), status(64).server)), 'written');
   ok(w[1] === '83.6k · — tok/s' && w[3] === 'first sample', 'the total, and "—" for the rate with why', w);
 }
 

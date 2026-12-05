@@ -62,7 +62,7 @@ const MODELS = [
     launch: { cluster: { engine: 'vllm', speculative: true, num_speculative_tokens: 4, speculative_method: 'mtp',
       kv_cache_memory: 28000000000, kv_cache_memory_max: null, ple_replicate: true, refuses: {} } } },
 ];
-// /lb/status `cluster` after generation 187's Stop: the SGLang row stored with the 24 GB pin the switch then accepted.
+// /lb/status `server` after generation 187's Stop: the SGLang row stored with the 24 GB pin the switch then accepted.
 const C = {
   configured: true, state: 'off', held: false, models: MODELS,
   desired: { mode: 'classic', generation: 187, model_choice: FLASH_SGLANG, max_num_seqs: 16, max_model_len: 262144,

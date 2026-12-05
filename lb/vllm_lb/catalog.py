@@ -171,11 +171,13 @@ FLEET_ENV = "LB_FLEET"
 #: is four things with four owners, and each lives in its own place now:
 #:   models.json        the MODEL — facts its config.json states (format, architectures, quant format, window, layer
 #:                      shapes), its label and served name. `python -m vllm_lb.model_facts` reads them from a folder.
-#:   recipes.json       the ENGINE SETTINGS for it, independent of hardware: engine + build (the image is the matrix's,
-#:                      library/images), parsers, speculative decoding, KV dtype, flags; `overrides.<accelerator>` for
-#:                      the few that apply on one accelerator only.
+#:   recipes/<id>/recipe.yml HOW it is launched (vllm_lb/recipes.py, docs/design/recipes.md): engine + build (the image is the
+#:                      matrix's, library/images), parsers, speculative decoding, flags; `overrides.<accelerator>` for
+#:                      the few that apply on one accelerator only — and per hardware shape (`targets.<n>x-<type>`)
+#:                      the settings of every knob a Start takes (the one home of the tuned seats, context, budget,
+#:                      depth, KV dtype, pool pin and PLE placement since 2026-12-03).
 #:   measurements.json  what was MEASURED, keyed by what it was measured on (`covers`: engine × accelerator × TP):
-#:                      memory footprint, engine memory, tuned start input, per-rank overhead.
+#:                      memory footprint, engine memory, per-rank overhead.
 #:   the fleet file     WHERE each checkpoint sits in THIS deployment (`checkpoints.<id>`: path, its uncensored twin,
 #:                      its drafter) — gitignored, like every deployment file; lb/fleet.example.yml names the reference.
 #: `document` assembles them into the one row shape `from_dict` validates, so every rule the catalog kept still holds.
@@ -188,26 +190,28 @@ RETIRED_ROW_KEYS = {
     "path": "the fleet file's checkpoints.<id>.path (where a checkpoint sits is the deployment's)",
     "memory": "library/measurements.json, keyed by engine × accelerator × TP",
     "engine_memory": "library/measurements.json, keyed by engine × accelerator × TP",
-    "launch": "library/recipes.json",
-    "node_engine": "library/recipes.json",
+    "launch": "library/recipes/<model-id>/recipe.yml",
+    "node_engine": "library/recipes/<model-id>/recipe.yml",
     "node_draft": "the fleet file's checkpoints.<id>.draft",
 }
-RETIRED_PROFILE_KEYS = {
-    "image": "the image matrix (library/images/<engine>.yml): a recipe names its `build`",
-    "draft_path": "the fleet file's checkpoints.<id>.draft",
-    "tuned": "library/measurements.json (`launch.<mode>.tuned`)",
-    "overhead_gib": "library/measurements.json (`launch.<mode>.overhead_gib`)",
+#: Keys a MEASUREMENT's `launch.<mode>` may no longer carry, each with where it lives now: the tuned start input is a
+#: recipe target's settings (lead ruling R2, 2026-12-03) — measurements.json keeps the covers it was measured on.
+RETIRED_MEASURED_LAUNCH_KEYS = {
+    "tuned": "library/recipes/<model-id>/recipe.yml targets.<boxes>x-<type>.settings (each figure with its source)",
 }
 
 
 @dataclass(frozen=True)
 class Checkpoint:
     """Where one model's files sit in a deployment, relative to its models roots (MODELS_SEARCH_DIRS): the checkpoint,
-    its uncensored twin (None: not staged), its drafter checkpoint (None: the model has none)."""
+    its uncensored twin (None: not staged), its drafter checkpoint (None: the model has none). `in_store`: the folders
+    are the STANDARD LAYOUT inside each box's store instead (`boxes.<b>.storage.models`, `ModelSource.hub_path`) — a
+    model nobody staged by hand whose every needed checkpoint has a source (`store_checkpoint`)."""
 
     path: str
     uncensored: str | None = None
     draft: str | None = None
+    in_store: bool = False
 
 
 @dataclass(frozen=True)
@@ -218,6 +222,206 @@ class Deployment:
     targets: Mapping[str, object]
     checkpoints: Mapping[str, Checkpoint]
     source: str
+
+
+#: WHERE A CHECKPOINT COMES FROM. The hubs a source may name — one today. A new hub is a new entry here
+#: with the code that fetches from it (lb/cluster/fetch-checkpoint), never a guess at a URL.
+HUBS = ("huggingface",)
+#: A source's revision is the FULL commit: a branch moves and a short sha may collide, and the fetch must land on the
+#: exact bytes the row's facts were read from.
+_REVISION = re.compile(r"[0-9a-f]{40}")
+_REPO_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+
+def repo_ok(repo) -> bool:
+    """THE ONE DEFINITION of a hub repository name: `<org>/<name>`, each part `_REPO_PART` (ASCII, starting with a
+    letter or digit) and never `.` or `..` — a source's `repo` and an inherited licence's base are both held to it."""
+    parts = repo.split("/") if isinstance(repo, str) else []
+    return len(parts) == 2 and all(_REPO_PART.fullmatch(p) and p not in (".", "..") for p in parts)
+
+
+def pinned_ok(value) -> bool:
+    """`<org>/<name>@<40-hex revision>`: a repo (`repo_ok`) at a full commit (`_REVISION`)."""
+    repo, at, rev = value.partition("@") if isinstance(value, str) else ("", "", "")
+    return bool(at) and repo_ok(repo) and bool(_REVISION.fullmatch(rev))
+#: The checkpoint ROLES a model may need, each fetched on its own: its weights, a drafter that is its own checkpoint
+#: (DFlash2), and each variant the row declares (`uncensored` today: its block in models.json).
+SOURCE_ROLES = ("weights", "draft")
+SOURCE_VARIANTS = ("uncensored",)
+#: The folder of a models store every standard-layout checkpoint sits under (`ModelSource.hub_path`): the one dir
+#: tp-rank mounts for a store model (`<store>/hub`), so its weights, drafter and twin are all reachable through it.
+STORE_HUB = "hub"
+
+
+@dataclass(frozen=True)
+class ModelSource:
+    """ONE PUBLISHED CHECKPOINT, pinned: the hub, the `<org>/<name>` repository, the full 40-hex revision, and whether
+    the hub gates it (a token is needed: Hugging Face's `gated` "auto" and "manual" both mean yes).
+
+    WHY a value object: the same four facts decide what a fetch downloads, which folder it lands in, and whether it
+    needs a token — one definition, so the fetch, the board and the library check read one thing. The
+    folder is DERIVED (`relative_path`), never stated beside it: a second statement of it could disagree."""
+
+    hub: str
+    repo: str
+    revision: str
+    gated: bool
+
+    @classmethod
+    def parse(cls, raw, where: str) -> "ModelSource":
+        _keys(raw, where, required={"hub", "repo", "revision", "gated"})
+        if raw["hub"] not in HUBS:
+            raise ValueError(f"{where}: hub must be one of {', '.join(HUBS)}, not {raw['hub']!r}")
+        if not repo_ok(raw["repo"]):
+            raise ValueError(f"{where}: repo must be <org>/<name>, not {raw['repo']!r}")
+        if not isinstance(raw["revision"], str) or not _REVISION.fullmatch(raw["revision"]):
+            raise ValueError(f"{where}: revision must be the full 40-hex lowercase commit, not {raw['revision']!r}")
+        if not isinstance(raw["gated"], bool):
+            raise ValueError(f"{where}: gated must be true or false, not {raw['gated']!r}")
+        return cls(raw["hub"], raw["repo"], raw["revision"], raw["gated"])
+
+    @property
+    def key(self) -> str:
+        """`<org>/<name>@<revision>` — how a source is named in a message or a log line."""
+        return f"{self.repo}@{self.revision}"
+
+    @property
+    def hub_path(self) -> str:
+        """THE STANDARD LAYOUT (docs/design/recipes.md): the folder this checkpoint occupies inside a models STORE (a
+        box's `storage.models`), the Hugging Face cache form `hub/models--<org>--<name>/snapshots/<revision>`. A folder
+        found there IS that revision (lb/cluster/fetch-checkpoint writes it whole or not at all, stamped `.verified`),
+        so two boxes that see one drive see one copy — nothing is guessed at any other folder."""
+        org, name = self.repo.split("/")
+        return f"{STORE_HUB}/models--{org}--{name}/snapshots/{self.revision}"
+
+    def relative_path(self, hf_cache: str) -> str:
+        """The folder this checkpoint occupies under a models root once fetched: the Hugging Face cache layout,
+        `<hf_cache>/hub/models--<org>--<name>/snapshots/<revision>` — the form the fleet file's `checkpoints` already
+        writes (lb/fleet.example.yml), relative to MODELS_SEARCH_DIRS. `hf_cache`: the cache folder under that root."""
+        cache = _checkpoint_path(hf_cache, "hf_cache") if isinstance(hf_cache, str) and hf_cache else None
+        if cache is None:
+            raise ValueError(f"hf_cache must be a relative folder, not {hf_cache!r}")
+        return f"{cache}/{self.hub_path}"
+
+
+@dataclass(frozen=True)
+class ModelSources:
+    """A library row's `sources`: one `ModelSource` or None per checkpoint role, and for each None the note saying what
+    is unknown. Every role is STATED (a null with its reason), never defaulted — so "no source" reads as a known
+    gap with why, and the model stays `absent` where nothing is staged instead of a fetch inventing a repository."""
+
+    weights: ModelSource | None
+    draft: ModelSource | None
+    variants: Mapping[str, ModelSource | None]
+    notes: Mapping[str, str]
+    #: role → the licence its checkpoint is published under (`License`): the weights ALWAYS (a row with no published
+    #: weights states its derivative's, saying what it is derived from) and every role with a source. A recipe
+    #: directory's NOTICE is written from these (vllm_lb/recipe_dirs.py) — never guessed, never "unknown".
+    licenses: Mapping[str, "License"] = field(default_factory=dict)
+
+    def roles(self) -> dict[str, ModelSource | None]:
+        """Every role by its path in the row (`weights`, `draft`, `variants.<name>`) → its source or None."""
+        return {"weights": self.weights, "draft": self.draft,
+                **{f"variants.{k}": v for k, v in self.variants.items()}}
+
+
+@dataclass(frozen=True)
+class License:
+    """A checkpoint's licence: its `value` (the SPDX id or the licence's own name, as the checkpoint's card states it)
+    and its `source` (where that was read: the card at the pinned revision, or the checkpoint it derives from)."""
+
+    value: str
+    source: str
+    #: AN INHERITED LICENCE (its source "not stated …"): the pinned checkpoint `<org>/<name>@<revision>` whose card
+    #: states `value` — the checkpoint's own card states none. None: the card states it. A NOTICE renders the chain from
+    #: it ("the model card states no licence (…); its base model <inherited_from> is <value>"), never the bare value.
+    inherited_from: str | None = None
+
+
+def _licenses(raw, where: str, roles: Mapping[str, ModelSource | None]) -> dict[str, License]:
+    """`sources.licenses`, validated against the row's roles: the weights always, each role with a source, nothing
+    else — each a {value, source}, the value a licence's name (never `unknown`: an unread licence is no licence)."""
+    w = f"{where}.licenses"
+    if not isinstance(raw, dict):
+        raise ValueError(f"{w} must map a checkpoint role to its {{value, source}} licence")
+    need = ["weights", *(r for r, src in roles.items() if src is not None and r != "weights")]
+    for role in need:
+        if role not in raw:
+            raise ValueError(f"{w} must state {role}: every role with a source, and the weights always, carry the "
+                             f"licence they are published under")
+    out = {}
+    for role, lic in raw.items():
+        if role not in need:
+            raise ValueError(f"{w}.{role}: the role has no source — a licence is stated for the weights and for each "
+                             f"role with a source ({', '.join(need)})")
+        _keys(lic, f"{w}.{role}", required={"value", "source"}, optional={"inherited_from"})
+        value, source, base = lic["value"], lic["source"], lic.get("inherited_from")
+        if not isinstance(value, str) or not value.strip() or value.strip().lower() == "unknown":
+            raise ValueError(f"{w}.{role}.value must name the licence the checkpoint's card states — never `unknown`")
+        if not isinstance(source, str) or not source.strip():
+            raise ValueError(f"{w}.{role}.source must say where the licence was read")
+        if "inherited_from" in lic and not pinned_ok(base):
+            raise ValueError(f"{w}.{role}.inherited_from must be <org>/<name>@<40-hex revision>: the pinned checkpoint "
+                             f"whose card states the licence, got {base!r}")
+        if (base is not None) != source.strip().startswith("not stated"):
+            raise ValueError(f"{w}.{role}: an inherited licence (source \"not stated …\") names the checkpoint whose card "
+                             f"states it in inherited_from, and only an inherited one does")
+        out[role] = License(value.strip(), source.strip(), base)
+    return out
+
+
+def model_sources(row) -> ModelSources:
+    """A library row's `sources`, validated: every role present, a source well formed or null WITH a note, a note only
+    on a null role, and `variants` exactly the variants the row declares (its `uncensored` block). Refusals name the
+    row and the role (`library/models.json: <id>: sources.<role>`)."""
+    mid = row.get("id") if isinstance(row, dict) else None
+    where = f"library/models.json: {mid}: sources"
+    raw = row.get("sources") if isinstance(row, dict) else None
+    _keys(raw, where, required={*SOURCE_ROLES, "variants", "notes", "licenses"})
+    variants_raw, notes = raw["variants"], raw["notes"]
+    if not isinstance(variants_raw, dict):
+        raise ValueError(f"{where}.variants must be an object of variant → source or null")
+    if not isinstance(notes, dict) or not all(isinstance(v, str) and v.strip() for v in notes.values()):
+        raise ValueError(f"{where}.notes must map a null role to a non-empty note")
+    declared = {v for v in SOURCE_VARIANTS if v in row}
+    for v in sorted(set(variants_raw) - declared):
+        raise ValueError(f"{where}.variants names {v}, but the row declares none (no `{v}` block)")
+    for v in sorted(declared - set(variants_raw)):
+        raise ValueError(f"{where}.variants must state {v} (a source, or null with a note): the row declares it")
+
+    def one(value, role: str) -> ModelSource | None:
+        if value is None:
+            if role not in notes:
+                raise ValueError(f"{where}.{role} is null: say what is unknown in a note at {where}.notes.{role}")
+            return None
+        if role in notes:
+            raise ValueError(f"{where}.notes.{role}: the role has a source — a note is only for a null role")
+        return ModelSource.parse(value, f"{where}.{role}")
+
+    out = ModelSources(weights=one(raw["weights"], "weights"), draft=one(raw["draft"], "draft"),
+                       variants={v: one(variants_raw[v], f"variants.{v}") for v in sorted(declared)}, notes=dict(notes))
+    stray = sorted(set(notes) - set(out.roles()))
+    if stray:
+        raise ValueError(f"{where}.notes names {', '.join(stray)}, which is not a role of this row "
+                         f"({', '.join(out.roles())})")
+    return replace(out, licenses=_licenses(raw["licenses"], where, out.roles()))
+
+
+def library_row_checked(row) -> tuple[str, ModelSources]:
+    """What EVERY library row states whether or not a deployment staged it: its `family` (the palette group the board
+    files its tile under) and its `sources`. Checked for each row in `document` — an unstaged row is offered
+    (`fetchable`) on these alone, so they cannot wait for the row to be resolved."""
+    mid = row.get("id") if isinstance(row, dict) else None
+    family = row.get("family") if isinstance(row, dict) else None
+    if not isinstance(family, str) or not family.strip():
+        raise ValueError(f"library/models.json: {mid}: missing a `family` (the model family its tile is grouped under)")
+    return family, model_sources(row)
+
+
+def library_sources() -> dict[str, ModelSources]:
+    """Every library model's `ModelSources` by its id, staged in this deployment or not — what a fetch (and the board's
+    offer of a model nobody staged) reads; validated as `document` validates it."""
+    return {r.get("id"): library_row_checked(r)[1] for r in _library("models.json", "models")}
 
 
 def current_deployment(env=None) -> Deployment:
@@ -244,6 +448,13 @@ def _library(name: str, key: str) -> list:
     if not isinstance(raw[key], list):
         raise ValueError(f"library/{name}: `{key}` must be a list")
     return raw[key]
+
+
+def library_tasks() -> dict[str, str]:
+    """Each library model's TASK by its id, read from library/models.json alone — what a reader that has no
+    deployment to resolve the catalog against asks (fleet_migrate.py: which load balancer a declared model's server
+    belongs to)."""
+    return {r["id"]: r["task"]["value"] for r in _library("models.json", "models")}
 
 
 def _by_model(rows: list, name: str) -> dict:
@@ -283,9 +494,10 @@ def library_default(mode: str) -> dict | None:
     or not this deployment staged it. What a lease DECLARES (config.lease_model_id: the classic default's served name
     and window) is the model's identity, not where its folder sits: broker_parrot's classic server loads it, never this
     LB, so a fleet that stages no checkpoint still leases under its name."""
-    recipes = _by_model(_library("recipes.json", "recipes"), "recipes.json")
+    from vllm_lb import recipes as recipe_lib
+    recipes = recipe_lib.library()
     for m in _library("models.json", "models"):
-        launch = (recipes.get(m.get("id")) or {}).get("launch") or {}
+        launch = recipes[m["id"]].launch if m.get("id") in recipes else {}
         if (launch.get(mode) or {}).get("default") is True:
             return m
     return None
@@ -294,41 +506,73 @@ def library_default(mode: str) -> dict | None:
 def document(dep: Deployment | None = None) -> dict:
     """THE CATALOG DOCUMENT FOR A DEPLOYMENT: each library model with its recipe, its measurement and this deployment's
     checkpoint folders, in the one row shape `from_dict` validates. A model the deployment names no checkpoint for is
-    `absent`, with why — it cannot launch here and is not offered. Any moved key still written in the library is
-    refused naming where it lives now (`RETIRED_ROW_KEYS`, `RETIRED_PROFILE_KEYS`)."""
+    `fetchable` when every checkpoint it needs has a stated source (offered, and the drop fetches it), else
+    `absent`, with why — the role with no source named — it cannot launch here and is not offered. Every row's
+    `family` and `sources` are checked here, staged or not (`library_row_checked`). Any moved key still written in the library is
+    refused naming where it lives now (`RETIRED_ROW_KEYS`, `RETIRED_MEASURED_LAUNCH_KEYS`, recipes.MOVED_LAUNCH_KEYS).
+
+    THE CLUSTER PROFILE'S SETTINGS ARE ITS RECIPE TARGET'S (vllm_lb/recipes.py): the target matching this deployment's
+    cluster cards (`recipes.target_for`: accelerator × TP) gives the tuned block, the KV dtype, the pool pin and the
+    PLE placement (`recipes.profile_settings`). A deployment whose cluster cards match none of the recipe's targets —
+    or match one that states no settings — gets the profile UNLIT (`unlit`: why), with no settings: none is borrowed
+    from another shape."""
+    from vllm_lb import recipes as recipe_lib
     if RETIRED_CATALOG.exists():
         raise ValueError(f"{RETIRED_CATALOG.name} is retired (2026-10-30): its rows are split into library/models.json, "
-                         f"recipes.json, measurements.json and the fleet file's checkpoints — port any local edit "
+                         f"library/recipes/, measurements.json and the fleet file's checkpoints — port any local edit "
                          f"there and remove {RETIRED_CATALOG}")
     dep = current_deployment() if dep is None else dep
     models = _library("models.json", "models")
-    recipes = _by_model(_library("recipes.json", "recipes"), "recipes.json")
+    recipes = recipe_lib.library()
     measured = _by_model(_library("measurements.json", "measurements"), "measurements.json")
     ids = [m.get("id") for m in models if isinstance(m, dict)]
-    for name, table in (("recipes.json", recipes), ("measurements.json", measured), ("the fleet's checkpoints",
-                                                                                     dep.checkpoints)):
+    for name, table in (("library/recipes", recipes), ("measurements.json", measured), ("the fleet's checkpoints",
+                                                                                         dep.checkpoints)):
         stray = sorted(set(table) - set(ids))
         if stray:
             raise ValueError(f"{name} names {', '.join(stray)}, which no model in library/models.json is "
                              f"(the models are {', '.join(ids)})")
-    rows, absent = [], {}
+    cluster_target = dep.targets.get(CLUSTER_MODE)
+    rows, absent, fetchable, library = [], {}, {}, []
     for m in models:
         if not isinstance(m, dict):
             raise ValueError("library/models.json: every model is an object")
         mid = m.get("id")
+        recipe = recipes.get(mid)
+        # EVERY LIBRARY ROW'S NAMES AND MODES, staged here or not: what a NAME is does not depend on where a
+        # deployment keeps its checkpoints (`ModelCatalog.library`).
+        library.append({"id": mid, "served_name": m.get("served_name"),
+                        "modes": sorted(recipe.launch.keys()) if recipe is not None else []})
         for k, where in RETIRED_ROW_KEYS.items():
             if k in m:
                 raise ValueError(f"library/models.json: {mid}: `{k}` moved to {where}")
+        family, sources = library_row_checked(m)
         ck = dep.checkpoints.get(mid)
         if ck is None:
-            absent[mid] = (f"{dep.source} names no checkpoint folder for it (checkpoints.{mid}.path): it is not "
-                           f"staged in this deployment")
-            continue
-        recipe = recipes.get(mid) or {"model": mid, "launch": {}}
-        _keys(recipe, f"library/recipes.json: {mid}", required={"model", "launch"},
-              optional={"node_engine", "node_draft_checkpoint", "overrides"})
-        row = {k: v for k, v in m.items()}
+            unstaged = (f"{dep.source} names no checkpoint folder for it (checkpoints.{mid}.path): it is not "
+                        f"staged in this deployment")
+            # A model whose every needed checkpoint has a stated source is FETCHABLE — offered, and the
+            # drop provisions it. One role without a source keeps it absent, naming that role: a fetch of
+            # half a model is not a model.
+            needs_draft = recipe is not None and recipe.needs_draft()
+            missing = [role for role in ("weights", *(("draft",) if needs_draft else ()))
+                       if sources.roles()[role] is None]
+            if missing:
+                absent[mid] = unstaged + "; " + "; ".join(
+                    f"no source to fetch it from (sources.{role}: {sources.notes[role]})" for role in missing)
+                continue
+            fetchable[mid] = (f"{unstaged}; not on any box yet — its source is stated "
+                              f"({sources.weights.key}), so it can be fetched")
+            # …AND ITS FOLDER IS KNOWN: the standard layout inside a box's store (`store_checkpoint`). The row is
+            # assembled like a staged one, so a recipe server started from it launches through the one catalog —
+            # from the store of each of its boxes (`ModelSpec.in_store`), once provisioning put it there.
+            ck = store_checkpoint(sources, recipe)
+        # `sources` stays in the library (`library_sources`): it says where a checkpoint COMES FROM, which a launch
+        # never reads — the row a ModelSpec is built from says where it SITS (`path`).
+        row = {k: v for k, v in m.items() if k != "sources"}
         row["path"] = ck.path
+        if ck.in_store:
+            row["in_store"] = True
         if "uncensored" in row:
             if ck.uncensored is None:
                 del row["uncensored"]           # the twin is not staged here: the model launches from its original
@@ -337,11 +581,11 @@ def document(dep: Deployment | None = None) -> dict:
         elif ck.uncensored is not None:
             raise ValueError(f"{dep.source}: checkpoints.{mid}.uncensored names a twin, but library/models.json states "
                              f"none for {mid}")
-        if "node_engine" in recipe:
-            row["node_engine"] = recipe["node_engine"]
+        if recipe is not None and recipe.node_engine is not None:
+            row["node_engine"] = recipe.node_engine
         # A NODE whose server drafts with a checkpoint of its own (TensorFold's 27B): the recipe says so, the fleet
         # where.
-        if recipe.get("node_draft_checkpoint"):
+        if recipe is not None and recipe.node_draft_checkpoint:
             if ck.draft is None:
                 raise ValueError(f"{dep.source}: {mid}'s node drafts with a separate checkpoint: name its folder at "
                                  f"checkpoints.{mid}.draft")
@@ -358,31 +602,65 @@ def document(dep: Deployment | None = None) -> dict:
                 if k in entry:
                     row[k] = entry[k]
             measured_launch = entry.get("launch") or {}
+            for mode, block in measured_launch.items():
+                for k, where in RETIRED_MEASURED_LAUNCH_KEYS.items():
+                    if k in (block or {}):
+                        raise ValueError(f"{w}: launch.{mode}: `{k}` moved to {where}")
         launch = {}
-        overrides = recipe.get("overrides") or {}
-        for mode, p in recipe["launch"].items():
-            for k, where in RETIRED_PROFILE_KEYS.items():
-                if k in p:
-                    raise ValueError(f"library/recipes.json: {mid}: {mode}: `{k}` moved to {where}")
-            profile = dict(p)
+        overrides = dict(recipe.overrides) if recipe is not None else {}
+        for mode, p in (recipe.launch.items() if recipe is not None else ()):
+            profile = json.loads(json.dumps(p))         # a deep copy: the recipe library is shared
             # A drafter that is its OWN checkpoint (DFlash2): the recipe says it needs one, the deployment says where.
             if profile.pop("draft_checkpoint", False) and ck.draft is None:
                 raise ValueError(f"{dep.source}: {mid}'s {mode} recipe drafts with a separate checkpoint: name its "
                                  f"folder at checkpoints.{mid}.draft")
             profile.update(measured_launch.get(mode) or {})
-            target = dep.targets.get(mode)
-            acc = getattr(getattr(target, "accelerator", None), "key", None)
+            if mode == CLUSTER_MODE:
+                profile.update(_target_settings(recipe, cluster_target))
+            acc = getattr(getattr(cluster_target if mode == CLUSTER_MODE else dep.targets.get(mode), "accelerator",
+                                  None), "key", None)
             if acc is not None and acc in overrides:
                 profile.update(overrides[acc])
             if ck.draft is not None and mode == CLUSTER_MODE:
                 profile["draft_path"] = ck.draft
+            if ck.in_store:
+                # A model nobody staged is never PRESELECTED: a Start that names no model does not pick one that may
+                # be on no box yet — it is started by naming it (a recipe drop does).
+                profile.pop("default", None)
             launch[mode] = profile
         if ck.draft is not None and CLUSTER_MODE not in launch and "node_draft" not in row:
             raise ValueError(f"{dep.source}: checkpoints.{mid}.draft names a drafter, but {mid} has no cluster "
                              f"recipe and no node_draft_checkpoint")
         row["launch"] = launch
         rows.append(row)
-    return {"models": rows, "absent": absent}
+    return {"models": rows, "absent": absent, "fetchable": fetchable, "library": library}
+
+
+def store_checkpoint(sources: ModelSources, recipe) -> Checkpoint:
+    """WHERE A SOURCED MODEL SITS IN A STORE (R9a, the standard layout): its weights, the drafter its recipe needs and
+    its twin — each at its source's `hub_path`, or None for a twin with no source (it is then not offered). Derived,
+    never stated beside the source: a second statement could disagree."""
+    variant = sources.variants.get("uncensored")
+    draft = sources.draft if recipe is not None and recipe.needs_draft() else None
+    return Checkpoint(path=sources.weights.hub_path, uncensored=variant.hub_path if variant is not None else None,
+                      draft=draft.hub_path if draft is not None else None, in_store=True)
+
+
+def _target_settings(recipe, cluster_target) -> dict:
+    """What the deployment's cluster target puts into a recipe's cluster profile: its matching recipe target's settings
+    (`recipes.profile_settings`), or `{"unlit": why}` — no target for these cards, or one that states no settings, or no
+    cluster target at all. One resolver (`recipes.target_for`); nothing borrowed from another shape."""
+    from vllm_lb import recipes as recipe_lib
+    if not isinstance(cluster_target, Target):
+        return {"unlit": cluster_target if isinstance(cluster_target, str) and cluster_target
+                else f"this deployment has no {CLUSTER_MODE} target"}
+    acc, tp = cluster_target.accelerator.key, cluster_target.tp
+    target = recipe_lib.target_for(recipe, accelerator=acc, tp=tp)
+    if target is None:
+        return {"unlit": recipe_lib.no_target_reason(recipe, accelerator=acc, tp=tp)}
+    if target.settings is None:
+        return {"unlit": recipe_lib.unlit(recipe, target, sources=None)}
+    return recipe_lib.profile_settings(recipe, target)
 
 #: tp-rank's absolute caps (`cmd_up`), which `cluster_exec` mirrors. No ModelLimits may exceed them.
 MAX_NUM_SEQS_CAP = (1, 48)
@@ -842,11 +1120,17 @@ class LaunchProfile:
     #: the image's generic backend rules do not apply and only the dtypes it `reads` run (vllm_lb/kv_dtype.py `problem`).
     #: None: the image's backends read it, as for every model before (2026-10-26, Flash-Next's QSA on Triton).
     kv_cache_dtype_backend: dict | None = None
+    #: WHY THIS PROFILE HAS NO SETTINGS IN THIS DEPLOYMENT ("" when it has them): its recipe states no target for these
+    #: cards, or one with no tested settings (vllm_lb/recipes.py, `catalog._target_settings`). An unlit profile has no
+    #: tuned block and no KV dtype of its own, and is refused at every Start in these words (`_resolved`).
+    unlit: str = ""
 
     @property
     def kv_cache_dtype(self) -> str | None:
         """The KV dtype this profile launches when the run names none: a vLLM profile's own flag (None = no flag,
-        vLLM's `auto`), an SGLang profile's engine_args."""
+        vLLM's `auto`), an SGLang profile's engine_args. None on an unlit profile: no target stated one."""
+        if self.unlit and "kv_cache_dtype" not in self.engine_args and self.engine != VLLM:
+            return None
         if self.engine == SGLANG:
             return str(self.engine_args["kv_cache_dtype"])     # required (`_profile`): tp-rank has no default
         if self.engine == TENSORFOLD:
@@ -1001,7 +1285,9 @@ class LaunchProfile:
                 "kv_cache_dtype": self.kv_cache_dtype,
                 # AN ENGINE THAT DRAFTS BY ITS OWN RULE (TensorFold: the checkpoint's MTP head, its chain stopped by
                 # confidence) says whether it drafts at all; null for every profile whose depth the LB sets.
-                "engine_drafts": bool(self.engine_args["drafts"]) if self.engine == TENSORFOLD else None}
+                "engine_drafts": bool(self.engine_args["drafts"]) if self.engine == TENSORFOLD else None,
+                # Why it has no settings on these cards ("" when it has): the page shows it unlit with these words.
+                "unlit": self.unlit}
 
 
 @dataclass(frozen=True)
@@ -1103,6 +1389,12 @@ class ModelSpec:
     #: THE WHOLE ENGINE'S GPU MEMORY, measured (`EngineMemory`) — the fit of an engine that sizes no pool from a
     #: fraction (faster-whisper); None = not measured.
     engine_memory: "EngineMemory | None" = None
+    #: The model family the board groups its tile under (models.json `family`); "" = a hand-built row that states none.
+    family: str = ""
+    #: A STORE MODEL (`Checkpoint.in_store`): `path` is the standard layout inside each box's own store
+    #: (`boxes.<b>.storage.models`), not a folder under MODELS_SEARCH_DIRS — so `cluster_dirs` is empty and the executor
+    #: points tp-rank at THAT box's `<store>/hub` (`dirs_on`). False: a model staged by hand under the roots.
+    in_store: bool = False
 
     @property
     def uncensored_default(self) -> bool:
@@ -1180,13 +1472,26 @@ class ModelSpec:
 
     @property
     def name(self) -> str:
-        """The checkpoint folder itself — tp-rank's CLUSTER_MODEL_NAME."""
-        return self.path.rsplit("/", 1)[-1]
+        """The checkpoint folder as tp-rank's CLUSTER_MODEL_NAME names it, relative to the dir it mounts: the folder
+        itself — or, for a store model, its path under the store's `hub` (`models--<org>--<name>/snapshots/<rev>`)."""
+        return self.path[len(self.parent) + 1:] if self.parent else self.path
 
     @property
     def parent(self) -> str:
-        """The path under the roots that `cluster_dirs` already carries; "" when the checkpoint sits at a root."""
-        return self.path.rsplit("/", 1)[0] if "/" in self.path else ""
+        """The path under the roots that `cluster_dirs` already carries; "" when the checkpoint sits at a root. A store
+        model's is the store's `hub` (`_group`)."""
+        return _group(self.path, self.in_store)
+
+    def dirs_on(self, models_store: str | None, box: str) -> tuple[str, ...]:
+        """WHERE tp-rank LOOKS for this model on box `box`: the catalog's roots joined with its group — or, for a store
+        model, the box's own store joined with `hub` (`boxes.<box>.storage.models`, as that box sees it). ValueError
+        naming the key for a store model on a box that states no store: it is never looked for anywhere else."""
+        if not self.in_store:
+            return self.cluster_dirs
+        if not models_store:
+            raise ValueError(f"{self.id} is a store model (the standard layout under a box's models store) and box "
+                             f"{box} states no store: set boxes.{box}.storage.models in the fleet file")
+        return (f"{models_store.rstrip('/')}/{self.parent}",)
 
     @property
     def draft_name(self) -> str:
@@ -1291,12 +1596,25 @@ class LoadedModel:
 
 
 class ModelCatalog:
-    def __init__(self, specs=(), *, cluster_roots=(), error: str = "", absent=None) -> None:
+    def __init__(self, specs=(), *, cluster_roots=(), error: str = "", absent=None, fetchable=None,
+                 library=()) -> None:
         self.specs: tuple[ModelSpec, ...] = tuple(specs)
+        #: EVERY ROW OF THE LIBRARY as (id, served name, the ServingModes its recipe launches in) — the rows this
+        #: deployment stages (`specs`) AND the ones it does not (`absent`). What a request's `model` NAMES is asked
+        #: of this: a row's id and served name are that row's whether or not its checkpoint is staged here (a
+        #: classic server needs none), so routing never takes one for a name nobody knows (`names`, `names_of`).
+        #: STATED, never derived: the document's `library` (required by `from_dict`), and nothing where none is given
+        #: — the staged specs are not a second definition of it.
+        self.library: tuple[tuple[str, str, tuple[str, ...]], ...] = tuple(
+            (str(r["id"]), str(r["served_name"]), tuple(r["modes"])) for r in library)
         self.cluster_roots: tuple[str, ...] = tuple(cluster_roots)
         #: The library's models this deployment cannot launch at all, each with why (no checkpoint folder named in
         #: its fleet file): not specs here, and a Start naming one is refused in these words (`choice`).
         self.absent: dict[str, str] = dict(absent or {})
+        #: The library's models this deployment has not staged but CAN fetch (every checkpoint they need has
+        #: a stated source), each with why it cannot start yet: not specs here either, and a Start naming one is
+        #: refused in these words until it is staged — offered on the board, never launched from a guessed folder.
+        self.fetchable: dict[str, str] = dict(fetchable or {})
         #: "" when the catalog loaded; otherwise why it did not — and then nothing can be chosen.
         self.error = error
         self._by_id = {s.id: s for s in self.specs}
@@ -1323,12 +1641,19 @@ class ModelCatalog:
         targets = deployment_targets() if targets is None else targets
         if isinstance(raw, dict) and "cluster_roots" in raw:
             raise ValueError(f"`cluster_roots` moved out of the catalog: set {MODELS_SEARCH_DIRS} in lb/.env")
-        _keys(raw, "the catalog", required={"models"}, optional={"absent"})
-        if not isinstance(raw["models"], list) or (not raw["models"] and not raw.get("absent")):
+        _keys(raw, "the catalog", required={"models", "library"}, optional={"absent", "fetchable"})
+        unstaged = {}
+        for key in ("absent", "fetchable"):
+            table = raw.get(key) or {}
+            if not isinstance(table, dict) or not all(isinstance(v, str) and v for v in table.values()):
+                raise ValueError(f"the catalog's `{key}` must map a model id to why this deployment cannot launch it")
+            unstaged[key] = table
+        absent, fetchable = unstaged["absent"], unstaged["fetchable"]
+        if set(absent) & set(fetchable):
+            raise ValueError(f"the catalog lists {', '.join(sorted(set(absent) & set(fetchable)))} as both absent "
+                             f"and fetchable")
+        if not isinstance(raw["models"], list) or (not raw["models"] and not (absent or fetchable)):
             raise ValueError("the catalog's `models` must be a non-empty list")
-        absent = raw.get("absent") or {}
-        if not isinstance(absent, dict) or not all(isinstance(v, str) and v for v in absent.values()):
-            raise ValueError("the catalog's `absent` must map a model id to why this deployment cannot launch it")
         roots = models_search_dirs() if roots is None else list(roots)
         specs = [_spec(item, roots, targets) for item in raw["models"]]
         for attr in ("id", "served_name"):
@@ -1339,16 +1664,37 @@ class ModelCatalog:
         for mode in SERVING_MODES:
             launchable = [s for s in specs if s.profile(mode) is not None]
             defaults = [s.id for s in launchable if s.profile(mode).default]
-            # Exactly one default — unless the library's default is a model this deployment has not staged (`absent`):
-            # then none, and a Start must name its model (DesiredStore: no default, nothing preselected).
-            if launchable and len(defaults) != 1 and not (not defaults and absent):
+            # Exactly one default — unless the library's default is a model this deployment has not staged (`absent`
+            # or `fetchable`): then none, and a Start must name its model (DesiredStore: no default, nothing
+            # preselected).
+            if launchable and len(defaults) != 1 and not (not defaults and (absent or fetchable)):
                 raise ValueError(f"the {mode} ServingMode needs exactly one default, found {defaults or 'none'}")
-        return cls(specs, cluster_roots=tuple(roots or ()), absent=absent)
+        library = raw["library"]
+        if not isinstance(library, (list, tuple)) or not all(
+                isinstance(r, dict) and isinstance(r.get("id"), str) and isinstance(r.get("served_name"), str)
+                and isinstance(r.get("modes"), list) for r in library):
+            raise ValueError("the catalog's `library` must list every library row as {id, served_name, modes}")
+        return cls(specs, cluster_roots=tuple(roots or ()), absent=absent, fetchable=fetchable, library=library)
 
     # ── reads ────────────────────────────────────────────────────────────
 
     def get(self, spec_id) -> ModelSpec | None:
         return self._by_id.get(spec_id) if isinstance(spec_id, str) else None
+
+    def unstaged(self, spec_id) -> str | None:
+        """Why a library model this deployment has not staged cannot start here — `fetchable` or `absent`, one
+        reading for every caller (`choice`, fleet.py's server check); None when it is staged or not a library row."""
+        if not isinstance(spec_id, str):
+            return None
+        return self.fetchable.get(spec_id, self.absent.get(spec_id))
+
+    def names(self) -> frozenset[str]:
+        """Every id and served name of the library — staged in this deployment or not."""
+        return frozenset(n for row, served, _ in self.library for n in (row, served))
+
+    def names_of(self, mode: str) -> tuple[tuple[str, str], ...]:
+        """(id, served name) of every library row whose recipe launches in `mode` — staged here or not."""
+        return tuple((row, served) for row, served, modes in self.library if mode in modes)
 
     def for_mode(self, mode: str) -> tuple[ModelSpec, ...]:
         return tuple(s for s in self.specs if s.profile(mode) is not None)
@@ -1369,8 +1715,8 @@ class ModelCatalog:
         if self.error:
             raise ValueError(f"the model catalog could not be loaded: {self.error}")
         spec = self.get(spec_id)
-        if spec is None and isinstance(spec_id, str) and spec_id in self.absent:
-            raise ValueError(f"{spec_id} cannot start in this deployment: {self.absent[spec_id]}")
+        if spec is None and self.unstaged(spec_id) is not None:
+            raise ValueError(f"{spec_id} cannot start in this deployment: {self.unstaged(spec_id)}")
         if mode not in SERVING_MODES or spec is None or spec.profile(mode) is None:
             known = ", ".join(s.id for s in self.for_mode(mode)) or "nothing"
             raise UnknownModelChoice(f"unknown model_choice {spec_id!r} for the {mode} ServingMode; "
@@ -1421,6 +1767,7 @@ class ModelCatalog:
                 else:
                     sized = f"; sized by {r.measurement}" if r.measurement else ""
                     out.append(f"{head} → {p.image} [{r.image_source}]{sized}")
+        out += [f"{mid} fetchable: {why}" for mid, why in self.fetchable.items()]
         out += [f"{mid} absent: {why}" for mid, why in self.absent.items()]
         return out
 
@@ -1432,11 +1779,11 @@ class ModelCatalog:
 _SPEC_REQUIRED = {"id", "label", "path", "served_name", "limits", "launch", "quant_method", "chat", "task",
                   "format", "architectures", "quant_format"}
 _SPEC_OPTIONAL = {"memory", "size_gib", "unsupported", "traffic", "uncensored", "efforts", "vision", "node_engine",
-                  "engine_memory", "measured_on", "shape", "node_draft"}
+                  "engine_memory", "measured_on", "shape", "node_draft", "family", "in_store"}
 _PROFILE_OPTIONAL = {"default", "tool_call_parser", "reasoning_parser", "speculative_config",
                      "gpu_memory_utilization", "kv_cache_memory", "ple_replicate", "mtp_prefix", "overhead_gib",
                      "draft_path", "engine", "engine_args", "tuned", "kv_cache_dtype_refuses",
-                     "kv_cache_dtype_backend", *VLLM_FLAGS}
+                     "kv_cache_dtype_backend", "unlit", *VLLM_FLAGS}
 _MEMORY_REQUIRED = {"weights_gib", "ple_gib", "mtp_gib", "kv_bytes_per_token", "seq_state_gib", "kv_cache_dtype"}
 
 
@@ -1488,7 +1835,9 @@ def _resolved(launch: dict, *, targets, where: str, fmt, architectures, quant_fo
                       kv_refuses=p.kv_cache_dtype_refuses, kv_backend=p.kv_cache_dtype_backend,
                       drafting=p.num_speculative_tokens > 0,
                       no_target=t if isinstance(t, str) else f"this deployment has no {mode} target")
-        if mode == CLUSTER_MODE and not res.refused:
+        if p.unlit:
+            res = replace(res, refused=res.refused or p.unlit)
+        elif mode == CLUSTER_MODE and not res.refused:
             key = (p.engine, res.target.accelerator.key, res.target.tp)
             if key in measured_on:
                 res = replace(res, sizing="measured", measurement=f"{p.engine} × {key[1]} × TP={key[2]}")
@@ -1575,7 +1924,13 @@ def _spec(raw, roots, targets) -> ModelSpec:
         raise ValueError(f"model id {spec_id!r} must match {_ID.pattern}")
     where = f"model {spec_id}"
     path = _checkpoint_path(raw["path"], f"{where}: path")
-    uncensored = _uncensored(raw["uncensored"], where, path) if raw.get("uncensored") is not None else None
+    in_store = raw.get("in_store", False)
+    if not isinstance(in_store, bool):
+        raise ValueError(f"{where}: in_store must be true or false")
+    if in_store and not path.startswith(f"{STORE_HUB}/"):
+        raise ValueError(f"{where}: a store model's path is the standard layout under {STORE_HUB}/, not {path!r}")
+    uncensored = (_uncensored(raw["uncensored"], where, path, in_store) if raw.get("uncensored") is not None
+                  else None)
     launch_raw = raw["launch"]
     # tp-rank's floor on the window binds a row it can launch; a row only a fleet launches (`launch: {}`) has its
     # engine's own (Whisper's decoder: 448 tokens).
@@ -1597,7 +1952,13 @@ def _spec(raw, roots, targets) -> ModelSpec:
     if CLUSTER_MODE in launch and memory is None and raw.get("measured_on") is not None:
         raise ValueError(f"{where}: a cluster LaunchProfile needs a memory footprint")
     dirs: tuple[str, ...] = ()
-    if CLUSTER_MODE in launch:
+    if CLUSTER_MODE in launch and in_store:
+        # A STORE MODEL is looked for in each box's own store (`ModelSpec.dirs_on`), never under the roots; its drafter
+        # and twin are standard-layout folders under the same `hub`, so tp-rank's one mount reaches them.
+        draft = launch[CLUSTER_MODE].draft_path
+        if draft and _group(draft, True) != STORE_HUB:
+            raise ValueError(f"{where}: draft_path {draft!r} must be a standard-layout folder under {STORE_HUB}/")
+    elif CLUSTER_MODE in launch:
         if not isinstance(roots, list) or not roots or not all(isinstance(r, str) and r.strip() for r in roots):
             raise ValueError(f"{MODELS_SEARCH_DIRS} is not set: the folders the cluster's checkpoints live under on "
                              f"each box, best first (lb/.env, e.g. ~/models:/mnt/models)")
@@ -1620,7 +1981,8 @@ def _spec(raw, roots, targets) -> ModelSpec:
     # LB_CLUSTER_MAX_NUM_SEQS / LB_CLUSTER_MAX_MODEL_LEN that stood in for a row with nothing stated are retired, so a
     # row without them would launch at a number nobody chose for that model. A figure nobody benched is still stated,
     # with that said in its `source`.
-    if CLUSTER_MODE in launch and (tuned is None or tuned.max_num_seqs is None or tuned.max_model_len is None):
+    if (CLUSTER_MODE in launch and not launch[CLUSTER_MODE].unlit
+            and (tuned is None or tuned.max_num_seqs is None or tuned.max_model_len is None)):
         raise ValueError(f"{where}: a cluster LaunchProfile must state tuned.max_num_seqs and tuned.max_model_len — "
                          f"the concurrency and context a Start of it is offered, with their source (a measured sweep, "
                          f"or the figures it has run at, said so); the LB has no gateway-wide default "
@@ -1667,7 +2029,7 @@ def _spec(raw, roots, targets) -> ModelSpec:
                      served_name=_text(raw["served_name"], f"{where}: served_name"), limits=limits, launch=launch,
                      memory=memory, size_gib=size, unsupported=_text(raw.get("unsupported", ""), f"{where}: "
                                                                      "unsupported", empty=True),
-                     cluster_dirs=dirs, traffic=traffic, uncensored=uncensored,
+                     cluster_dirs=dirs, in_store=in_store, traffic=traffic, uncensored=uncensored,
                      efforts=_efforts(raw["efforts"], where) if "efforts" in raw else None,
                      quant_method=_fact_of(raw["quant_method"], f"{where}: quant_method", str, required=True),
                      vision=_fact_of(raw.get("vision"), f"{where}: vision", bool),
@@ -1675,7 +2037,8 @@ def _spec(raw, roots, targets) -> ModelSpec:
                      node_engine=engine,
                      node_draft=(_checkpoint_path(raw["node_draft"], f"{where}: node_draft")
                                  if "node_draft" in raw else ""),
-                     engine_memory=_engine_memory(raw["engine_memory"], where) if "engine_memory" in raw else None)
+                     engine_memory=_engine_memory(raw["engine_memory"], where) if "engine_memory" in raw else None,
+                     family=_text(raw["family"], f"{where}: family") if "family" in raw else "")
 
 
 def _engine_memory(raw, where: str) -> EngineMemory:
@@ -1735,7 +2098,15 @@ def _checkpoint_path(value, where: str) -> str:
     return path
 
 
-def _uncensored(raw, where: str, path: str) -> UncensoredVariant:
+def _group(path: str, in_store: bool) -> str:
+    """The dir tp-rank mounts a checkpoint through, relative to its root: the folder's parent — or, for a store model,
+    the store's `hub`, under which its weights, drafter and twin all sit."""
+    if in_store:
+        return STORE_HUB
+    return path.rsplit("/", 1)[0] if "/" in path else ""
+
+
+def _uncensored(raw, where: str, path: str, in_store: bool = False) -> UncensoredVariant:
     """A model's `uncensored` block: the twin's path (beside the original — tp-rank mounts ONE dir, a root
     joined with the original's parent, and names everything inside it), whether it is the default (stated,
     never assumed) and the note that says its footprint is inherited (stated, never empty)."""
@@ -1743,8 +2114,9 @@ def _uncensored(raw, where: str, path: str) -> UncensoredVariant:
     twin = _checkpoint_path(raw["path"], f"{where}: uncensored path")
     if twin == path:
         raise ValueError(f"{where}: uncensored path {twin!r} is the original itself")
-    group = path.rsplit("/", 1)[0] if "/" in path else ""
-    twin_group = twin.rsplit("/", 1)[0] if "/" in twin else ""
+    group, twin_group = _group(path, in_store), _group(twin, in_store)
+    if in_store and not twin.startswith(f"{STORE_HUB}/"):
+        twin_group = ""
     if twin_group != group:
         raise ValueError(f"{where}: uncensored path {twin!r} must sit beside the checkpoint, under "
                          f"{group or 'the models root'} — tp-rank mounts that one dir and reaches nothing "
@@ -1815,6 +2187,12 @@ def _profile(raw, where: str, *, cluster: bool) -> LaunchProfile:
                          f"`build`, and the image is the matrix's for this deployment's accelerator and platform "
                          f"(vllm_lb/library/images/<engine>.yml)")
     _keys(raw, where, required={"build"}, optional=_PROFILE_OPTIONAL)
+    unlit = raw.get("unlit", "")
+    if not isinstance(unlit, str):
+        raise ValueError(f"{where}: unlit must say why the profile has no settings here")
+    if unlit and (raw.get("tuned") is not None or "kv_cache_dtype" in raw
+                  or "kv_cache_dtype" in (raw.get("engine_args") or {})):
+        raise ValueError(f"{where}: an unlit profile states no settings (it has none on these cards: {unlit})")
     spec_cfg = raw.get("speculative_config")
     if spec_cfg is not None and not isinstance(spec_cfg, dict):
         raise ValueError(f"{where}: speculative_config must be an object or null")
@@ -1864,7 +2242,7 @@ def _profile(raw, where: str, *, cluster: bool) -> LaunchProfile:
     if engine == SGLANG:
         required = SGLANG_REQUIRED_ARGS + (SGLANG_NEXTN_ARGS if engine_args.get("speculative_algorithm") == "NEXTN"
                                            else ())
-        missing = [k for k in required if k not in engine_args]
+        missing = [k for k in required if k not in engine_args and not (unlit and k == "kv_cache_dtype")]
         if missing:
             raise ValueError(f"{where}: an sglang profile's engine_args must state {', '.join(missing)}")
         if "draft_tokens" in engine_args:
@@ -1874,7 +2252,7 @@ def _profile(raw, where: str, *, cluster: bool) -> LaunchProfile:
         raise ValueError(f"{where}: engine_args is for a non-vLLM engine; vLLM's settings are the "
                          f"profile's own fields")
     if engine == TENSORFOLD:
-        _tensorfold_profile(raw, engine_args, spec_cfg, where)
+        _tensorfold_profile(raw, engine_args, spec_cfg, where, unlit=bool(unlit))
     vllm_flags = {k: raw[k] for k in VLLM_FLAGS if k in raw}
     if vllm_flags and engine != VLLM:
         raise ValueError(f"{where}: {', '.join(vllm_flags)} {'is a' if len(vllm_flags) == 1 else 'are'} vLLM "
@@ -1937,15 +2315,15 @@ def _profile(raw, where: str, *, cluster: bool) -> LaunchProfile:
                          gpu_memory_utilization=util, kv_cache_memory=pin, ple_replicate=ple, mtp_prefix=prefix,
                          draft_path=draft, engine=engine, engine_args=dict(engine_args),
                          tuned=tuned, overhead_gib=dict(overhead), vllm_flags=vllm_flags,
-                         kv_cache_dtype_refuses=dict(refuses), kv_cache_dtype_backend=own)
+                         kv_cache_dtype_refuses=dict(refuses), kv_cache_dtype_backend=own, unlit=unlit)
 
 
-def _tensorfold_profile(raw: dict, engine_args: dict, spec_cfg, where: str) -> None:
+def _tensorfold_profile(raw: dict, engine_args: dict, spec_cfg, where: str, *, unlit: bool = False) -> None:
     """A TensorFold profile states what tp-rank must not guess (`TENSORFOLD_REQUIRED_ARGS`), and none of what the
     engine sizes or chooses itself (`ENGINE_REFUSES[TENSORFOLD]`): no KV pin, no memory fraction, no speculative config
     (its MTP chain is the engine's — engine_args.drafts), no prefill budget. A flat object of words and numbers, as
     tp-rank's `engine_arg` reads it."""
-    missing = [k for k in TENSORFOLD_REQUIRED_ARGS if k not in engine_args]
+    missing = [k for k in TENSORFOLD_REQUIRED_ARGS if k not in engine_args and not (unlit and k == "kv_cache_dtype")]
     if missing:
         raise ValueError(f"{where}: a tensorfold profile's engine_args must state {', '.join(missing)}")
     if engine_args["cli"] not in TENSORFOLD_CLIS:

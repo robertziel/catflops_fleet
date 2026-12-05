@@ -5,6 +5,10 @@
 # MiaAI-Lab), with tensorfold-native rebuilt from the SAME tree plus the fleet's patches. Everything else in BASE (the
 # Triton kernel set, the Python tree the vision helper runs, the CUDA/torch userland) is kept as published.
 #
+# mia27b — the MiaAI-Lab Qwen3.8-27B recipe's published image (TensorFold v0.6.0 + its five patches), pulled by digest and
+# LABELLED with its pins — nothing rebuilt: its own Dockerfile pip-installs an unpinned package, so a rebuild would not
+# be these bits. One stage, no RUN.
+#
 # inkling2 — the Inkling 2 Mini recipe (Inkling-2-Mini-DGX-Spark-TensorFold): a DIFFERENT TensorFold tree (the C4 head,
 # PR #4441) over the recipe's nvcr PyTorch base, built entirely here — stages inkling_codecs, inkling_build, inkling2.
 #
@@ -184,6 +188,13 @@ ARG FLEET_PATCHES
 ARG PATCHES_HASH
 RUN : "${FLEET_PATCHES:?}" "${PATCHES_HASH:?}"
 LABEL tf.fleet.patches=${FLEET_PATCHES} tf.patches=${PATCHES_HASH} tf.kernels=embedded
+
+FROM ${BASE} AS mia27b
+ARG TF_REF
+ARG RECIPE_REF
+ARG PATCHES_HASH
+ARG FLEET_PATCHES
+LABEL tf.ref=${TF_REF} tf.recipe.ref=${RECIPE_REF} tf.patches=${PATCHES_HASH} tf.fleet.patches=${FLEET_PATCHES}
 
 FROM ${BASE}
 COPY --from=build /opt/tf-fleet/native /opt/tensorfold/native

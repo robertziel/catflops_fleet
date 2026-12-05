@@ -1,6 +1,6 @@
 # Bring your own hardware
 
-The design: [docs/design/engines.md](../design/engines.md). What you write for a deployment is `lb/fleet.yml` only;
+The design: [docs/design/engines.md](../design/engines.md). What you write for a deployment is `lb/fleet/fleet.yml` only;
 everything below is a committed library you extend once and every deployment shares.
 
 | you have | you add | tests |
@@ -8,8 +8,8 @@ everything below is a committed library you extend once and every deployment sha
 | a new card of a known architecture (another sm_120 card) | `lb/vllm_lb/hardware/types/<key>.yml` naming `accelerator: nvidia-sm120` | a pin of its sources in `lb/tests/test_hardware_profiles.py` |
 | a new architecture | `hardware/accelerators/<key>.yml` + an image build + measurements | `lb/tests/test_accelerators.py`, `test_images.py` |
 | a new engine | `library/engines/<engine>.yml` + its behaviour class + its image matrix | `lb/tests/test_engine_library.py` |
-| a new model | `library/models.json` row (read by `model_facts`) + `recipes.json` + a measurement | `lb/tests/test_library.py` |
-| a new deployment | `lb/fleet.yml` from `lb/fleet.example.yml` | `python -m vllm_lb.fleet node-env …`, the boot log's `[catalog]` lines |
+| a new model | `library/models.json` row (read by `model_facts`) + `recipes/<model-id>/recipe.yml` + a measurement | `lb/tests/test_library.py`, `test_recipes.py` |
+| a new deployment | `lb/fleet/fleet.yml` from `lb/fleet.example.yml` | `python -m vllm_lb.fleet node-env …`, the boot log's `[catalog]` lines |
 
 ## 1. A new card (same architecture): one YAML
 
@@ -29,11 +29,12 @@ facts:
   free_at_start_gib: {value: null, source: "not measured: …"}
   mfu_patch_loads: {value: null, source: "not established: …"}
   idle_gpu_power_w: {value: null, source: "not measured: …"}   # W at 0 % util: the health GPU POWER floor
+  links: {value: null, source: "no two-box run of it recorded: …"}   # [roce] / [ethernet] once two boxes ran over it
   peak_tflops: {bf16: {value: …, source: "… dense …"}}
 ```
 
 The loader refuses a peak at a precision the accelerator has no tensor unit for, and a host CPU it never comes in.
-Name it on a box in `lb/fleet.yml`. Every image, recipe and measurement of its accelerator applies unchanged.
+Name it on a box in `lb/fleet/fleet.yml`. Every image, recipe and measurement of its accelerator applies unchanged.
 
 ## 2. A new architecture: accelerator + image + measurements
 
@@ -51,10 +52,13 @@ Name it on a box in `lb/fleet.yml`. Every image, recipe and measurement of its a
 
 ## 3. A new engine: class + YAML
 
-1. `lb/vllm_lb/library/engines/<engine>.yml` — `formats`, `architectures`, `quant_formats` it serves, sourced.
+1. `lb/vllm_lb/library/engines/<engine>.yml` — its name (and disk-tier figures). What it serves — `formats`,
+   `architectures`, `quant_formats` — and its `links` go on each BUILD line of its image matrix (step 3), sourced; only
+   a one-host node engine with no matrix states the three on the engine file.
 2. Its behaviour: the knobs it refuses (`catalog.ENGINE_REFUSES`), its command (`lb/cluster/tp-rank` `<engine>_cmd`
    for a cluster, a `fleet.NodeEngine` subclass for a one-host node), its metrics vocabulary (`engine_metrics.py`).
-3. `lb/vllm_lb/library/images/<engine>.yml` and `deploy/images/<engine>/Dockerfile` (`ARG BASE`, per-accelerator pins).
+3. `lb/vllm_lb/library/images/<engine>.yml` (each build: `source`, `kv_evict`, `protocols`, `formats`, `architectures`,
+   `quant_formats`, `links`) and `deploy/images/<engine>/Dockerfile` (`ARG BASE`, per-accelerator pins).
 4. Its KV dtypes: one record per image in `lb/vllm_lb/kv_cache_dtypes.json`, read from the image's own source.
 
 ## 4. A new model
@@ -64,8 +68,8 @@ python -m vllm_lb.model_facts /models/<folder>            # format, architecture
 python -m vllm_lb.model_facts /models/<folder> --check <id>   # exits 1 naming each fact that differs from the library
 ```
 
-Add the facts to `library/models.json`, its engine settings to `library/recipes.json` (engine, build — never an image,
-never a path), and where it sits to your `lb/fleet.yml` `checkpoints.<id>`.
+Add the facts to `library/models.json`, its recipe to `library/recipes/<model-id>/recipe.yml` (engine, build — never an image,
+never a path — and a target per hardware shape: docs/design/recipes.md), and where it sits to your `lb/fleet/fleet.yml` `checkpoints.<id>`.
 
 ## 5. Topology
 

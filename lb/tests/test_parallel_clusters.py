@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.fleet_files import LOCAL_ON_PAIR_BOX, ONE_HOST, PAIR, PARALLEL, write
+from tests.fleet_files import LOCAL_ON_PAIR_BOX, ONE_HOST, PAIR, PARALLEL, head_at, host_fleet_file, write
 from vllm_lb.cluster import ClusterHost, parse_hosts
 from vllm_lb.config import ClusterConfig, Config, topology_of
 from vllm_lb.fleet import load_fleet, parse_fleet
@@ -23,6 +23,7 @@ from vllm_lb.hub import Hub
 from vllm_lb.router import choose
 from vllm_lb.state import CLUSTER, Backend, Snapshot
 from tests.publishable_words import offenders
+from tests.wiring import WIRING
 
 LB = Path(__file__).resolve().parents[1]
 HOSTS = "a-gpu=a=operator@192.0.2.10=198.51.100.1,b-gpu=b=operator@192.0.2.11=198.51.100.2"
@@ -32,13 +33,13 @@ HOSTS = "a-gpu=a=operator@192.0.2.10=198.51.100.1,b-gpu=b=operator@192.0.2.11=19
 
 def test_a_fleet_with_the_pair_and_a_local_node_parses_and_names_both():
     f = parse_fleet(PARALLEL, "fleet.yml")
-    assert list(f.clusters) == ["pair", "gui"]
-    assert (f.clusters["pair"].control, f.clusters["pair"].tp) == ("ssh", 2)
-    assert (f.clusters["gui"].control, f.clusters["gui"].tp, f.clusters["gui"].ranks[0].box) == ("local", 1, "solo")
+    assert list(f.servers) == ["pair", "gui"]
+    assert (f.servers["pair"].control, f.servers["pair"].tp) == ("ssh", 2)
+    assert (f.servers["gui"].control, f.servers["gui"].tp, f.servers["gui"].ranks[0].box) == ("local", 1, "solo")
 
 
 def test_config_exposes_every_cluster_by_name_and_no_singular_one(tmp_path):
-    cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, PARALLEL)})
+    cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, PARALLEL)})
     assert [c.name for c in cfg.clusters] == ["pair", "gui"]
     pair, gui = cfg.clusters
     assert (pair.control, pair.url, [h.box for h in pair.hosts]) == ("ssh", "http://192.0.2.10:8100", ["node-1", "node-2"])
@@ -49,35 +50,77 @@ def test_config_exposes_every_cluster_by_name_and_no_singular_one(tmp_path):
 
 
 def test_for_cluster_is_a_one_cluster_config_with_its_own_state_dir(tmp_path):
-    cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, PARALLEL), "LB_CLUSTER_STATE": str(tmp_path / "s" / "cluster.json")})
+    cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, PARALLEL), "LB_SERVER_STATE": str(tmp_path / "s" / "cluster.json")})
     gui = cfg.for_cluster("gui")
     assert gui.clusters == (cfg.clusters[1],)
     assert (gui.cluster_name, gui.cluster_control, gui.cluster_url, gui.cluster_configured) == \
         ("gui", "local", "http://198.51.100.20:8000", True)
-    assert gui.cluster_state_path == str(tmp_path / "s" / "clusters" / "gui" / "cluster.json")
-    assert cfg.for_cluster("pair").cluster_state_path == str(tmp_path / "s" / "clusters" / "pair" / "cluster.json")
+    assert gui.cluster_state_path == str(tmp_path / "s" / "servers" / "gui" / "cluster.json")
+    assert cfg.for_cluster("pair").cluster_state_path == str(tmp_path / "s" / "servers" / "pair" / "cluster.json")
     assert gui.fleet is cfg.fleet, "the same fleet: the per-cluster view narrows nothing but the cluster"
     with pytest.raises(ValueError, match="gui, pair|pair, gui"):
         cfg.for_cluster("nope")
 
 
-def test_one_cluster_keeps_its_state_where_it_always_was(tmp_path):
-    """Live continuity: a one-cluster deployment's switch stays at LB_CLUSTER_STATE — the file a live deployment has today."""
-    cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, PAIR), "LB_CLUSTER_STATE": str(tmp_path / "cluster.json")})
+def test_one_server_keeps_its_switch_under_servers_name_like_any_other(tmp_path):
+    """A server's switch is `<LB_SERVER_STATE dir>/servers/<name>/<file>` WHATEVER THE SERVER COUNT: a
+    fleet of one is no special case, so adding a second server moves nothing and a server's state is always found
+    (and archived on removal) under its own name."""
+    cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, PAIR), "LB_SERVER_STATE": str(tmp_path / "cluster.json")})
     assert [c.name for c in cfg.clusters] == ["pair"] and cfg.cluster_name == "pair"
     assert cfg.cluster_hosts == parse_hosts("node-1-gpu=node-1=operator@192.0.2.10=198.51.100.1,"
                                             "node-2-gpu=node-2=operator@192.0.2.11=198.51.100.2")
-    assert cfg.for_cluster("pair") is cfg
-    assert cfg.for_cluster("pair").cluster_state_path == str(tmp_path / "cluster.json")
+    pair = cfg.for_cluster("pair")
+    assert pair.cluster_state_path == str(tmp_path / "servers" / "pair" / "cluster.json")
+    assert (pair.cluster_name, pair.clusters, pair.cluster_hosts) == ("pair", cfg.clusters, cfg.cluster_hosts)
+    assert pair.for_cluster("pair") is pair, "narrowing a narrowed Config is a no-op, never servers/pair/servers/pair/"
+
+
+def test_a_one_server_fleet_reloaded_with_a_second_server_keeps_reading_the_first_servers_switch(tmp_path):
+    """1 -> 2 servers was the one dangerous transition (the root file, unread, defaulted the pair to `classic`). With
+    one rule for every count the pair's switch is the SAME file before and after; the new server starts on its own."""
+    state = str(tmp_path / "state" / "cluster.json")
+    one = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, PAIR), "LB_SERVER_STATE": state})
+    path = Path(one.for_cluster("pair").cluster_state_path)
+    path.parent.mkdir(parents=True)
+    path.write_text('{"switch": "pair"}')
+    two = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, PARALLEL), "LB_SERVER_STATE": state})
+    assert two.for_cluster("pair").cluster_state_path == str(path)
+    assert Path(two.for_cluster("pair").cluster_state_path).read_text() == '{"switch": "pair"}'
+    assert two.for_cluster("gui").cluster_state_path == str(tmp_path / "state" / "servers" / "gui" / "cluster.json")
+
+
+def test_a_legacy_root_switch_of_a_one_server_fleet_refuses_naming_the_mkdir_and_mv(tmp_path):
+    """The layout before 2026-12-03 kept a fleet of one's switch at LB_SERVER_STATE itself and its node dir beside it.
+    Unread, that switch would default to `classic` and stop the running server: boot is refused naming the exact
+    move — never read in place (two layouts) and never skipped as a fresh start."""
+    root = tmp_path / "state" / "cluster.json"
+    root.parent.mkdir()
+    root.write_text("{}")
+    (root.parent / "node").mkdir()
+    cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, PAIR), "LB_SERVER_STATE": str(root)})
+    new = root.parent / "servers" / "pair"
+    with pytest.raises(ValueError) as e:
+        cfg.for_cluster("pair")
+    assert (f"mkdir -p {new} && mv {root} {new / 'cluster.json'} && mv {root.parent / 'node'} {new / 'node'}"
+            in str(e.value)), str(e.value)
+    new.mkdir(parents=True)
+    root.rename(new / "cluster.json")
+    with pytest.raises(ValueError) as e:                 # the switch moved, its node dir left behind: still refused
+        cfg.for_cluster("pair")
+    assert f"mkdir -p {new} && mv {root.parent / 'node'} {new / 'node'}" in str(e.value), str(e.value)
+    assert str(root) not in str(e.value).replace(str(root.parent / "node"), ""), "only what is still there is named"
+    (root.parent / "node").rename(new / "node")
+    assert cfg.for_cluster("pair").cluster_state_path == str(new / "cluster.json")
 
 
 def test_a_config_built_from_the_singular_fields_names_one_cluster():
-    """Every test that builds `Config(cluster_hosts=…)` is a one-cluster LB: `clusters` is DERIVED, one definition."""
-    cfg = Config(cluster_name="pair", cluster_hosts=parse_hosts(HOSTS), cluster_url="http://127.0.0.1:8100")
+    """Every test that builds `Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", cluster_hosts=…)` is a one-cluster LB: `clusters` is DERIVED, one definition."""
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", cluster_name="pair", cluster_hosts=parse_hosts(HOSTS), cluster_url="http://127.0.0.1:8100")
     assert cfg.clusters == (ClusterConfig(name=cfg.cluster_name, hosts=parse_hosts(HOSTS), url="http://127.0.0.1:8100",
                                           control="ssh", default=True),), "the one cluster is the default"
-    assert cfg.cluster_name and cfg.for_cluster(cfg.cluster_name) is cfg
-    assert Config().clusters == () and Config().cluster_name == ""
+    assert cfg.cluster_name and cfg.for_cluster(cfg.cluster_name).cluster_state_path == "/data/servers/pair/cluster.json"
+    assert Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="").clusters == () and Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="").cluster_name == ""
 
 
 def test_a_legacy_state_file_beside_a_missing_per_cluster_one_refuses_naming_the_move(tmp_path):
@@ -86,12 +129,12 @@ def test_a_legacy_state_file_beside_a_missing_per_cluster_one_refuses_naming_the
     root = tmp_path / "state" / "cluster.json"
     root.parent.mkdir()
     root.write_text("{}")
-    cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, PARALLEL), "LB_CLUSTER_STATE": str(root)})
+    cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, PARALLEL), "LB_SERVER_STATE": str(root)})
     with pytest.raises(ValueError) as e:
         cfg.for_cluster("pair")
-    assert str(root) in str(e.value) and str(root.parent / "clusters" / "pair" / "cluster.json") in str(e.value)
-    (root.parent / "clusters" / "pair").mkdir(parents=True)
-    (root.parent / "clusters" / "pair" / "cluster.json").write_text("{}")
+    assert str(root) in str(e.value) and str(root.parent / "servers" / "pair" / "cluster.json") in str(e.value)
+    (root.parent / "servers" / "pair").mkdir(parents=True)
+    (root.parent / "servers" / "pair" / "cluster.json").write_text("{}")
     assert cfg.for_cluster("pair").cluster_name == "pair", "both present: the per-cluster file is read"
 
 
@@ -104,47 +147,64 @@ def test_topology_of_hands_back_the_clusters_not_a_singular():
 def test_declared_clusters_may_share_a_box_they_are_alternatives_not_all_run_at_once():
     """The fleet file is a CATALOG (operator, 2026-10-17): two declared clusters on the same boxes are legal — which
     runs is the run's (cluster_run.py). A box holding two ranks of ONE cluster is still refused."""
-    two = PAIR.replace("    control: ssh\n", "    control: ssh\n    run_at_boot: true\n    default: true\n").replace("backends:", """  again:
+    two = PAIR.replace("load_balancers:", """  again:
+    load_balancer: chat
     control: ssh
-    iface: bond0
-    link: roce
-    run_at_boot: false
-    url: http://192.0.2.12:8100
-    ram_usable_fraction: 0.98
     max_num_batched_tokens: 8192
-    ranks:
-      - {box: node-1, interconnect: 198.51.100.1}
-      - {box: node-2, interconnect: 198.51.100.2}
-backends:""")
+    boxes: [node-1, node-2]
+load_balancers:""")
     f = parse_fleet(two, "fleet.yml")
-    assert [(c.name, c.run_at_boot) for c in f.clusters.values()] == [("pair", True), ("again", False)]
-    with pytest.raises(ValueError, match="two ranks of one cluster"):
-        parse_fleet(PAIR.replace("{box: node-2, interconnect: 198.51.100.2}", "{box: node-1, interconnect: 198.51.100.2}"),
-                    "fleet.yml")
-
-
-def test_several_declared_clusters_each_say_whether_they_run_at_boot():
-    unsaid = PARALLEL.replace("    run_at_boot: true\n", "", 1)
-    with pytest.raises(ValueError, match="run_at_boot"):
-        parse_fleet(unsaid, "fleet.yml")
-    assert parse_fleet(PAIR, "fleet.yml").clusters["pair"].run_at_boot is True, "the one cluster of a fleet runs at boot"
+    assert list(f.servers) == ["pair", "again"]
+    with pytest.raises(ValueError, match="servers.pair.boxes names node-1 twice: one rank a box"):
+        parse_fleet(PAIR.replace("8192\n    boxes: [node-1, node-2]\n", "8192\n    boxes: [node-1, node-1]\n"), "fleet.yml")
 
 
 def test_the_committed_parallel_example_is_a_valid_fleet_of_two_clusters():
     f = load_fleet(LB / "fleet.parallel.example.yml")
-    assert len(f.clusters) == 2 and {c.control for c in f.clusters.values()} == {"ssh", "local"}
-    assert [c.run_at_boot for c in f.clusters.values()] == [True, False], "the pair boots; the node is the + tab's"
+    assert len(f.servers) == 2 and {c.control for c in f.servers.values()} == {"ssh", "local"}
     text = (LB / "fleet.parallel.example.yml").read_text()
     assert offenders(text) == [], "the committed example names a deployment (tests/publishable_words.py)"
 
 
 # ── the state-path rule, shared with the host applier ───────────────────────────────────────────
 
+def test_a_state_dir_still_under_clusters_refuses_naming_the_move(tmp_path):
+    """Each server's state is `<LB_SERVER_STATE dir>/servers/<name>/` (it was `…/clusters/<name>/` until load
+    balancers). The old directory left in place is never read as the new one and never skipped as a fresh start —
+    an unread switch defaults to `classic` and would stop a running server: the gateway (`Config.for_cluster`) and
+    the host applier (the same `state_path_for`) refuse, naming the one `mv`."""
+    from vllm_lb.node_control import state_path_for
+    root = str(tmp_path / "cluster.json")
+    old, new = tmp_path / "clusters", tmp_path / "servers"
+    (old / "gui" / "node").mkdir(parents=True)
+    (old / "gui" / "cluster.json").write_text("{}")
+    for name in ("gui", "pair"):                       # the whole directory moves: any server of the fleet says so
+        with pytest.raises(ValueError) as refused:
+            state_path_for(root, name, ["pair", "gui"])
+        assert str(refused.value) == (
+            f"{old} holds this gateway's per-server state under its old name: move it — mv {old} {new} — "
+            f"before starting (it is {new}/<server>/ now; never read as a fresh default)")
+    for names in (["gui"], ["pair", "gui"]):           # a fleet of one is refused the same way: one layout
+        with pytest.raises(ValueError, match=f"mv {old} {new}"):
+            state_path_for(root, "gui", names)
+    old.rename(new)
+    assert state_path_for(root, "gui", ["pair", "gui"]) == str(new / "gui" / "cluster.json")
+    # BOTH THERE: `mv clusters servers` would nest the old one as servers/clusters/, read by nobody — the refusal
+    # says what is there and what to do with each server's directory instead.
+    (tmp_path / "clusters").mkdir()
+    with pytest.raises(ValueError) as both:
+        state_path_for(root, "gui", ["pair", "gui"])
+    assert str(both.value) == (
+        f"{tmp_path} holds both clusters/ and servers/: move each server's directory from clusters/<n>/ into "
+        f"servers/<n>/ (or remove clusters/ if servers/ is current) — this gateway reads only servers/")
+    assert "mv " not in str(both.value)
+
+
 def test_the_state_path_rule_is_one_function_the_lb_and_the_applier_share():
     from vllm_lb.node_control import node_dir, state_path_for
-    assert state_path_for("/data/cluster.json", "pair", ["pair"]) == "/data/cluster.json"
-    assert state_path_for("/data/cluster.json", "gui", ["pair", "gui"]) == "/data/clusters/gui/cluster.json"
-    assert node_dir(state_path_for("/data/cluster.json", "gui", ["pair", "gui"])) == "/data/clusters/gui/node"
+    assert state_path_for("/data/cluster.json", "pair", ["pair"]) == "/data/servers/pair/cluster.json"
+    assert state_path_for("/data/cluster.json", "gui", ["pair", "gui"]) == "/data/servers/gui/cluster.json"
+    assert node_dir(state_path_for("/data/cluster.json", "gui", ["pair", "gui"])) == "/data/servers/gui/node"
     with pytest.raises(ValueError, match="gui"):
         state_path_for("/data/cluster.json", "gui", ["pair"])
 
@@ -153,15 +213,15 @@ def test_the_applier_names_the_cluster_it_applies_when_the_fleet_offers_several(
     from vllm_lb.catalog import document
     from vllm_lb.node_applier import cluster_of
     (tmp_path / "lb").mkdir()
-    (tmp_path / "lb" / "fleet.yml").write_text(PARALLEL)
+    host_fleet_file(tmp_path).write_text(PARALLEL)
     catalog = document()
     fleet, name = cluster_of(tmp_path, {"EDGE_MODELS_DIR": str(tmp_path)}, "gui", catalog=catalog)
-    assert name == "gui" and list(fleet.clusters) == ["pair", "gui"]
+    assert name == "gui" and list(fleet.servers) == ["pair", "gui"]
     with pytest.raises(ValueError, match="pair"):           # the pair is not a node this host applies
         cluster_of(tmp_path, {"EDGE_MODELS_DIR": str(tmp_path)}, "pair", catalog=catalog)
     # One local node in the fleet: it is the one — a unique answer, not a guess.
-    (tmp_path / "lb" / "fleet.yml").write_text(ONE_HOST.replace("control: none", "control: local").replace(
-        "    ranks:", f"""    launch:
+    host_fleet_file(tmp_path).write_text(ONE_HOST.replace("control: none", "control: local").replace(
+        "    boxes: [solo]", f"""    launch:
       image: vllm/vllm-openai@sha256:{'1' * 64}
       max_model_len: 131072
       max_num_seqs: 8
@@ -169,7 +229,7 @@ def test_the_applier_names_the_cluster_it_applies_when_the_fleet_offers_several(
       reasoning_parser: qwen3
       tool_call_parser: qwen3_coder
       choices: [qwen3.8-27b-nvidia-nvfp4@uncensored]
-    ranks:"""))
+    boxes: [solo]"""))
     _, name = cluster_of(tmp_path, {"EDGE_MODELS_DIR": str(tmp_path)}, None, catalog=catalog)
     assert name == "node"
 
@@ -177,7 +237,7 @@ def test_the_applier_names_the_cluster_it_applies_when_the_fleet_offers_several(
 # ── the hub: one view, one backend per cluster ───────────────────────────────────────────────────
 
 def _two(tmp_path) -> Config:
-    return Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, PARALLEL), "LB_CLUSTER_STATE": str(tmp_path / "cluster.json")})
+    return Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, PARALLEL), "LB_SERVER_STATE": str(tmp_path / "cluster.json")})
 
 
 def test_the_hub_dials_one_cluster_backend_per_cluster_named_for_it(tmp_path):
@@ -193,7 +253,7 @@ def test_the_hub_publishes_every_clusters_view_by_name_and_no_singular_one(tmp_p
     assert extra["clusters"]["pair"]["topology"]["control"] == "ssh"
     assert extra["clusters"]["gui"]["topology"]["control"] == "local"
     assert extra["clusters"]["gui"]["name"] == "gui"
-    assert extra["cluster"]["configured"] is False and extra["cluster"]["clusters"] == ["pair", "gui"]
+    assert extra["cluster"]["configured"] is False and extra["cluster"]["servers"] == ["pair", "gui"]
     hub.set_cluster({"configured": True, "state": "running", "held": True}, "gui")
     after = hub.snapshot().extra["clusters"]
     assert after["gui"]["state"] == "running" and after["pair"]["state"] == "unknown"
@@ -204,89 +264,131 @@ def test_the_hub_publishes_every_clusters_view_by_name_and_no_singular_one(tmp_p
 
 
 def test_one_cluster_is_published_under_its_name_and_as_the_cluster(tmp_path):
-    cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, PAIR), "LB_CLUSTER_STATE": str(tmp_path / "cluster.json")})
+    cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, PAIR), "LB_SERVER_STATE": str(tmp_path / "cluster.json")})
     hub = Hub(cfg)
     hub.set_cluster({"configured": True, "state": "running", "held": True})
     extra = hub.snapshot().extra
     assert extra["cluster"]["state"] == "running"
-    assert extra["clusters"] == {"pair": {**extra["cluster"], "name": "pair", "switch": "/lb/clusters/pair",
+    assert extra["clusters"] == {"pair": {**extra["cluster"], "name": "pair", "switch": "/lb/servers/pair",
                                           "default": True}}
     assert [b.cluster for b in hub.backends() if b.kind == CLUSTER] == ["pair"]
 
 
 # ── the run: which declared clusters run NOW (cluster_run.py) ───────────────────────────────────
 
-SHARED = PARALLEL.replace("    run_at_boot: true\n    model:", "    run_at_boot: false\n    model:").replace(
-    "backends:", """  alt:
+SHARED = PARALLEL.replace(
+    "load_balancers:", """  alt:
+    load_balancer: chat
     control: ssh
-    iface: bond0
-    link: roce
-    run_at_boot: false
-    url: http://192.0.2.12:8100
-    ram_usable_fraction: 0.98
     max_num_batched_tokens: 8192
-    ranks:
-      - {box: node-1, interconnect: 198.51.100.1}
-      - {box: node-2, interconnect: 198.51.100.2}
-backends:""")
+    boxes: [node-1, node-2]
+load_balancers:""")
+
+
+LOCAL_ALT = PARALLEL.replace(
+    "load_balancers:", """  gui-alt:
+    load_balancer: chat
+    control: local
+    protocols: [anthropic_messages, openai_chat]
+    model: qwen3.8-27b-nvidia-nvfp4
+    url: http://198.51.100.21:8000
+    launch:
+      image: vllm/vllm-openai@sha256:""" + "1" * 64 + """
+      max_model_len: 131072
+      max_num_seqs: 8
+      gpu_memory_utilization: 0.9
+      reasoning_parser: qwen3
+      tool_call_parser: qwen3_coder
+      choices: [qwen3.8-27b-nvidia-nvfp4]
+    boxes: [solo]
+load_balancers:""")
+
+
+def _two_on_one_box(cfg, hub, call):
+    """gui and gui-alt, two local servers on box solo, both in the run (every launchable server is) and off."""
+    from tests.node_applier import applier_listens
+    for name in ("gui", "gui-alt"):
+        assert name in hub.cluster_cfgs, name
+        hub.set_cluster({**hub.cluster_views[name], "state": "off"}, name)
+        applier_listens(cfg, name)
 
 
 def _run(tmp_path, text=SHARED):
     from vllm_lb.cluster_run import ClusterRun
-    cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, text), "LB_CLUSTER_STATE": str(tmp_path / "cluster.json")})
+    cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, text), "LB_SERVER_STATE": str(tmp_path / "cluster.json")})
     hub = Hub(cfg)
     run = ClusterRun(cfg, hub, None)
     run.start(None)
     return cfg, hub, run
 
 
-def test_at_boot_only_the_clusters_marked_run_at_boot_are_in_the_run(tmp_path):
+def test_at_boot_every_launchable_server_is_in_the_run(tmp_path):
+    """The run is every launchable declared server (cluster_run.py, 2026-12-03): no boot subset, nothing activated."""
     cfg, hub, run = _run(tmp_path)
-    assert list(hub.cluster_cfgs) == ["pair"] and list(run.loops.loops) == ["pair"]
-    assert [b.cluster for b in hub.backends() if b.kind == CLUSTER] == ["pair"]
-    assert set(hub.snapshot().extra["clusters"]) == {"pair"}
+    assert list(hub.cluster_cfgs) == ["pair", "gui", "alt"] and list(run.loops.loops) == ["pair", "gui", "alt"]
+    # pair and alt answer on their group's one address: one backend, its owner the first in the fleet until one is up.
+    assert [(b.cluster, b.url) for b in hub.backends() if b.kind == CLUSTER] == [
+        ("pair", "http://192.0.2.10:8100"), ("gui", "http://198.51.100.20:8000")]
+    assert set(hub.snapshot().extra["clusters"]) == {"pair", "gui", "alt"}
+    views = hub.snapshot().extra["clusters"]
+    assert views["gui"]["switch"] == "/lb/servers/gui" and views["gui"]["topology"]["control"] == "local"
     declared = {d["name"]: d for d in run.declared()}
-    assert declared["pair"]["active"] is True and declared["pair"]["boot"] is True
-    assert declared["pair"]["tp"] == 2, "the fleet's derived TP — the + tab prints it, never a box count"
-    assert declared["gui"] == {"name": "gui", "control": "local", "boxes": ["solo"], "tp": 1, "boot": False, "active": False,
-                               "default": False, "model": "qwen3.8-27b-nvidia-nvfp4", "blocked_by": [], "available": True,
-                               "holding": False, "unlaunchable": "", "alerts": []}
-    # The pair is not observed yet (`unknown`): its boxes count as HELD — a second engine never lands on an unread box.
-    assert declared["alt"]["available"] is False
-    assert [(b["box"], b["cluster"]) for b in declared["alt"]["blocked_by"]] == [("node-1", "pair"), ("node-2", "pair")]
+    assert declared["pair"]["tp"] == 2, "the fleet's derived TP — the panel prints it, never a box count"
+    assert declared["gui"] == {"name": "gui", "control": "local", "boxes": ["solo"], "tp": 1, "active": True,
+                               "default": False, "model": "qwen3.8-27b-nvidia-nvfp4",
+                               "model_row": {"id": "qwen3.8-27b-nvidia-nvfp4", "label": "Qwen3.8 27B · dense NVFP4",
+                                             "served_name": "Qwen/Qwen3.8-27B"},
+                               "blocked_by": [], "holding": False, "unlaunchable": "", "alerts": []}
+    # Neither ssh server is observed yet (`unknown`), neither was ever started here (no boxes.json) and neither wish is
+    # up: nobody holds (ClusterRun.holding) …
+    assert declared["alt"]["blocked_by"] == [] and declared["pair"]["blocked_by"] == []
+    # … but A SECOND ENGINE NEVER LANDS ON AN UNREAD BOX: a pair a Start recorded the boxes of holds them while its view
+    # is `unknown`, and so does one seen running whose box then goes unread — until it is seen off.
+    with run._lock:
+        run.record_boxes("pair")
+    assert [(b["box"], b["server"]) for b in run.blockers("alt")] == [("node-1", "pair"), ("node-2", "pair")]
+    hub.set_cluster({**hub.cluster_views["pair"], "state": "running"}, "pair")
+    hub.set_cluster({**hub.cluster_views["pair"], "state": "unknown"}, "pair")
+    assert [(b["box"], b["server"]) for b in run.blockers("alt")] == [("node-1", "pair"), ("node-2", "pair")]
+    hub.set_cluster({**hub.cluster_views["pair"], "state": "off"}, "pair")
+    hub.set_cluster({**hub.cluster_views["pair"], "state": "unknown"}, "pair")
+    assert run.blockers("alt") == [], "seen off, then unread: nothing of it was there to hide"
 
 
 def test_a_boot_of_todays_one_cluster_fleet_is_unchanged(tmp_path):
     cfg, hub, run = _run(tmp_path, PAIR)
-    assert list(hub.cluster_cfgs) == ["pair"] and cfg.for_cluster("pair") is cfg
-    assert hub.snapshot().extra["cluster"]["topology"]["control"] == "ssh", "the one cluster is still `status.cluster`"
+    assert list(hub.cluster_cfgs) == ["pair"]
+    assert hub.cluster_cfgs["pair"].cluster_state_path == str(tmp_path / "servers" / "pair" / "cluster.json")
+    assert hub.snapshot().extra["cluster"]["topology"]["control"] == "ssh", "the one cluster is still `status.server`"
     assert run.declared()[0]["active"] is True
 
 
-def test_activation_adds_a_declared_cluster_to_this_run_with_its_view_backend_and_loop(tmp_path):
-    cfg, hub, run = _run(tmp_path)
-    assert run.activate("gui") == {"active": ["pair", "gui"]}
-    assert "gui" in hub.cluster_cfgs and "gui" in run.loops.loops
-    assert {b.cluster for b in hub.backends() if b.kind == CLUSTER} == {"pair", "gui"}
-    views = hub.snapshot().extra["clusters"]
-    assert views["gui"]["switch"] == "/lb/clusters/gui" and views["gui"]["topology"]["control"] == "local"
-    assert next(d for d in run.declared() if d["name"] == "gui")["active"] is True
-
-
 def test_a_cluster_whose_box_another_holds_is_refused_naming_box_and_holder(tmp_path):
-    from vllm_lb.cluster_run import RunRefused
     cfg, hub, run = _run(tmp_path)
-    with pytest.raises(RunRefused) as e:
-        run.activate("alt")
-    assert e.value.status == 409 and e.value.kind == "cluster_blocked"
-    assert "node-1" in str(e.value) and "pair" in str(e.value)
-    # The pair OFF frees its boxes: the alternative may run.
+    hub.set_cluster({**hub.cluster_views["alt"], "state": "off", "desired": {"mode": "classic"}}, "alt")
+    hub.set_cluster({**hub.cluster_views["pair"], "state": "running"}, "pair")
+    (first, _) = run.blockers("alt")
+    assert first["box"] == "node-1" and first["server"] == "pair" and "pair" in first["reason"]
+    # The pair OFF frees its boxes: the alternative may start — both are in the run, nothing joins or leaves.
     hub.set_cluster({**hub.cluster_views["pair"], "state": "off", "desired": {"mode": "classic"}}, "pair")
     assert run.blockers("alt") == []
-    assert run.activate("alt")["active"] == ["pair", "alt"]
-    # … and the pair's Start is now what is blocked, by the same rule (the proxy refuses it naming alt once alt runs).
+    # … and the pair's Start is now what is blocked, by the same rule, once alt starts.
     hub.set_cluster({**hub.cluster_views["alt"], "state": "starting"}, "alt")
-    assert [(b["box"], b["cluster"]) for b in run.blockers("pair")] == [("node-1", "alt"), ("node-2", "alt")]
+    assert [(b["box"], b["server"]) for b in run.blockers("pair")] == [("node-1", "alt"), ("node-2", "alt")]
+
+
+def test_two_ssh_servers_of_a_group_share_its_address_and_the_up_one_owns_it(tmp_path):
+    """Every ssh server of a box group answers on the head box's api_address and the GROUP's one api_port
+    (docs/design/box-groups.md), and the LB holds one backend per address: both are in the run, and the backend's
+    owner is the one whose wish is up — the other's view never reads the owner's engine."""
+    cfg, hub, run = _run(tmp_path)
+    url = "http://192.0.2.10:8100"
+    assert cfg.for_cluster("alt").cluster_url == cfg.for_cluster("pair").cluster_url == url
+    assert sorted(hub.sharing(url)) == ["alt", "pair"] and hub.address_owner(url) == "pair"
+    hub.set_cluster({**hub.cluster_views["pair"], "state": "off", "desired": {"mode": "classic"}}, "pair")
+    hub.set_cluster({**hub.cluster_views["alt"], "state": "starting", "desired": {"mode": "cluster"}}, "alt")
+    run.publish_wanted()
+    assert hub.address_owner(url) == "alt"
 
 
 def test_a_pair_starts_beside_a_local_node_its_gate_measures_but_not_the_other_way(tmp_path):
@@ -299,7 +401,7 @@ def test_a_pair_starts_beside_a_local_node_its_gate_measures_but_not_the_other_w
     assert run.blockers("pair") == []
     hub.set_cluster({**hub.cluster_views["pair"], "state": "running"}, "pair")
     hub.set_cluster({**hub.cluster_views["speech"], "state": "off"}, "speech")
-    assert [(b["box"], b["cluster"], b["alert"]) for b in run.blockers("speech")] == [("node-2", "pair", True)]
+    assert [(b["box"], b["server"], b["alert"]) for b in run.blockers("speech")] == [("node-2", "pair", True)]
     # … but a node ALREADY UP beside the running pair may relaunch (new settings): the pair started measuring it.
     hub.set_cluster({**hub.cluster_views["speech"], "state": "running"}, "speech")
     assert run.blockers("speech") == []
@@ -319,51 +421,31 @@ def test_a_node_starts_beside_a_running_pair_when_the_boxs_measured_memory_leave
     pair("running", 15.5)
     # Operator 2026-10-24: "just estimate ram usage and show alert, but allow proceeding" — an ALERT, not a block.
     (b,) = run.blockers("speech")
-    assert b["box"] == "node-2" and b["cluster"] == "pair" and b["alert"] is True
+    assert b["box"] == "node-2" and b["server"] == "pair" and b["alert"] is True
     assert "15.5 GiB available" in b["reason"] and "8.41" in b["reason"] and "12" in b["reason"], b["reason"]
     declared = next(d for d in run.declared() if d["name"] == "speech")
     assert declared["blocked_by"] == [] and declared["alerts"] == [b["reason"]]
     pair("starting", 30.0)                       # a load in progress: its use is not settled yet — still only alerted
-    assert [(x["cluster"], x["alert"]) for x in run.blockers("speech")] == [("pair", True)]
+    assert [(x["server"], x["alert"]) for x in run.blockers("speech")] == [("pair", True)]
     pair("running", None)                        # not measured: said so
     assert "not measured" in run.blockers("speech")[0]["reason"]
 
 
-def test_activation_refuses_an_unknown_or_already_active_cluster(tmp_path):
+def test_a_server_the_fleet_lacks_is_refused_naming_the_declared_ones(tmp_path):
     from vllm_lb.cluster_run import RunRefused
     cfg, hub, run = _run(tmp_path)
     with pytest.raises(RunRefused) as e:
-        run.activate("nope")
+        run.blockers("nope")
     assert e.value.status == 404 and "pair" in str(e.value) and "gui" in str(e.value)
-    with pytest.raises(RunRefused) as e:
-        run.activate("pair")
-    assert e.value.status == 409 and e.value.kind == "cluster_active"
 
 
-def test_deactivation_removes_an_off_cluster_and_refuses_one_that_is_not(tmp_path):
-    from vllm_lb.cluster_run import RunRefused
+def test_the_run_writes_nothing_and_a_restart_has_the_same_run(tmp_path):
     cfg, hub, run = _run(tmp_path)
-    run.activate("gui")
-    with pytest.raises(RunRefused) as e:
-        run.deactivate("gui")                       # unknown: not observed yet — never dropped while it may run
-    assert e.value.status == 409 and e.value.kind == "cluster_not_off" and "/lb/clusters/gui" in str(e.value)
-    hub.set_cluster({**hub.cluster_views["gui"], "state": "off"}, "gui")
-    assert run.deactivate("gui") == {"active": ["pair"]}
-    assert "gui" not in hub.cluster_cfgs and "gui" not in run.loops.loops
-    assert [b.cluster for b in hub.backends() if b.kind == CLUSTER] == ["pair"]
-    with pytest.raises(RunRefused) as e:
-        run.deactivate("gui")
-    assert e.value.kind == "cluster_inactive"
-
-
-def test_an_activation_lives_in_memory_alone_a_restart_forgets_it(tmp_path):
-    cfg, hub, run = _run(tmp_path)
-    run.activate("gui")
     before = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_file())
-    assert before == ["fleet.yml"], f"nothing written for the activation: {before}"
-    # The next process: the same fleet file, the same state dir — the boot set, and nothing else.
+    assert before == ["fleet.yml"], f"nothing written for being in the run: {before}"
+    # The next process: the same fleet file, the same state dir — the same run.
     cfg2, hub2, run2 = _run(tmp_path)
-    assert list(hub2.cluster_cfgs) == ["pair"]
+    assert list(hub2.cluster_cfgs) == ["pair", "gui", "alt"]
     from tests.fleet_files import REFERENCE_CHECKPOINTS
     assert (tmp_path / "fleet.yml").read_text() == SHARED.rstrip("\n") + "\n" + REFERENCE_CHECKPOINTS, \
         "the fleet file is never written"
@@ -427,15 +509,15 @@ def test_the_same_model_on_two_clusters_picks_the_shallower_queue():
     a = replace(_cluster("http://a:8100", "pair", "M"), running=3)
     b = replace(_cluster("http://b:8000", "gui", "M"), running=1)
     snap = _snap(a, b, extra={"cluster": HELD, "clusters": {"pair": HELD, "gui": HELD}})
-    assert choose(snap, Config(broker_enabled=False), model="M").url == "http://b:8000"
+    assert choose(snap, Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", broker_enabled=False), model="M").url == "http://b:8000"
 
 
 def test_the_router_reads_each_backends_own_cluster_view(tmp_path):
-    """R1: held, seats and the wanted mode are the backend's OWN cluster's, from `clusters[b.cluster]` — not one view
+    """R1: held, seats and the wanted mode are the backend's OWN cluster's, from `servers[b.server]` — not one view
     for every cluster backend. (Each named by its model: an unnamed request goes to the default alone, P1-3.)"""
     pair, gui = _cluster("http://pair:8100", "pair", "A"), _cluster("http://gui:8000", "gui", "B")
     off = {"configured": True, "held": False, "max_depth": 8, "desired": {"mode": "classic"}}
-    snap = _snap(pair, gui, extra={"cluster": {"configured": False, "clusters": ["pair", "gui"]},
+    snap = _snap(pair, gui, extra={"cluster": {"configured": False, "servers": ["pair", "gui"]},
                                    "clusters": {"pair": off, "gui": HELD}})
     cfg = replace(_two(tmp_path), broker_enabled=False)
     chosen = choose(snap, cfg, model="B")
@@ -446,10 +528,10 @@ def test_the_router_reads_each_backends_own_cluster_view(tmp_path):
 def test_a_catalog_model_nobody_serves_is_refused_naming_what_is_live():
     """FINISHER (R2): a catalog row's id or served name that no live backend serves is `model_not_served` (503) naming
     the live ones — never rewritten onto another cluster's model."""
-    from vllm_lb.router import eligible
+    from tests.routing import eligible
     gui = _cluster("http://gui:8000", "gui", "MAI-UI-2B")
     snap = _snap(gui, extra={"cluster": HELD, "clusters": {"gui": HELD}})
-    verdict = eligible(snap, Config(broker_enabled=False), model="qwen3.8-27b-nvidia-nvfp4")
+    verdict = eligible(snap, Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", broker_enabled=False), model="qwen3.8-27b-nvidia-nvfp4")
     assert verdict.backends == [] and "MAI-UI-2B" in verdict.why and "qwen3.8-27b-nvidia-nvfp4" in verdict.why
 
 
@@ -485,10 +567,10 @@ def api(tmp_path):
 def test_status_carries_every_cluster_by_name(tmp_path, api):
     _, call = api(replace(_two(tmp_path), listen_host="127.0.0.1", listen_port=0))
     status, body = call("GET", "/lb/status")
-    assert status == 200 and set(body["clusters"]) == {"pair", "gui"}
-    assert body["clusters"]["gui"]["name"] == "gui" and body["cluster"]["configured"] is False
+    assert status == 200 and set(body["servers"]) == {"pair", "gui"}
+    assert body["servers"]["gui"]["name"] == "gui" and body["server"]["configured"] is False
     # Each cluster backend says whose head it is — the page's engine card, tiles and badges are keyed by it.
-    assert {b["url"]: b["cluster"] for b in body["backends"] if b["kind"] == "cluster"} == {
+    assert {b["url"]: b["server"] for b in body["backends"] if b["kind"] == "cluster"} == {
         "http://192.0.2.10:8100": "pair", "http://198.51.100.20:8000": "gui"}
 
 
@@ -502,71 +584,70 @@ def test_each_cluster_says_the_catalog_model_it_serves_and_whether_a_chat_may_us
     hub.cluster_views["gui"] = {**hub.cluster_views["gui"], "desired": {"mode": "cluster", "model_choice": "nope"},
                                 "loaded_model": {"served_name": "Tongyi-MAI/MAI-UI-2B", "spec": "mai-ui-2b"}}
     _, body = call("GET", "/lb/status")
-    assert body["clusters"]["pair"]["serves"] == {"spec": "qwen3.8-27b-sglang-dflash2", "chat": True,
+    assert body["servers"]["pair"]["serves"] == {"spec": "qwen3.8-27b-sglang-dflash2", "chat": True,
                                                   "served_name": "Qwen/Qwen3.8-27B-SGLang",
-                                                  "label": "Qwen3.8 27B · dense NVFP4 · SGLang DFlash2"}
-    assert body["clusters"]["gui"]["serves"]["spec"] == "mai-ui-2b" and body["clusters"]["gui"]["serves"]["chat"] is False
+                                                  "label": "Qwen3.8 27B · dense NVFP4 · SGLang DFlash2",
+                                                  # the row of the ref its launch in flight brings up (router.ref_of)
+                                                  "row": {"id": "qwen3.8-27b-sglang-dflash2",
+                                                          "served_name": "Qwen/Qwen3.8-27B-SGLang",
+                                                          "label": "Qwen3.8 27B · dense NVFP4 · SGLang DFlash2"}}
+    assert body["servers"]["gui"]["serves"]["spec"] == "mai-ui-2b" and body["servers"]["gui"]["serves"]["chat"] is False
     hub.cluster_views["gui"] = {**hub.cluster_views["gui"], "loaded_model": None}
-    assert call("GET", "/lb/status")[1]["clusters"]["gui"]["serves"] is None
+    assert call("GET", "/lb/status")[1]["servers"]["gui"]["serves"] is None
 
 
-def test_the_api_activates_and_deactivates_a_declared_cluster_for_this_run(tmp_path, api):
-    cfg = replace(Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, SHARED), "LB_CLUSTER_STATE": str(tmp_path / "cluster.json")}),
+def test_the_api_says_every_launchable_server_and_retires_activate_and_deactivate(tmp_path, api):
+    cfg = replace(Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, SHARED), "LB_SERVER_STATE": str(tmp_path / "cluster.json")}),
                   listen_host="127.0.0.1", listen_port=0)
     hub, call = api(cfg)
+    hub.set_cluster({**hub.cluster_views["pair"], "state": "running"}, "pair")
     status, body = call("GET", "/lb/status")
     declared = {d["name"]: d for d in body["declared"]}
-    assert declared["gui"]["available"] is True and (declared["alt"]["blocked_by"][0]["box"], declared["alt"]["blocked_by"][0]["cluster"]) == ("node-1", "pair")
-    status, body = call("POST", "/lb/clusters/alt/activate")
-    assert status == 409 and body["error"]["type"] == "cluster_blocked" and "pair" in body["error"]["message"]
-    status, body = call("POST", "/lb/clusters/gui/activate")
-    assert status == 200 and body == {"active": ["pair", "gui"]}
-    status, body = call("GET", "/lb/status")
-    assert set(body["clusters"]) == {"pair", "gui"} and body["clusters"]["gui"]["switch"] == "/lb/clusters/gui"
-    status, body = call("POST", "/lb/clusters/gui/deactivate")
-    assert status == 409 and body["error"]["type"] == "cluster_not_off"
-    hub.set_cluster({**hub.cluster_views["gui"], "state": "off"}, "gui")
-    status, body = call("POST", "/lb/clusters/gui/deactivate")
-    assert status == 200 and body == {"active": ["pair"]}
-    status, body = call("POST", "/lb/clusters/nope/activate")
-    assert status == 404 and "gui" in body["error"]["message"]
+    assert declared["gui"]["blocked_by"] == [] and (declared["alt"]["blocked_by"][0]["box"], declared["alt"]["blocked_by"][0]["server"]) == ("node-1", "pair")
+    assert set(body["servers"]) == {"pair", "gui", "alt"} and body["servers"]["gui"]["switch"] == "/lb/servers/gui"
+    for action in ("activate", "deactivate"):
+        status, body = call("POST", f"/lb/servers/gui/{action}")
+        assert status == 410 and body["error"]["type"] == "route_retired", (action, body)
+    assert set(hub.cluster_cfgs) == {"pair", "gui", "alt"}
 
 
 @pytest.mark.parametrize("ctype", [None, "text/plain", "text/plain; x=json", "application/x-www-form-urlencoded"])
 def test_a_run_or_switch_change_a_cross_site_page_could_send_is_refused_and_changes_nothing(tmp_path, api, ctype):
     """CSRF. A browser sends a "simple" POST (no type, text/plain with any parameters, a form) to any origin without a
-    preflight. Activating, deactivating and switching a cluster are writes: each needs the media type
+    preflight. Detaching and switching a server are writes: each needs the media type
     application/json exactly, so a page on another site cannot fire one at the loopback gateway."""
-    cfg = replace(Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, SHARED), "LB_CLUSTER_STATE": str(tmp_path / "cluster.json")}),
+    cfg = replace(Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, SHARED), "LB_SERVER_STATE": str(tmp_path / "cluster.json")}),
                   listen_host="127.0.0.1", listen_port=0)
     hub, call = api(cfg)
-    for path, raw in (("/lb/clusters/gui/activate", b"{}"), ("/lb/clusters/pair", b'{"enabled": false}')):
+    for path, raw in (("/lb/servers/gui/detach", b"{}"), ("/lb/servers/pair", b'{"enabled": true}')):
         status, _ = call("POST", path, ctype=ctype, raw=raw)
         assert status in (400, 415), (path, status)
+    assert not os.path.exists(cfg.for_cluster("pair").cluster_state_path), "a refused switch wrote a wish"
     status, body = call("GET", "/lb/status")
-    assert set(body["clusters"]) == {"pair"}, "a refused activate added a cluster to the run"
+    assert body["servers"]["gui"]["load_balancer"] == "chat", "a refused detach changed the routes"
 
 
 def test_a_start_is_refused_while_another_active_cluster_holds_the_box(tmp_path, api):
-    """The same answer gates the Start (one definition of "taken"): alt is activated while the pair is off, then the
-    pair's Start is refused naming alt once alt runs."""
-    cfg = replace(Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, SHARED), "LB_CLUSTER_STATE": str(tmp_path / "cluster.json")}),
+    """The same answer gates the Start (one definition of "taken"): gui and gui-alt share box solo, both in the run;
+    once gui-alt runs, gui's Start is refused naming it."""
+    cfg = replace(Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, LOCAL_ALT), "LB_SERVER_STATE": str(tmp_path / "cluster.json")}),
                   listen_host="127.0.0.1", listen_port=0)
     hub, call = api(cfg)
-    hub.set_cluster({**hub.cluster_views["pair"], "state": "off", "desired": {"mode": "classic"}}, "pair")
-    assert call("POST", "/lb/clusters/alt/activate")[0] == 200
-    hub.set_cluster({**hub.cluster_views["alt"], "state": "running", "held": True}, "alt")
-    status, body = call("POST", "/lb/clusters/pair", {"enabled": True})
-    assert status == 409 and body["error"]["type"] == "cluster_blocked" and "alt" in body["error"]["message"]
-    status, body = call("POST", "/lb/clusters/pair", {"enabled": False})
+    _two_on_one_box(cfg, hub, call)
+    hub.set_cluster({**hub.cluster_views["gui-alt"], "state": "running", "held": True}, "gui-alt")
+    status, body = call("POST", "/lb/servers/gui", {"enabled": True})
+    assert status == 409 and body["error"]["type"] == "server_blocked" and "gui-alt" in body["error"]["message"], body
+    status, body = call("POST", "/lb/servers/gui", {"enabled": False})
     assert status != 409, f"a Stop is never blocked: {body}"
 
 
-def test_the_singular_switch_is_refused_while_the_fleet_names_several(tmp_path, api):
+def test_the_singular_switch_is_retired_naming_the_servers_route(tmp_path, api):
+    """`/lb/cluster` named no server; it is gone (410), and says where the switch is — never guessed onto one."""
     _, call = api(replace(_two(tmp_path), listen_host="127.0.0.1", listen_port=0))
-    status, body = call("POST", "/lb/cluster", {"enabled": True})
-    assert status == 409 and body["error"]["type"] == "cluster_unnamed"
-    assert "/lb/clusters/pair" in body["error"]["message"] and "/lb/clusters/gui" in body["error"]["message"]
+    for method, path, body in (("POST", "/lb/cluster", {"enabled": True}), ("GET", "/lb/cluster/estimate", None)):
+        status, out = call(method, path, body)
+        assert status == 410 and out["error"]["type"] == "route_retired", (path, out)
+        assert "/lb/servers/<name>" in out["error"]["message"], out
 
 
 def test_post_lb_clusters_name_switches_that_cluster_alone(tmp_path, api):
@@ -579,29 +660,26 @@ def test_post_lb_clusters_name_switches_that_cluster_alone(tmp_path, api):
     os.makedirs(os.path.join(gui_dir, "node"), exist_ok=True)
     nc.write_report(os.path.join(gui_dir, "node"), nc.report_doc(heartbeat=hub.clock(), host="solo-host", applied=None,
                                                                     container=None, log=None))
-    status, body = call("POST", "/lb/clusters/gui", {"enabled": True})
+    status, body = call("POST", "/lb/servers/gui", {"enabled": True})
     assert status == 200, body
     assert nc.IntentStore(cfg.for_cluster("gui").cluster_state_path).read()["state"] == "up"
     assert not os.path.exists(cfg.for_cluster("pair").cluster_state_path)
-    status, body = call("POST", "/lb/clusters/nope", {"enabled": True})
+    status, body = call("POST", "/lb/servers/nope", {"enabled": True})
     assert status == 404 and "pair" in body["error"]["message"] and "gui" in body["error"]["message"]
 
 
 def test_each_cluster_answers_its_own_estimate_by_name(tmp_path, api):
-    """GET /lb/clusters/<name>/estimate — the page asks `${switch}/estimate` — prices a selection on THAT cluster: the
+    """GET /lb/servers/<name>/estimate — the page asks `${switch}/estimate` — prices a selection on THAT cluster: the
     local node's fit (its card, its launch), the pair's per-box estimate; the singular route names neither once two
     run, and an unknown name is a 404 listing the clusters."""
     _, call = api(replace(_two(tmp_path), listen_host="127.0.0.1", listen_port=0))
-    status, body = call("GET", "/lb/clusters/gui/estimate?gpu_memory_utilization=0.85")
+    status, body = call("GET", "/lb/servers/gui/estimate?gpu_memory_utilization=0.85")
     assert status == 200 and set(body) == {"fit", "refused"}, body
-    status, body = call("GET", "/lb/clusters/pair/estimate?model_choice=qwen3.8-27b-nvidia-nvfp4")
+    status, body = call("GET", "/lb/servers/pair/estimate?model_choice=qwen3.8-27b-nvidia-nvfp4")
     # THE PAIR's own estimate: nothing observed yet, so its fleet reserve (ram_usable_fraction of MemTotal) has nothing
     # to be a share of — refused saying so, never priced on a reserve made up.
     assert status == 400 and "MemTotal" in body["error"]["message"], body
-    status, body = call("GET", "/lb/cluster/estimate?model_choice=qwen3.8-27b-nvidia-nvfp4")
-    assert status == 409 and body["error"]["type"] == "cluster_unnamed", body
-    assert "/lb/clusters/gui/estimate" in body["error"]["message"]
-    status, body = call("GET", "/lb/clusters/nope/estimate")
+    status, body = call("GET", "/lb/servers/nope/estimate")
     assert status == 404 and "gui" in body["error"]["message"]
 
 
@@ -610,15 +688,15 @@ def test_a_driven_clusters_view_publishes_where_its_switch_is_posted(tmp_path):
     only observes."""
     hub = Hub(_two(tmp_path))
     views = hub.snapshot().extra["clusters"]
-    assert views["pair"]["switch"] == "/lb/clusters/pair" and views["gui"]["switch"] == "/lb/clusters/gui"
-    observed = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, ONE_HOST, "o.yml")})
+    assert views["pair"]["switch"] == "/lb/servers/pair" and views["gui"]["switch"] == "/lb/servers/gui"
+    observed = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, ONE_HOST, "o.yml")})
     assert Hub(observed).snapshot().extra["clusters"]["node"]["switch"] == ""
 
 
 def test_the_classic_planner_stands_aside_while_any_cluster_is_wanted(tmp_path):
     """FINISHER (R7): control.py and the scaler read "a cluster is wanted" off EVERY cluster's view, not the alias."""
     from vllm_lb.control import cluster_wanted
-    extra = {"cluster": {"configured": False, "clusters": ["pair", "gui"]},
+    extra = {"cluster": {"configured": False, "servers": ["pair", "gui"]},
              "clusters": {"pair": {"desired": {"mode": "classic"}}, "gui": {"desired": {"mode": "cluster"}}}}
     assert cluster_wanted(_snap(extra=extra)) is True
 
@@ -636,14 +714,12 @@ def test_a_local_node_on_the_amd_igpu_is_bounded_by_its_boxs_ram_not_by_vllms_fr
     """R5, the motivating target (an AMD iGPU node). History: the RED version asked it to parse; the finisher pinned
     the honest refusal while no start memory was measured; MEASURED 2026-10-17 (radeon8060s.yml: 124.0 / 119.26 GiB),
     the start check now passes — and the box bounds the pool instead (unified memory: the pool is the box's own RAM,
-    which vLLM's free figure overstates). The reference AMD box states no `gpu_ram_max_gib`: refused naming it.
+    which vLLM's free figure overstates). The reference AMD box states no `ram_gib` (its RAM): unlaunchable, naming it.
     The launch that parses is tests/test_gui_node.py's."""
     from vllm_lb.hardware import types
     assert "local" in types()["radeon8060s"].controls
-    with pytest.raises(ValueError) as refused:
-        parse_fleet(AMD_NODE, "fleet.yml")
-    why = str(refused.value)
-    assert "gpu_ram_max_gib" in why and "solo" in why and "visible_gib" not in why, why
+    why = parse_fleet(AMD_NODE, "fleet.yml").servers["gui"].unlaunchable   # declared, not run: refused for itself alone
+    assert "boxes.solo.ram_gib" in why and "solo" in why and "visible_gib" not in why, why
 
 
 def test_every_hardware_type_states_how_a_container_attaches_it():
@@ -666,15 +742,17 @@ def two_live(tmp_path):
     from tests.fakes import FakeBackend
     from vllm_lb.proxy import Proxy
     a, b = FakeBackend(served=("A",)), FakeBackend(served=("B",))
-    text = PARALLEL.replace("http://192.0.2.10:8100", a.url).replace("http://198.51.100.20:8000", b.url)
-    cfg = replace(Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": write(tmp_path, text), "LB_CLUSTER_STATE": str(tmp_path / "c.json")}),
+    text = head_at(PARALLEL, a.url).replace("http://198.51.100.20:8000", b.url)
+    cfg = replace(Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": write(tmp_path, text), "LB_SERVER_STATE": str(tmp_path / "c.json")}),
                   listen_host="127.0.0.1", listen_port=0, connect_timeout_s=2.0, first_byte_timeout_s=10.0,
                   broker_enabled=False)
     hub = Hub(cfg)
     for name, head, model in (("pair", a, "A"), ("gui", b, "B")):
         hub.update_backend(head.url, live=True, served_models=(model,), max_model_len=4096, depth_known=True)
         hub.set_cluster({**hub.cluster_views[name], **HELD, "state": "running"}, name)
-    proxy = Proxy(cfg, hub)
+    from vllm_lb.cluster_run import ClusterRun
+    # A run, for its lock: every route change is saved to the fleet file under ClusterRun.lock (fleet_store.py).
+    proxy = Proxy(cfg, hub, run=ClusterRun(cfg, hub, None))
     proxy.start()
 
     def post(model, headers=None):

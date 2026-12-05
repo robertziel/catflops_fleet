@@ -86,7 +86,7 @@ ok(/@media \(prefers-reduced-motion: reduce\) \{ \.graph-glide \{ animation: non
 ok(opened.length === 1 && opened[0].url === '/lb/stream', 'the page opens /lb/stream at load', opened.map((e) => e.url));
 ok(!timers.some(([, ms]) => ms === 3000), 'and polls nothing on an interval');
 const es = opened[0];
-const STATUS = { now: 1, config: { probe_interval_s: 1, tick_s: 1 }, backends: [], clusters: {}, hardware: {},
+const STATUS = { now: 1, config: { probe_interval_s: 1, tick_s: 1 }, backends: [], servers: {}, hardware: {},
                  queue: { inflight: [], recent: [] } };
 let drew = 0;
 try { es.emit('status', STATUS); drew++; } catch (e) { /* the render may need more of a status than this */ }

@@ -1,0 +1,183 @@
+/* THE FLEET BOARD (fleet_board.js): one compact card, the PHONE layout at every width — a wide
+   screen centres it and never stretches it (operator, 2026-12-03: "board-phone-idle.png better view").
+
+   Every colour is one of the panel's tokens (gateway.css; each style re-values them, so the board follows Vibe,
+   Clean, Mono, Glass light and dark, Terminal) — the ROLES: --accent "you can act here" (a lit box, a chosen place,
+   the primary button, the focus ring, the open element) and nothing else is blue; --ok serving; --warn in progress,
+   a box above 85 %, "not used"; --bad failed, refused, Remove. The only new colour tokens are --lb-0..3 (gateway.css): one
+   hue per load balancer, the panel's own violet / teal / pink / ochre. The type scale is --fb-fs-* (below).
+
+   Every class is fb-prefixed: the panel's sheets style .btn, .pop, .badge … and the board must not inherit them. */
+
+/* The board's type scale and its sheet's corner: tokens (test_style_tokens), so a style may re-value the HTML parts.
+   The SVG's text sizes (--fb-fs-svg*) are also the sizes fleet_board.js measures a label at (FB_TS: 12.5 a name,
+   12 words and figures) to fit and cut it — change them there in the same edit. Nothing on the board is under 12 px
+   (design review: phone text measured 10.8 px). */
+:root { --fb-fs-body: 13px; --fb-fs-head: 14px; --fb-fs-small: 12px; --fb-fs-bar: 12.5px; --fb-fs-tiny: 11px;
+  --fb-fs-title: 15px; --fb-fs-close: 18px; --fb-fs-svg: 12px; --fb-fs-svg-name: 12.5px; --fb-fs-svg-fig: 12px;
+  --fb-radius-sheet: 16px; }
+
+.fb { position: relative; max-width: 420px; margin: 8px auto 12px; background: var(--panel); border: 1px solid var(--line);
+  border-radius: var(--radius-card); color: var(--ink); font-size: var(--fb-fs-body); line-height: 1.35; }
+.fb[hidden], .fb [hidden] { display: none !important; }
+.fb button, .fb select, .fb input { font: inherit; color: inherit; }
+.fb-head { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 8px 0 12px; }
+.fb-head h2 { margin: 0; font-size: var(--fb-fs-head); font-weight: 600; }
+.fb-sum { flex: 1; min-width: 0; color: var(--ink-faint); font-size: var(--fb-fs-small); white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.fb-btn { border: 1px solid var(--line-strong); background: var(--panel); border-radius: var(--radius-pill); padding: 5px 12px;
+  cursor: pointer; font-weight: 500; min-height: 30px; white-space: nowrap; }
+.fb-btn:hover { border-color: var(--ink-faint); }
+.fb-btn.fb-pri { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+.fb-btn.fb-danger { color: var(--bad); }
+.fb-btn[disabled] { opacity: .45; cursor: not-allowed; }
+.fb-btn:focus-visible, .fb select:focus-visible, .fb input:focus-visible, .fb-pk-row:focus-visible, .fb-x:focus-visible,
+.fb-mini:focus-visible, .fb-seg button:focus-visible, .fb-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.fb-stage { padding: 0 6px; }
+.fb-net { display: block; width: 100%; user-select: none; -webkit-user-select: none; font-family: inherit; overflow: visible; }
+.fb-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-height: 40px; padding: 5px 8px 5px 12px;
+  border-top: 1px solid var(--line); font-size: var(--fb-fs-bar); }
+.fb-msg { flex: 1 1 180px; min-width: 0; color: var(--ink-dim); overflow-wrap: anywhere; }
+.fb-msg b { color: var(--ink); font-weight: 600; }
+.fb-hint { color: var(--ink-faint); }
+.fb-bad, .fb-t-bad { color: var(--bad); }
+.fb-on { flex: 1; color: var(--ink-faint); display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+/* the drop ASKS which load balancer (two or more of its task, none named): the question on its own line, the picker under it */
+.fb-bar select, .fb-pop select { border: 1px solid var(--line-strong); background: var(--panel); border-radius: var(--radius-box);
+  padding: 4px 6px; min-height: 30px; max-width: 150px; }
+.fb-seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: var(--radius-pill); overflow: hidden; }
+.fb-seg button { border: 0; background: transparent; padding: 4px 10px; cursor: pointer; min-height: 30px; }
+.fb-seg button[aria-pressed="true"] { background: var(--ink); color: var(--panel); }
+.fb-fail { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 14px 12px; border-top: 1px solid var(--line); }
+.fb-fail span { flex: 1 1 200px; overflow-wrap: anywhere; }
+
+/* ── the network's marks ─────────────────────────────────────────────────────────────────────────────────── */
+.fb-net text { fill: var(--ink); font-size: var(--fb-fs-svg); font-weight: 500; pointer-events: none; }
+.fb-net .fb-t-name { font-weight: 600; font-size: var(--fb-fs-svg-name); }
+.fb-net .fb-t-faint { fill: var(--ink-faint); font-weight: 400; }
+.fb-net .fb-t-fig { fill: var(--ink-dim); font-variant-numeric: tabular-nums; font-size: var(--fb-fs-svg-fig); }
+.fb-net .fb-t-bad { fill: var(--bad); font-weight: 600; }
+.fb-net .fb-t-why { fill: var(--ink-dim); font-weight: 400; font-size: var(--fb-fs-svg-fig); }
+.fb-net [tabindex], .fb-net .fb-ghost { cursor: pointer; outline: none; }
+.fb-band { fill: var(--panel-2); }
+.fb-bx { fill: var(--panel); stroke: var(--line-strong); stroke-width: 1; }
+.fb-strip .fb-bx { fill: var(--panel-2); stroke: var(--line); }
+.fb-down .fb-bx { stroke: var(--bad); stroke-dasharray: 4 3; }
+.fb-meter-bg { fill: var(--line); }
+.fb-meter { fill: var(--ink-faint); }
+.fb-meter.fb-hot { fill: var(--warn); }
+.fb-cable { stroke: var(--line-strong); stroke-width: 2; stroke-dasharray: .1 5; stroke-linecap: round; fill: none; }
+.fb-link { stroke: var(--ink-dim); stroke-width: 2; stroke-linecap: round; }
+.fb-port { fill: var(--ink-dim); }
+.fb-wire { fill: none; stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round; }
+.fb-wire.fb-preview { stroke-dasharray: 4 3; }
+.fb-lbp .fb-pl { fill: var(--panel); stroke-width: 1.5; }
+.fb-sv .fb-pl { fill: var(--panel-2); stroke: var(--line-strong); stroke-width: 1; }
+.fb-strip-sv .fb-pl { fill: var(--panel); }
+.fb-sv.fb-st-stopped .fb-pl, .fb-sv.fb-st-unknown .fb-pl { fill: var(--panel); stroke-dasharray: 3 3; }
+.fb-sv.fb-st-stopped text { fill: var(--ink-faint); }
+.fb-sv.fb-st-failed .fb-pl { stroke: var(--bad); }
+.fb-sv.fb-st-failed .fb-t-fig { fill: var(--bad); font-weight: 700; }
+.fb-sv.fb-st-busy .fb-pl { stroke: var(--warn); }
+.fb-sv.fb-st-removing { opacity: .5; }
+.fb-sv .fb-prog { fill: var(--warn); opacity: .2; }
+.fb-net .fb-unused { fill: var(--warn); }
+/* one of a model's replicas (servers of one model ref, fleet_board.js fbReplicas): a ×n chip on the pill's corner —
+   neutral ink, not --accent: it says how many, it is not a place to act */
+.fb-net .fb-rep rect { fill: var(--ink); }
+.fb-net .fb-t-rep { fill: var(--panel); font-weight: 700; font-size: var(--fb-fs-svg-fig); }
+.fb-ic-ok { fill: var(--ok); }
+.fb-ic-off { fill: none; stroke: var(--ink-faint); stroke-width: 1.5; }
+.fb-ic-bad { fill: var(--bad); }
+.fb-ic-spin { fill: none; stroke: var(--warn); stroke-width: 2; stroke-dasharray: 7 21; stroke-linecap: round;
+  transform-box: fill-box; transform-origin: center; animation: fb-spin 1s linear infinite; }
+.fb-ic-wait { fill: none; stroke: var(--warn); stroke-width: 1.5; stroke-dasharray: 2 2; }
+@keyframes fb-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .fb-ic-spin { animation: none; } }
+.fb-hit { fill: transparent; stroke: none; }
+.fb-ring { fill: none; stroke: none; pointer-events: none; }
+/* the open element and the focused mark: the accent on the mark's own shape */
+.fb-sel > .fb-pl, .fb-face.fb-sel > .fb-bx { stroke: var(--accent) !important; stroke-width: 2 !important; stroke-dasharray: none !important; }
+.fb-net [tabindex]:focus-visible > .fb-pl, .fb-net [tabindex]:focus-visible > .fb-ring,
+.fb-net [tabindex]:focus-visible > .fb-lhit { stroke: var(--accent); stroke-width: 2.5; stroke-dasharray: none; }
+.fb-dim { opacity: .28; }
+/* placing a model */
+.fb-face.fb-lit > .fb-bx { stroke: var(--accent); stroke-width: 1.5; fill: color-mix(in srgb, var(--accent) 6%, var(--panel)); }
+.fb-face.fb-picked > .fb-bx { stroke-width: 2.5; }
+.fb-face.fb-off > .fb-bx { stroke-dasharray: 3 3; }
+.fb-fade { opacity: .4; }
+.fb-ghost .fb-pl { fill: transparent; stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 4 3; }
+.fb-net .fb-ghost text { fill: var(--accent); font-weight: 600; }
+.fb-ghost.fb-on .fb-pl { fill: var(--accent); stroke-dasharray: none; }
+.fb-net .fb-ghost.fb-on text { fill: var(--panel); }
+.fb-lbp.fb-lit .fb-pl { stroke-width: 2.5; }
+.fb-lbp.fb-chosen .fb-pl { fill: color-mix(in srgb, currentColor 16%, var(--panel)); }
+
+/* ── details popover / bottom sheet, the model picker ────────────────────────────────────────────────────── */
+.fb-pop, .fb-picker { position: absolute; z-index: 40; width: 300px; max-width: calc(100vw - 12px); background: var(--panel);
+  border: 1px solid var(--line); border-radius: var(--radius-card); box-shadow: 0 1px 2px rgba(var(--shade-rgb), .08), 0 8px 28px rgba(var(--shade-rgb), .18);
+  padding: 12px; text-align: left; }
+.fb-picker { width: 330px; padding: 6px; max-height: 70vh; overflow: auto; }
+.fb-scrim { position: fixed; inset: 0; background: var(--scrim-sheet); z-index: 35; }
+.fb-sheet { position: fixed !important; left: 0 !important; right: 0; bottom: 0; top: auto !important; width: auto !important;
+  max-width: none; border-radius: var(--fb-radius-sheet) var(--fb-radius-sheet) 0 0; max-height: 78vh; overflow: auto;
+  padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+.fb-pop h3 { margin: 0; font-size: var(--fb-fs-title); font-weight: 600; display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* the head: the name keeps its width (a name longer than the head breaks where it must); the state badge gives way,
+   cut with an ellipsis — its whole sentence is the "Right now" line below; the kind never breaks */
+.fb-ttl { flex: 0 1 auto; min-width: 3ch; overflow-wrap: anywhere; }
+.fb-pop h3 .fb-badge { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fb-kind { color: var(--ink-faint); font-size: var(--fb-fs-tiny); font-weight: 400; white-space: nowrap; }
+.fb-x { margin-left: auto; border: 0; background: transparent; font-size: var(--fb-fs-close); line-height: 1; cursor: pointer;
+  color: var(--ink-faint); width: 30px; height: 30px; border-radius: var(--radius-pill); flex: none; }
+.fb-badge { font-size: var(--fb-fs-tiny); font-weight: 600; border-radius: var(--radius-pill); padding: 1px 8px;
+  background: color-mix(in srgb, currentColor 13%, transparent); }
+.fb-b-ok { color: var(--ok); }
+.fb-b-warn { color: var(--warn); }
+.fb-b-bad { color: var(--bad); }
+.fb-b-off { color: var(--ink-faint); }
+.fb-pop dl { display: grid; grid-template-columns: auto 1fr; gap: 5px 12px; margin: 10px 0 0; }
+.fb-pop dt { color: var(--ink-faint); }
+.fb-pop dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.fb-note { margin: 10px 0 0; color: var(--ink-dim); font-size: var(--fb-fs-small); overflow-wrap: anywhere; }
+.fb-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.fb-pop ol { margin: 6px 0 0; padding: 0; list-style: none; }
+.fb-pop ol li { display: flex; align-items: center; gap: 6px; padding: 3px 0; border-top: 1px solid var(--line); }
+.fb-pop ol li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fb-pop ol li small { color: var(--ink-faint); }
+/* a model's replicas: each one's box, port and state on its own line under its name, never cut */
+.fb-pop ol.fb-reps li span { white-space: normal; }
+.fb-pop ol.fb-reps li small { display: block; }
+.fb-mini { border: 1px solid var(--line-strong); background: transparent; border-radius: var(--radius-box); min-width: 30px; height: 30px; cursor: pointer; }
+.fb-mini[disabled] { opacity: .4; cursor: default; }
+.fb-pop input[type="text"] { width: 100%; border: 1px solid var(--line-strong); background: var(--panel); border-radius: var(--radius-box);
+  padding: 4px 7px; min-height: 30px; }
+.fb-pop details { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+.fb-pop summary { cursor: pointer; color: var(--ink-dim); }
+.fb-pop code { font-size: var(--fb-fs-small); background: var(--panel-2); padding: 1px 5px; border-radius: var(--radius-badge); overflow-wrap: anywhere; }
+.fb-pk-head { display: flex; align-items: center; padding: 4px 4px 4px 8px; font-weight: 600; }
+.fb-pk-head small { font-weight: 400; color: var(--ink-faint); margin-left: 6px; }
+.fb-pk-group { padding: 8px 8px 2px; color: var(--ink-faint); font-size: var(--fb-fs-tiny); }
+.fb-pk-row { display: grid; grid-template-columns: 1fr auto; gap: 0 10px; width: 100%; text-align: left; border: 0;
+  background: transparent; border-radius: var(--radius-band); padding: 6px 8px; cursor: pointer; min-height: 44px; }
+.fb-pk-row:hover { background: var(--panel-2); }
+.fb-nm { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.fb-sz { color: var(--ink-dim); font-variant-numeric: tabular-nums; }
+.fb-why { grid-column: 1 / 3; color: var(--ok); font-size: var(--fb-fs-small); display: -webkit-box; -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.fb-pk-row[aria-disabled="true"] { cursor: default; }
+.fb-pk-row[aria-disabled="true"] .fb-nm, .fb-pk-row[aria-disabled="true"] .fb-sz { color: var(--ink-faint); font-weight: 500; }
+.fb-pk-row[aria-disabled="true"] .fb-why { color: var(--ink-dim); }
+/* NOT AVAILABLE: a tag with a lock (not a weight change alone), the cause's label, "why"; the whole sentence below,
+   never clamped — it is what the operator opened (or, for a kind the board does not label, all there is) */
+.fb-tag { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; margin-right: 2px; border-radius: var(--radius-pill);
+  border: 1px solid var(--line-strong); color: var(--ink-dim); font-size: var(--fb-fs-tiny); font-weight: 600; vertical-align: 1px; }
+.fb-lock { width: 9px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.4; }
+.fb-more { margin-left: 6px; color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.fb-why-full { grid-column: 1 / 3; margin-top: 3px; color: var(--ink-dim); font-size: var(--fb-fs-small); overflow-wrap: anywhere; }
+/* a refused Start in the bar: one line, "why" and a folder link as plain links; the whole words on their own line */
+.fb-link { border: 0; background: transparent; padding: 2px 4px; color: var(--accent); cursor: pointer; font: inherit;
+  text-decoration: underline; text-underline-offset: 2px; min-height: 30px; }
+.fb-full { display: block; margin-top: 2px; color: var(--bad); overflow-wrap: anywhere; }
+.fb-not-here { margin: 4px 0 8px; color: var(--ink); }
+@media (max-width: 440px) { .fb { margin-left: 0; margin-right: 0; } }

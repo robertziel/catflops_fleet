@@ -71,5 +71,5 @@ def test_the_probe_sets_depth_known_off_a_transcription_scrape():
     def get(url, timeout):
         return {"/health": (200, b"{}"), "/v1/models": (200, MODELS), "/metrics": (200, BUSY.encode())}[
             url[url.index("/", 8):]]
-    fields = probe_backend(Backend(url="http://node:8000", kind=CLUSTER), Config(probe_timeout_s=0.5), now=0.0, get=get)
+    fields = probe_backend(Backend(url="http://node:8000", kind=CLUSTER), Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", probe_timeout_s=0.5), now=0.0, get=get)
     assert fields["depth_known"] is True and fields["running"] == 4 and fields["last_error"] == ""

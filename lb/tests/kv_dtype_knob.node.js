@@ -217,7 +217,7 @@ const local = (over) => Object.assign({ configured: true,
   choices: [choice(TWIN, true), choice(ORIGINAL, false)], fit: { fit: null, refused: '' }, loading: {},
   store_error: '', ram_tier: { max_gib: null, refused: 'no bound' },
   kv_cache_dtypes: { [TWIN]: VLLM_5090, [ORIGINAL]: VLLM_5090 }, engines: { vllm: ENGINE_DECLS['vllm/chat'] } }, over || {});
-const statusOf = (cluster) => ({ now: 2, cluster, backends: [], leases: [], hardware: {}, broker: { enabled: false },
+const statusOf = (cluster) => ({ now: 2, server: cluster, backends: [], leases: [], hardware: {}, broker: { enabled: false },
   config: {}, models: { cluster: [ROW], classic: [] } });
 
 // 6. The 5090 node: "engine auto" first, nvfp4 OPEN on sm_120, fp4_mx_block16 disabled; the note says what the node runs.

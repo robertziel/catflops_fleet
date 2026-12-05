@@ -20,6 +20,10 @@ from vllm_lb.fleet import parse_fleet
 TWO_5090 = """
 panel:
   style: vibe
+gateway: {box: solo}
+memory_free: {ram_gib: 5, vram_gib: 0.5}
+box_groups:
+  solo: {boxes: [solo]}
 boxes:
   solo:
     hostname: solo-host
@@ -29,14 +33,15 @@ boxes:
       - {index: 0, type: rtx3090, serves: false}
       - {index: 1, type: rtx5090, serves: true}
       - {index: 2, type: rtx5090, serves: true}
-clusters: {}
-backends:
-  solo: {url: http://192.0.2.30:8000}
+servers:
+  solo-classic: {load_balancer: chat, control: broker, url: http://192.0.2.30:8000, boxes: [solo]}
+load_balancers:
+  chat: {port: none, task: chat, default: true, names: [], loose: [solo-classic]}
 """
 
 
 def _cluster(cards, boxes, link=None, ranks=None):
-    """A stand-in fleet Cluster: what `topology_of` reads (its ranks, serving cards, link)."""
+    """A stand-in fleet Server: what `topology_of` reads (its ranks, serving cards, link)."""
     from vllm_lb.fleet import Rank
     return type("C", (), {"ranks": tuple(Rank(b, None) for b in (ranks or boxes)), "serving_cards": tuple(cards),
                           "link": link})
@@ -46,7 +51,7 @@ def _cluster(cards, boxes, link=None, ranks=None):
 
 def test_the_reference_pair_is_tp_across_hosts_and_derives_exactly_the_facts_tp_rank_was_built_for():
     fleet = parse_fleet(PAIR, "fleet.yml")
-    topo = topology_of(fleet.clusters["pair"], fleet.boxes)
+    topo = topology_of(fleet.servers["pair"], fleet.boxes)
     assert isinstance(topo, TpAcrossHosts)
     for box in topo.boxes:
         assert topo.facts(box) == GB10_PAIR_FACTS
@@ -85,12 +90,17 @@ def test_only_the_ssh_control_is_run_by_an_executor_here():
 
 # ── the fleet file states the link ──────────────────────────────────────────────────────────────────
 
-def test_an_ssh_cluster_names_its_link():
+def test_an_ssh_server_reads_its_groups_link():
+    """The link is the box group's (one home): a two-box group states it, one its cards' types have run over."""
     with pytest.raises(ValueError, match="link"):
         parse_fleet(PAIR.replace("    link: roce\n", ""), "fleet.yml")
     with pytest.raises(ValueError, match="roce, ethernet"):
         parse_fleet(PAIR.replace("link: roce", "link: pcie"), "fleet.yml")
-    assert parse_fleet(PAIR.replace("link: roce", "link: ethernet"), "fleet.yml").clusters["pair"].link == "ethernet"
+    assert parse_fleet(PAIR, "fleet.yml").servers["pair"].link == "roce"
+    # a GB10 has run over roce only (hardware/types/gb10.yml `links`): ethernet is refused naming the type's source
+    with pytest.raises(ValueError, match="gb10 has run over roce"):
+        parse_fleet(PAIR.replace("link: roce", "link: ethernet").replace(
+            "    roce: {hcas: [mlx_a, mlx_b], gid_index: 3}\n", ""), "fleet.yml")
 
 
 # ── tp-rank honours each fact, and refuses a missing one ────────────────────────────────────────────

@@ -557,7 +557,7 @@ class KvAuto:
     refusal: str = ""
 
     def view(self) -> dict:
-        """`auto` in GET /lb/cluster/estimate — what a Start at `auto` would pin NOW, and each box's share."""
+        """`auto` in GET /lb/servers/<name>/estimate — what a Start at `auto` would pin NOW, and each box's share."""
         return {"kv_cache_memory": self.kv_cache_memory, "baseline": self.baseline, "binding": self.binding,
                 "refusal": self.refusal, "boxes": [b.view() for b in self.boxes]}
 

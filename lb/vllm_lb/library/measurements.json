@@ -1,5 +1,5 @@
 {
-  "about": "THE MEASUREMENTS (vllm_lb/catalog.py `document`): each model's memory footprint, engine memory, tuned start input and per-rank overhead, each as measured — keyed by what it was measured ON, `covers` (engine × accelerator × TP). A cluster launch on a target no measurement covers is REFUSED ('not measured on …') unless the operator explicitly starts it sized by the estimate.",
+  "about": "THE MEASUREMENTS (vllm_lb/catalog.py `document`): each model's memory footprint, engine memory and per-rank overhead, each as measured (the tuned start input is a recipe target's settings since 2026-12-03: library/recipes/<model-id>/recipe.yml) — keyed by what it was measured ON, `covers` (engine × accelerator × TP). A cluster launch on a target no measurement covers is REFUSED ('not measured on …') unless the operator explicitly starts it sized by the estimate.",
   "measurements": [
     {
       "model": "qwen3.8-flash-next-hibrid48",
@@ -33,13 +33,6 @@
       },
       "launch": {
         "cluster": {
-          "tuned": {
-            "max_num_seqs": 6,
-            "max_model_len": 262144,
-            "max_num_batched_tokens": 4096,
-            "num_speculative_tokens": 4,
-            "source": "OPERATOR'S CHOICE 2026-10-05, from the Flash-Next sweep. BUDGET 4,096: generation 99 ran it at 135.6 gen tok/s over 889 requests against generation 97's 112.0 at 8,192 and generations 101-102's 51.4 and 117.0 at 2,048 (lb/state/perf/perf-2026-10-01.jsonl, perf-2026-10-02.jsonl). DEPTH 4: the winner of the one claude-bench set where depths are comparable, P1-s16-b8k-sp4 at 145.2 gen tok/s against sp2's 119.0 (worklog/bench/claude/P1-*-summary.json, real Claude Code sessions). SEATS 6: what the 28 GB pin itself holds at 262,144 - vLLM's own 'Maximum concurrency 6.52x' line (cluster_defaults.py) - chosen over the 147.5 tok/s measured at 24 seats (P2-s24-b8k-sp3; perf generation 90's 147.4) because 24 seats REST at 1.7 GiB free with no traffic (generation 90), inside the 0.8-4.2 GiB band that hung both GB10 boxes, which is why worklog/bench/claude/queue.txt deferred every seqs-24 row. The throughput at 6 seats is not measured on this workload: it is the memory-safe seat count, and the operator's call."
-          },
           "overhead_gib": {
             "head": 12.66,
             "worker": 7.16
@@ -70,13 +63,6 @@
       },
       "launch": {
         "cluster": {
-          "tuned": {
-            "max_num_seqs": 16,
-            "max_model_len": 262144,
-            "max_num_batched_tokens": 4096,
-            "num_speculative_tokens": 4,
-            "source": "MEASURED, 2026-10-05: a four-point sweep of 15-minute deep-research swarms on this profile. gen tok/s over each generation's own perf window: 6 seats/131,072 = 67.4 (400 s, 62 requests); 6/262,144 = 49.0 (891 s, 65); 16/262,144 = 96.2 (920 s, 109); 32/262,144 = 88.8 (893 s, 95). SIXTEEN WINS AND THE FULL 262,144 CONTEXT IS FREE: 16 seats at full context beat 6 seats at HALF context by 43%, so the 27% that looked like a context cost at 6 seats was the pair being decode-starved, not the context. THIRTY-TWO IS WORSE by 7.7%, and the KV pool says why: every seat costs ten GDN slots, so the pool fell from 1,720,000 tokens at 6 seats to 1,482,304 at 16 to 1,140,288 at 32 - at 32 it backs 4.35 requests of full context, so the extra seats buy queueing while taking memory from the cache that would have served them. The next lever is the POOL, not the seat count: mem_fraction_static 0.74 leaves about 24 GB free a box and raising it is untested. Peak 64/66 C at 32 seats, nowhere near the 83-85 C the community 2x-box recipe soaks at. DEPTH 0 IS NOT A TUNING RESULT: the profile keeps its nextn speculative_config because the drafter really is in the checkpoint, but it cannot load on either image - the MTP module allocates its MoE experts at full hidden size while the loader hands it the TP shard, and the start dies in eagle_worker_v2 on a 2560-against-1280 size mismatch (generation 149). Every number here was measured without it, so a default start must be too. Restore the depth when the drafter loads. BUDGET 4,096 is carried from the vLLM profile of these weights and was NOT swept here - it is the one number in this block nobody has measured on SGLang."
-          },
           "overhead_gib": {
             "head": 23.7,
             "worker": 22.7
@@ -105,11 +91,6 @@
       },
       "launch": {
         "cluster": {
-          "tuned": {
-            "max_num_seqs": 6,
-            "max_model_len": 262144,
-            "source": "NOT A BENCH: the figures the LB's former compose defaults gave this row until 2026-10-29 - 6 seats = the default row's (qwen3.8-flash-next-hibrid48) 28 GB pool rule at 262,144 (LB_CLUSTER_MAX_NUM_SEQS unset), 262,144 = LB_CLUSTER_MAX_MODEL_LEN's compose default - written into the row when those settings were retired so the row states what it is offered (a Start of it launched at exactly these before). Replace with a measured sweep."
-          },
           "overhead_gib": {
             "head": 6.6,
             "worker": 4.6
@@ -138,11 +119,6 @@
       },
       "launch": {
         "cluster": {
-          "tuned": {
-            "max_num_seqs": 6,
-            "max_model_len": 262144,
-            "source": "NOT A BENCH: the figures the LB's former compose defaults gave this row until 2026-10-29 - 6 seats = the default row's (qwen3.8-flash-next-hibrid48) 28 GB pool rule at 262,144 (LB_CLUSTER_MAX_NUM_SEQS unset), 262,144 = LB_CLUSTER_MAX_MODEL_LEN's compose default - written into the row when those settings were retired so the row states what it is offered (a Start of it launched at exactly these before). Replace with a measured sweep."
-          },
           "overhead_gib": {
             "head": 4.6,
             "worker": 4.6
@@ -200,11 +176,6 @@
       },
       "launch": {
         "cluster": {
-          "tuned": {
-            "max_num_seqs": 6,
-            "max_model_len": 262144,
-            "source": "NOT A BENCH: the figures the LB's former compose defaults gave this row until 2026-10-29 - 6 seats = the default row's (qwen3.8-flash-next-hibrid48) 28 GB pool rule at 262,144 (LB_CLUSTER_MAX_NUM_SEQS unset), 262,144 = LB_CLUSTER_MAX_MODEL_LEN's compose default - written into the row when those settings were retired so the row states what it is offered (a Start of it launched at exactly these before). Replace with a measured sweep."
-          },
           "overhead_gib": {
             "head": 14.8,
             "worker": 11.3
@@ -242,11 +213,6 @@
       },
       "launch": {
         "cluster": {
-          "tuned": {
-            "max_num_seqs": 6,
-            "max_model_len": 262144,
-            "source": "NOT A BENCH: the figures the LB's former compose defaults gave this row until 2026-10-29 - 6 seats = the default row's (qwen3.8-flash-next-hibrid48) 28 GB pool rule at 262,144 (LB_CLUSTER_MAX_NUM_SEQS unset), 262,144 = LB_CLUSTER_MAX_MODEL_LEN's compose default - written into the row when those settings were retired so the row states what it is offered (a Start of it launched at exactly these before). Replace with a measured sweep."
-          },
           "overhead_gib": {
             "head": 14.8,
             "worker": 11.3
@@ -277,13 +243,6 @@
       },
       "launch": {
         "cluster": {
-          "tuned": {
-            "max_num_seqs": 32,
-            "max_model_len": 262144,
-            "max_num_batched_tokens": 2048,
-            "num_speculative_tokens": 4,
-            "source": "GENERATION 137, 2026-10-03 20:26Z to 2026-10-04 18:51Z - the longest run this pair has had: 98.4 gen tok/s over 13,210 finished requests and 1,346 spans at 32 seats, a 2,048-token prefill budget and DFlash2 K=4 (lb/state/perf/perf-2026-10-03.jsonl, perf-2026-10-04.jsonl; generation 136, the same config, 84.1 over 4,883). THE BUDGET IS THE POINT: engine_args.chunked_prefill_size used to say 8,192, which no generation since 135 had run - this block replaces it as the one place the budget is stated, and at 8,192 generation 132 measured 119.8 tok/s over only 301 requests in 35 spans - a short window whose bottleneck audit shows prefill-first scheduling freezing all 30 streams for the whole of a multi-chunk prompt (131k cold = 16 chunks = ~55 s; worklog/sglang-bottleneck-2026-10-03.md). 2,048 is what ran a day without that, and it is this profile's measured default until a longer A/B says otherwise."
-          },
           "overhead_gib": {
             "head": 23.7,
             "worker": 22.7
@@ -312,13 +271,6 @@
       },
       "launch": {
         "cluster": {
-          "tuned": {
-            "max_num_seqs": 8,
-            "max_model_len": 262144,
-            "max_num_batched_tokens": 4096,
-            "num_speculative_tokens": 4,
-            "source": "NOT MEASURED ON THIS PAIR — Classmethod's 2x DGX Spark run of this checkpoint (dev.classmethod.jp/en/articles/dgx-spark-2node-glm-5-3-flash-nvfp4-vllm, 2026-09-02; himorishige/glm53-flash-2x-dgx-spark-recipe @9993555 docs/measurements.md): the shared 8-slot profile at 262,144 with MTP 4 drafts, 76.2 gen tok/s at 8 concurrent (57.7 at 4); MTP 3 is the single-stream best (26.5 tok/s at 2 slots). MiaAI-Lab's multimodal launch (README @aed98a1, MTP 4, 8 seats): 23-30 tok/s at 1 stream, 72 tok/s in all at 8. BUDGET 4,096: 8,192 OOMed the GB10 driver (docs/pitfalls.md). Replace with this pair's own minutes after its first start."
-          },
           "overhead_gib": {
             "head": 4.3,
             "worker": 4.3
@@ -347,13 +299,6 @@
       },
       "launch": {
         "cluster": {
-          "tuned": {
-            "max_num_seqs": 8,
-            "max_model_len": 131072,
-            "max_num_batched_tokens": 8192,
-            "num_speculative_tokens": 0,
-            "source": "DEPTH 0 IS NOT A TUNING RESULT: nvidia's NVFP4 build stores the DSpark drafter's experts as MXFP4 (mtp.*.ffn.experts.*.scale F8_E8M0 [2048, 128], per 32) while this vLLM gives every RoutedExperts layer, mtp included, ModelOptNvFp4FusedMoE (models/deepseek_v4/quant_config.py get_quant_method: NVFP4 scales F8_E4M3 per 16), so the drafter cannot load (generation 233: b12x 'strided dtype conversion: mtp.0.ffn.experts.0.w1.scale'); nvidia's card did not validate speculative decoding on this build. The profile keeps its dspark speculative_config because the drafter is in the checkpoint; restore the depth (eugr's recipe: 5 = dspark_block_size) when it loads. MEASURED 2026-10-24, generation 235: 28.8 gen tok/s at 1 stream with thinking off (1,107 tokens in 38.5 s). Seats 8 and budget 8,192 are eugr/spark-vllm-docker @0bdc9c94 recipes/deepseek-v4-flash-0731.yaml's, not swept here; at a 10e9 pin the pool backs 181,777 tokens, so 8 seats share it. CONTEXT 131,072: the operator's cap (2026-10-13)."
-          },
           "overhead_gib": {
             "head": 13.4,
             "worker": 13.4
@@ -492,6 +437,22 @@
         "gib": 28.0,
         "max_num_seqs": 8,
         "source": "measured 2026-12-01 on two GB10s, ghcr.io/miaai-lab/qwen3.8-27b-dgx-spark-tensorfold v0.6.0-fb91a0019fdc (TensorFold 0.6.0 + the recipe's five patches), the NVFP4 uncensored checkpoint without its 32 unused k_scale/v_scale tensors, DFlash2 drafter, 8 streams, 131,072 context, FP8 KV, pinned pools of 62 and 56 GiB: the engine's own start estimate asks 89.99 GiB at the 62 GiB pool and 83.99 GiB at the 56 GiB one - 28.0 GiB beside the pool on both, and it refuses a start that does not fit that. Under 8 concurrent ~50k-token prompts on each box nvidia-smi used_memory peaked at 84,375 MiB and 78,235 MiB, 20.4 GiB beside the pool (the prompts had not all ended when sampling stopped); the estimate, not the peak, is kept because the engine refuses what does not fit it"
+      }
+    },
+    {
+      "model": "inkling-2-mini-tensorfold-nvfp4",
+      "covers": [
+        {
+          "engine": "tensorfold",
+          "accelerator": "nvidia-sm121",
+          "tp": 1
+        }
+      ],
+      "covers_source": "the engine_memory source below names the run it was measured on",
+      "engine_memory": {
+        "gib": 26.0,
+        "max_num_seqs": 8,
+        "source": "measured 2026-12-04 on one GB10 of this fleet (box-a), tensorfold-inkling2:c4-dc2ca8a-1cc8894236e5-fleet.1 (TensorFold 1.3.2, images/tensorfold.yml inkling2), thinkingmachines/Inkling-2-Mini @ 7a67ae23 + incoai/Inkling-2-Mini-DFlash2 @ 4f9088ea, vision on, thinking on, fp8 KV, 8 streams at a 262,144-token window, the image's 9 GiB reserve: the engine's start line states the model at 64.37 GiB with 8 streams of 4.91 GiB each (39.28 GiB) — 25.09 GiB beside them (17.40 GiB weights, 0.59 vision, 1.52 + 8 x 0.04 drafter, the rest its workspace). Under 8 concurrent 7,215-token prompts each generating 1,500 tokens (all 200) /health memory.peak was 70,040,171,432 B = 65.23 GiB and nvidia-smi used_memory peaked at 66,827 MiB = 65.26 GiB, so 25.95 GiB beside the 39.28 GiB of streams; kept as 26.0, the peak rounded up. NOT counted: the engine's prompt cache, which it sizes at start from the memory left above its reserve (16.0 GiB on an idle box here, 0 B filled during this run) — on a shared box it takes free memory, never more than was free when it started"
       }
     }
   ]

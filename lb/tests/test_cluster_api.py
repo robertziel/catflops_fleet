@@ -1,4 +1,4 @@
-"""The page's contract: the switch (`POST /lb/cluster`) and what `/lb/status` says about it."""
+"""The page's contract: the switch (`POST /lb/servers/pair`) and what `/lb/status` says about it."""
 from __future__ import annotations
 
 import http.client
@@ -39,7 +39,7 @@ def served(tmp_path):
     started: list[Proxy] = []
 
     def make(*, configured: bool = True, hub_setup=None, catalog=None):
-        cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", "http://127.0.0.1:9"),),
+        cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", "http://127.0.0.1:9"),),
                      listen_host="127.0.0.1", listen_port=0,
                      cluster_name="pair", cluster_hosts=parse_hosts(HOSTS) if configured else (),
                      cluster_url="http://127.0.0.1:8100" if configured else "",
@@ -69,7 +69,7 @@ def call(proxy: Proxy, method: str, path: str, body=None) -> tuple[int, dict]:
 
 def test_start_is_accepted_and_written_as_the_desired_state(served):
     cfg, proxy = served()
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "max_num_seqs": 8, "max_model_len": 65536})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "max_num_seqs": 8, "max_model_len": 65536})
     assert status == 202
     assert body["desired"] == {"mode": "cluster", "generation": 1, "max_num_seqs": 8, "max_model_len": 65536,
                                "model_choice": "qwen3.8-flash-next-hibrid48",
@@ -91,8 +91,8 @@ def test_start_is_accepted_and_written_as_the_desired_state(served):
 
 def test_stop_is_accepted(served):
     _, proxy = served()
-    call(proxy, "POST", "/lb/cluster", {"enabled": True})
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": False})
+    call(proxy, "POST", "/lb/servers/pair", {"enabled": True})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": False})
     assert status == 202 and body["desired"]["mode"] == "classic"
 
 
@@ -100,16 +100,16 @@ def test_stop_is_accepted(served):
                                   {"enabled": True, "max_num_seqs": True}])
 def test_a_malformed_switch_is_a_400(served, body):
     _, proxy = served()
-    status, _ = call(proxy, "POST", "/lb/cluster", body)
+    status, _ = call(proxy, "POST", "/lb/servers/pair", body)
     assert status == 400
 
 
 def test_a_refused_switch_is_a_409_with_the_reason(served):
     _, proxy = served()
-    call(proxy, "POST", "/lb/cluster", {"enabled": True, "max_num_seqs": 8})
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "max_num_seqs": 16})
+    call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "max_num_seqs": 8})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "max_num_seqs": 16})
     assert status == 409
-    assert body["error"]["type"] == "cluster_rejected" and "stop the cluster" in body["error"]["message"]
+    assert body["error"]["type"] == "server_rejected" and "stop the server" in body["error"]["message"]
 
 
 def test_the_switch_is_logged_with_who_asked(served, caplog):
@@ -121,7 +121,7 @@ def test_the_switch_is_logged_with_who_asked(served, caplog):
     caplog.set_level(logging.INFO, logger="vllm_lb.proxy")
     _, proxy = served()
     conn = http.client.HTTPConnection("127.0.0.1", proxy.port, timeout=10)
-    conn.request("POST", "/lb/cluster", body=json.dumps({"enabled": True}),
+    conn.request("POST", "/lb/servers/pair", body=json.dumps({"enabled": True}),
                  headers={"Content-Type": "application/json", "User-Agent": "operator-browser/1.0",
                           "X-Forwarded-For": "203.0.113.9"})
     assert conn.getresponse().status == 202
@@ -132,7 +132,7 @@ def test_the_switch_is_logged_with_who_asked(served, caplog):
 def test_a_start_names_the_model_choice_and_it_is_what_gets_written(served):
     """The operator CHOOSES; the switch records it, and the loop launches that and nothing else."""
     cfg, proxy = served()
-    status, body = call(proxy, "POST", "/lb/cluster",
+    status, body = call(proxy, "POST", "/lb/servers/pair",
                         {"enabled": True, "model_choice": DENSE, "max_num_seqs": 4})
     assert status == 202
     assert body["desired"]["model_choice"] == DENSE and body["desired"]["max_num_seqs"] == 4
@@ -141,43 +141,58 @@ def test_a_start_names_the_model_choice_and_it_is_what_gets_written(served):
 
 def test_a_start_without_a_model_choice_keeps_the_catalogs_default(served):
     _, proxy = served()
-    _, body = call(proxy, "POST", "/lb/cluster", {"enabled": True})
+    _, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True})
     assert body["desired"]["model_choice"] == FLASH
 
 
 def test_a_model_choice_the_catalog_cannot_launch_is_a_400_that_says_what_it_has(served):
     _, proxy = served()
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "model_choice": "gpt-5"})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "model_choice": "gpt-5"})
     assert status == 400 and body["error"]["type"] == "unknown_model_choice"
     assert FLASH in body["error"]["message"] and DENSE in body["error"]["message"]
 
 
+def test_a_start_of_a_server_with_no_model_yet_is_refused_in_the_operators_words(served):
+    """The board's Start of a server that never ran (no model stored, no default row): a 409 that names the server
+    and what to do first — never the validator's `unknown model_choice None … the catalog has: …`."""
+    class NoDefaultRow(ModelCatalog):
+        def default(self, mode):
+            return None
+    shipped = ModelCatalog.load()
+    _, proxy = served(catalog=NoDefaultRow(shipped.specs, cluster_roots=shipped.cluster_roots))
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True})
+    assert status == 409 and body["error"]["type"] == "no_model_to_start", body
+    assert body["error"]["message"] == "pair has no model to start yet: start one from a recipe on the Fleet board (+ Add recipe)"
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "model_choice": DENSE})
+    assert status == 202 and body["desired"]["model_choice"] == DENSE
+
+
 def test_a_classic_only_model_is_not_a_cluster_choice(served):
     _, proxy = served()
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "model_choice": NVFP4})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "model_choice": NVFP4})
     assert status == 400 and body["error"]["type"] == "unknown_model_choice"
 
 
 @pytest.mark.parametrize("value", [7, True, "", {"id": FLASH}])
 def test_a_model_choice_that_is_not_a_name_is_a_400(served, value):
     _, proxy = served()
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "model_choice": value})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "model_choice": value})
     assert status == 400 and body["error"]["type"] == "invalid_request"
 
 
 def test_changing_the_model_while_the_cluster_runs_is_refused_with_the_reason(served):
     _, proxy = served()
-    call(proxy, "POST", "/lb/cluster", {"enabled": True, "model_choice": FLASH})
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "model_choice": DENSE})
-    assert status == 409 and "stop the cluster" in body["error"]["message"]
+    call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "model_choice": FLASH})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "model_choice": DENSE})
+    assert status == 409 and "stop the server" in body["error"]["message"]
 
 
 def test_a_restart_is_accepted_while_the_cluster_runs_and_bumps_the_generation(served):
     """D1: the operator's "reload the pair at these settings" must not have to go through a Stop, which
     is what hands the GB10 boxes back to the fleet (worklog/vllm-cluster-handover.md)."""
     cfg, proxy = served()
-    call(proxy, "POST", "/lb/cluster", {"enabled": True, "max_num_seqs": 2})
-    status, body = call(proxy, "POST", "/lb/cluster",
+    call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "max_num_seqs": 2})
+    status, body = call(proxy, "POST", "/lb/servers/pair",
                         {"enabled": True, "restart": True, "max_num_seqs": 8})
     assert status == 202, body
     assert body["desired"]["mode"] == "cluster" and body["desired"]["generation"] == 2
@@ -188,15 +203,15 @@ def test_a_restart_is_accepted_while_the_cluster_runs_and_bumps_the_generation(s
 @pytest.mark.parametrize("value", ["yes", 1, None], ids=["a-word", "a-number", "null"])
 def test_a_restart_flag_that_is_not_a_boolean_is_a_400(served, value):
     _, proxy = served()
-    call(proxy, "POST", "/lb/cluster", {"enabled": True})
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "restart": value})
+    call(proxy, "POST", "/lb/servers/pair", {"enabled": True})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "restart": value})
     assert status == 400 and body["error"]["type"] == "invalid_request"
 
 
 def test_a_stop_never_needs_a_valid_choice(served):
     _, proxy = served()
-    call(proxy, "POST", "/lb/cluster", {"enabled": True})
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": False})
+    call(proxy, "POST", "/lb/servers/pair", {"enabled": True})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": False})
     assert status == 202 and body["desired"]["mode"] == "classic"
 
 
@@ -205,7 +220,7 @@ def test_the_switch_line_names_the_model_it_started(served, caplog):
 
     caplog.set_level(logging.INFO, logger="vllm_lb.proxy")
     _, proxy = served()
-    call(proxy, "POST", "/lb/cluster", {"enabled": True, "model_choice": DENSE})
+    call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "model_choice": DENSE})
     (line,) = [r.getMessage() for r in caplog.records if "cluster switch" in r.getMessage()]
     assert DENSE in line, line
 
@@ -245,7 +260,7 @@ def test_the_catalog_is_offered_even_where_no_cluster_is_configured(served):
 
 def test_an_estimate_with_sglangs_tier_and_no_buffer_named_is_refused_naming_the_rank(served):
     _, proxy = served(hub_setup=free_memory())
-    status, body = call(proxy, "GET", "/lb/cluster/estimate?model_choice=qwen3.8-27b-sglang-dflash2&kv_offload_gib=64")
+    status, body = call(proxy, "GET", "/lb/servers/pair/estimate?model_choice=qwen3.8-27b-sglang-dflash2&kv_offload_gib=64")
     assert status == 400 and "box-a" in str(body) and "kv_offload" in str(body), (status, body)
 
 
@@ -253,7 +268,7 @@ def test_the_estimate_sizes_a_selection_per_box_before_anything_is_started(serve
     """The operator's question: what will this model, at this concurrency and context, take per box?"""
     _, proxy = served(hub_setup=free_memory())
     # The 2026-09-15 start's own placement, the table replicated: what its 103.2 GiB and 11.6 left were measured at.
-    status, body = call(proxy, "GET", f"/lb/cluster/estimate?model_choice={FLASH}&max_num_seqs=2&max_model_len=262144"
+    status, body = call(proxy, "GET", f"/lb/servers/pair/estimate?model_choice={FLASH}&max_num_seqs=2&max_model_len=262144"
                                       f"&ple_replicate=true")
     assert status == 200
     assert body["model_choice"] == FLASH
@@ -267,9 +282,9 @@ def test_the_estimate_sizes_a_selection_per_box_before_anything_is_started(serve
 
 def test_the_estimate_follows_the_selection_it_is_given(served):
     _, proxy = served(hub_setup=free_memory())
-    _, small = call(proxy, "GET", f"/lb/cluster/estimate?model_choice={DENSE}&max_num_seqs=1"
+    _, small = call(proxy, "GET", f"/lb/servers/pair/estimate?model_choice={DENSE}&max_num_seqs=1"
                                   f"&max_model_len=32768")
-    _, big = call(proxy, "GET", f"/lb/cluster/estimate?model_choice={FLASH}&max_num_seqs=8"
+    _, big = call(proxy, "GET", f"/lb/servers/pair/estimate?model_choice={FLASH}&max_num_seqs=8"
                                 f"&max_model_len=262144")
     assert small["boxes"][0]["total_gib"] != big["boxes"][0]["total_gib"]
     assert small["model_choice"] == DENSE
@@ -277,7 +292,7 @@ def test_the_estimate_follows_the_selection_it_is_given(served):
 
 def test_the_estimate_without_a_box_to_size_against_still_says_what_the_model_needs(served):
     _, proxy = served()
-    status, body = call(proxy, "GET", f"/lb/cluster/estimate?model_choice={FLASH}")
+    status, body = call(proxy, "GET", f"/lb/servers/pair/estimate?model_choice={FLASH}")
     assert status == 200
     assert body["boxes"][0]["available_gib"] is None and body["boxes"][0]["leaves_gib"] is None
     need = body["boxes"][0]
@@ -295,28 +310,28 @@ def test_the_estimate_without_a_box_to_size_against_still_says_what_the_model_ne
 ], ids=repr)
 def test_the_estimate_refuses_what_it_cannot_size(served, query):
     _, proxy = served(hub_setup=free_memory())
-    status, body = call(proxy, "GET", f"/lb/cluster/estimate?{query}")
+    status, body = call(proxy, "GET", f"/lb/servers/pair/estimate?{query}")
     assert status == 400, body
     assert body["error"]["message"]
 
 
 def test_an_unconfigured_cluster_refuses_the_switch(served):
     _, proxy = served(configured=False)
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True})
-    assert status == 409 and "not configured" in body["error"]["message"]
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True})
+    assert status == 404 and body["error"]["type"] == "server_unknown", body
 
 
 def test_status_carries_the_cluster_block_and_its_backend(served):
     _, proxy = served()
     _, body = call(proxy, "GET", "/lb/status")
-    assert body["cluster"]["configured"] is True
+    assert body["server"]["configured"] is True
     assert [b["url"] for b in body["backends"] if b["kind"] == "cluster"] == ["http://127.0.0.1:8100"]
 
 
 def test_an_unconfigured_status_says_so_and_has_no_cluster_backend(served):
     _, proxy = served(configured=False)
     _, body = call(proxy, "GET", "/lb/status")
-    assert body["cluster"] == {"configured": False}
+    assert body["server"] == {"configured": False}
     assert not [b for b in body["backends"] if b["kind"] == "cluster"]
 
 
@@ -325,7 +340,7 @@ def test_an_answer_from_the_cluster_says_which_boxes_served_it(tmp_path):
     from tests.fakes import FakeBackend
 
     fake = FakeBackend(served=("Qwen/Qwen3.8-Flash-Next",), max_model_len=262144)
-    cfg = Config(vllm_boxes=(), listen_host="127.0.0.1", listen_port=0,
+    cfg = Config(endpoint_bind="", vllm_boxes=(), listen_host="127.0.0.1", listen_port=0,
                  cluster_name="pair", cluster_hosts=parse_hosts(HOSTS), cluster_url=fake.url,
                  cluster_state_path=str(tmp_path / "cluster.json"))
     hub = Hub(cfg)
@@ -337,7 +352,7 @@ def test_an_answer_from_the_cluster_says_which_boxes_served_it(tmp_path):
     proxy.start()
     try:
         conn = http.client.HTTPConnection("127.0.0.1", proxy.port, timeout=10)
-        conn.request("POST", "/v1/messages", body=json.dumps({"model": "qwen3.8:latest", "max_tokens": 8,
+        conn.request("POST", "/v1/messages", body=json.dumps({"model": "a-name-nothing-knows", "max_tokens": 8,
                                                               "messages": [{"role": "user", "content": "hi"}]}),
                      headers={"Content-Type": "application/json"})
         resp = conn.getresponse()
@@ -354,7 +369,7 @@ def test_an_answer_from_the_cluster_says_which_boxes_served_it(tmp_path):
 
 def test_the_knobs_ride_on_a_start_and_come_back_in_the_desired_state(served):
     cfg, proxy = served()
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "max_num_batched_tokens": 16384,
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "max_num_batched_tokens": 16384,
                                                        "num_speculative_tokens": 2})
     assert status == 202, body
     assert (body["desired"]["max_num_batched_tokens"], body["desired"]["num_speculative_tokens"]) == (16384, 2)
@@ -365,11 +380,11 @@ def test_the_knobs_ride_on_a_start_and_come_back_in_the_desired_state(served):
 def test_null_resets_a_knob_to_its_default_and_leaving_it_out_keeps_it(served):
     """`desired` says null for "the default", and what the page reads it can post back: null is a value."""
     cfg, proxy = served()
-    call(proxy, "POST", "/lb/cluster", {"enabled": True, "max_num_batched_tokens": 4096, "num_speculative_tokens": 0})
-    _, body = call(proxy, "POST", "/lb/cluster", {"enabled": False})
+    call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "max_num_batched_tokens": 4096, "num_speculative_tokens": 0})
+    _, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": False})
     assert (body["desired"]["max_num_batched_tokens"], body["desired"]["num_speculative_tokens"]) == (4096, 0), \
         "a Stop that said nothing about the knobs reset them"
-    _, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "max_num_batched_tokens": None,
+    _, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "max_num_batched_tokens": None,
                                                   "num_speculative_tokens": None, "ple_replicate": None, "kv_cache_memory": None, "kv_offload_gib": None})
     assert (body["desired"]["max_num_batched_tokens"], body["desired"]["num_speculative_tokens"]) == (None, None)
 
@@ -396,7 +411,7 @@ def test_null_resets_a_knob_to_its_default_and_leaving_it_out_keeps_it(served):
 def test_a_knob_of_the_wrong_type_or_out_of_range_is_a_400_naming_the_field_and_its_range(served, key, value,
                                                                                            range_words):
     cfg, proxy = served()
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, key: value})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, key: value})
     assert status == 400 and body["error"]["type"] == "invalid_request", body
     assert f"`{key}`" in body["error"]["message"] and range_words in body["error"]["message"], body
     assert DesiredStore(cfg.cluster_state_path).load().mode == "classic", "a refused switch wrote nothing"
@@ -407,12 +422,12 @@ def test_a_ple_placement_for_a_model_without_a_ple_table_is_the_switchs_refusal(
     words — like a depth for a model with no drafter — and nothing is written."""
     cfg, proxy = served()
     for value in (True, False):
-        status, reply = call(proxy, "POST", "/lb/cluster", {"enabled": True, "model_choice": DENSE,
+        status, reply = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "model_choice": DENSE,
                                                             "ple_replicate": value})
-        assert status == 409 and reply["error"]["type"] == "cluster_rejected", reply
+        assert status == 409 and reply["error"]["type"] == "server_rejected", reply
         assert "no PLE table" in reply["error"]["message"]
     assert DesiredStore(cfg.cluster_state_path).load().mode == "classic", "a refused switch wrote nothing"
-    status, reply = call(proxy, "POST", "/lb/cluster", {"enabled": True, "model_choice": DENSE,
+    status, reply = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "model_choice": DENSE,
                                                         "ple_replicate": None})
     assert status == 202 and reply["desired"]["ple_replicate"] is None, reply
 
@@ -427,10 +442,10 @@ def uncalibrated() -> ModelCatalog:
 
 def test_auto_for_an_uncalibrated_model_is_refused_and_the_estimate_says_why(served):
     cfg, proxy = served(catalog=uncalibrated())
-    status, reply = call(proxy, "POST", "/lb/cluster", {"enabled": True, "model_choice": DENSE,
+    status, reply = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "model_choice": DENSE,
                                                         "kv_cache_memory": "auto"})
     assert status == 409 and "is not calibrated: choose a size" in reply["error"]["message"], reply
-    status, est = call(proxy, "GET", f"/lb/cluster/estimate?model_choice={DENSE}")
+    status, est = call(proxy, "GET", f"/lb/servers/pair/estimate?model_choice={DENSE}")
     assert status == 200 and est["auto"]["kv_cache_memory"] is None
     assert est["auto"]["refusal"] == "Qwen3.8 27B · dense NVFP4 is not calibrated: choose a size"
     assert all(b["calibration"] == "" and b["concurrency_gib_per_seq"] == 0.0 for b in est["boxes"])
@@ -439,12 +454,14 @@ def test_auto_for_an_uncalibrated_model_is_refused_and_the_estimate_says_why(ser
 def test_a_drafter_depth_for_a_model_without_a_drafter_is_the_switchs_refusal(served):
     # The shipped catalog with the dense model's drafter taken away: a ModelSpec with no speculative decoding.
     doc = document()
-    next(m for m in doc["models"] if m["id"] == DENSE)["launch"]["cluster"].update(speculative_config=None,
-                                                                                 mtp_prefix="")
+    cluster = next(m for m in doc["models"] if m["id"] == DENSE)["launch"]["cluster"]
+    # …and no depth in its tuned settings: a model without a drafter states none (catalog._tuned refuses one).
+    cluster.update(speculative_config=None, mtp_prefix="",
+                   tuned={k: v for k, v in cluster["tuned"].items() if k != "num_speculative_tokens"})
     _, proxy = served(catalog=ModelCatalog.from_dict(doc))
-    status, reply = call(proxy, "POST", "/lb/cluster", {"enabled": True, "model_choice": DENSE,
+    status, reply = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "model_choice": DENSE,
                                                         "num_speculative_tokens": 2})
-    assert status == 409 and reply["error"]["type"] == "cluster_rejected", reply
+    assert status == 409 and reply["error"]["type"] == "server_rejected", reply
     assert "no speculative decoding" in reply["error"]["message"]
 
 
@@ -452,10 +469,10 @@ def test_changing_a_knob_under_a_running_pair_needs_the_restart_that_applies_it(
     """The panel's "apply & restart": without `restart` the change is refused, so no stray Start can reload a
     serving pair; with it the generation moves on in `cluster` mode and the new values are what is stored."""
     cfg, proxy = served()
-    call(proxy, "POST", "/lb/cluster", {"enabled": True})
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "max_num_batched_tokens": 16384})
-    assert status == 409 and "stop the cluster" in body["error"]["message"]
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "restart": True,
+    call(proxy, "POST", "/lb/servers/pair", {"enabled": True})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "max_num_batched_tokens": 16384})
+    assert status == 409 and "stop the server" in body["error"]["message"]
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "restart": True,
                                                        "max_num_batched_tokens": 16384, "num_speculative_tokens": 3})
     assert status == 202, body
     assert (body["desired"]["mode"], body["desired"]["generation"]) == ("cluster", 2)
@@ -467,23 +484,23 @@ def test_the_long_prefill_threshold_rides_a_restart_is_kept_by_a_stop_and_null_o
     pair needs the restart that applies it, a Stop that says nothing keeps it, and null resets it. One past
     max_model_len is vLLM's own refusal, said here as the switch's 409 before two boxes load a model."""
     cfg, proxy = served()
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "max_num_batched_tokens": 8192})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "max_num_batched_tokens": 8192})
     assert status == 202 and body["desired"]["long_prefill_token_threshold"] is None, body
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "long_prefill_token_threshold": 2048})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "long_prefill_token_threshold": 2048})
     assert status == 409 and "long-prefill threshold" in body["error"]["message"], body
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "restart": True,
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "restart": True,
                                                        "long_prefill_token_threshold": 2048})
     assert status == 202, body
     assert (body["desired"]["generation"], body["desired"]["max_num_batched_tokens"],
             body["desired"]["long_prefill_token_threshold"]) == (2, 8192, 2048)
     assert DesiredStore(cfg.cluster_state_path).load().long_prefill_token_threshold == 2048
-    _, body = call(proxy, "POST", "/lb/cluster", {"enabled": False})
+    _, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": False})
     assert body["desired"]["long_prefill_token_threshold"] == 2048, "a Stop that said nothing reset it"
-    _, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "long_prefill_token_threshold": 0})
+    _, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "long_prefill_token_threshold": 0})
     assert body["desired"]["long_prefill_token_threshold"] == 0
-    _, body = call(proxy, "POST", "/lb/cluster", {"enabled": False, "long_prefill_token_threshold": None})
+    _, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": False, "long_prefill_token_threshold": None})
     assert body["desired"]["long_prefill_token_threshold"] is None
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "max_model_len": 4096,
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "max_model_len": 4096,
                                                        "long_prefill_token_threshold": 8192})
     assert status == 409 and "cannot be greater than max_model_len" in body["error"]["message"], body
 
@@ -493,7 +510,7 @@ def test_the_switch_line_names_the_knobs_it_started_with(served, caplog):
 
     caplog.set_level(logging.INFO, logger="vllm_lb.proxy")
     _, proxy = served()
-    call(proxy, "POST", "/lb/cluster", {"enabled": True, "num_speculative_tokens": 2})
+    call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "num_speculative_tokens": 2})
     (line,) = [r.getMessage() for r in caplog.records if "cluster switch" in r.getMessage()]
     assert "prefill budget default" in line and "speculative tokens 2" in line, line
 
@@ -501,7 +518,7 @@ def test_the_switch_line_names_the_knobs_it_started_with(served, caplog):
 def test_the_estimate_leaves_the_drafter_out_when_speculation_is_off(served):
     """0 launches no drafter, so its weights are not on the box — 0.745 GiB of Flash-Next's per rank."""
     _, proxy = served(hub_setup=free_memory())
-    base = f"/lb/cluster/estimate?model_choice={FLASH}&max_num_seqs=8&max_model_len=262144"
+    base = f"/lb/servers/pair/estimate?model_choice={FLASH}&max_num_seqs=8&max_model_len=262144"
     _, on = call(proxy, "GET", base)
     _, off = call(proxy, "GET", base + "&num_speculative_tokens=0")
     _, four = call(proxy, "GET", base + "&num_speculative_tokens=4")
@@ -518,7 +535,7 @@ def test_the_estimate_sizes_the_prefill_budget_so_a_refusal_is_visible_before_St
     finding out from two hung boxes, which is what happened on 2026-09-30."""
     _, proxy = served(hub_setup=free_memory())
     # As measured on 2026-09-30: the table replicated.
-    base = f"/lb/cluster/estimate?model_choice={FLASH}&max_num_seqs=8&max_model_len=262144&ple_replicate=true"
+    base = f"/lb/servers/pair/estimate?model_choice={FLASH}&max_num_seqs=8&max_model_len=262144&ple_replicate=true"
     _, small = call(proxy, "GET", base + "&max_num_batched_tokens=8192")
     _, big = call(proxy, "GET", base + "&max_num_batched_tokens=16384")
 
@@ -542,7 +559,7 @@ def test_the_estimate_sizes_the_concurrency_so_a_refusal_is_visible_before_Start
     1.7 GiB free with no traffic at all — while the dropdown can still be changed."""
     _, proxy = served(hub_setup=free_memory())
     # As measured on 2026-10-01: the table replicated.
-    base = (f"/lb/cluster/estimate?model_choice={FLASH}&max_model_len=262144&max_num_batched_tokens=8192"
+    base = (f"/lb/servers/pair/estimate?model_choice={FLASH}&max_model_len=262144&max_num_batched_tokens=8192"
             f"&ple_replicate=true")
     _, small = call(proxy, "GET", base + "&max_num_seqs=16")
     _, big = call(proxy, "GET", base + "&max_num_seqs=24")
@@ -566,13 +583,13 @@ def test_the_estimate_defaults_the_prefill_budget_to_what_the_launch_would_resol
     the FLEET's `max_num_batched_tokens` (the dense 27B: 8,192) — never "no budget" and never tp-rank's own number
     (it has none since 2026-10-29)."""
     _, proxy = served(hub_setup=free_memory())
-    _, body = call(proxy, "GET", f"/lb/cluster/estimate?model_choice={FLASH}&max_num_seqs=8")
+    _, body = call(proxy, "GET", f"/lb/servers/pair/estimate?model_choice={FLASH}&max_num_seqs=8")
     assert body["boxes"][0]["max_num_batched_tokens"] == 4096
     assert body["max_num_batched_tokens"] == 4096
-    _, body = call(proxy, "GET", f"/lb/cluster/estimate?model_choice={DENSE}&max_num_seqs=8")
+    _, body = call(proxy, "GET", f"/lb/servers/pair/estimate?model_choice={DENSE}&max_num_seqs=8")
     assert body["boxes"][0]["max_num_batched_tokens"] == body["max_num_batched_tokens"] == 8192, "the fleet's"
     for bad in ("2047", "65537", "lots"):
-        status, refused = call(proxy, "GET", f"/lb/cluster/estimate?model_choice={FLASH}"
+        status, refused = call(proxy, "GET", f"/lb/servers/pair/estimate?model_choice={FLASH}"
                                              f"&max_num_batched_tokens={bad}")
         assert status == 400 and "max_num_batched_tokens" in refused["error"]["message"], refused
 
@@ -609,19 +626,19 @@ def serving_99(*, held: bool = True, now: dict | None = None, rest: dict | None 
 
 
 def test_a_restart_at_auto_pins_the_size_the_estimate_showed_and_says_so(served, caplog):
-    """The page shows `auto` from GET /lb/cluster/estimate; the Start at auto is sized from the same published
+    """The page shows `auto` from GET /lb/servers/pair/estimate; the Start at auto is sized from the same published
     figures, so the number the operator was shown is the number stored — and logged."""
     import logging
 
     caplog.set_level(logging.INFO, logger="vllm_lb.proxy")
     cfg, proxy = served(hub_setup=serving_99())
-    assert call(proxy, "POST", "/lb/cluster", START_99)[0] == 202
-    query = (f"/lb/cluster/estimate?model_choice={FLASH}&max_num_seqs=16&max_model_len=262144"
+    assert call(proxy, "POST", "/lb/servers/pair", START_99)[0] == 202
+    query = (f"/lb/servers/pair/estimate?model_choice={FLASH}&max_num_seqs=16&max_model_len=262144"
              f"&max_num_batched_tokens=4096&ple_replicate=false")
     _, shown = call(proxy, "GET", query)
     assert (shown["auto"]["kv_cache_memory"], shown["auto"]["binding"]) == (36_000_000_000, "box-a")
     assert shown["auto"]["baseline"] == 35_000_000_000 and shown["auto"]["refusal"] == ""
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "restart": True, "kv_cache_memory": "auto"})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "restart": True, "kv_cache_memory": "auto"})
     assert status == 202, body
     assert (body["desired"]["kv_cache_memory"], body["desired"]["kv_cache_auto"], body["desired"]["generation"]) == \
         (36_000_000_000, True, 2)
@@ -632,7 +649,7 @@ def test_a_restart_at_auto_pins_the_size_the_estimate_showed_and_says_so(served,
 
 def test_the_estimate_can_be_asked_at_auto_and_sizes_every_box_at_the_pool_it_resolves_to(served):
     _, proxy = served(hub_setup=serving_99())
-    status, body = call(proxy, "GET", f"/lb/cluster/estimate?model_choice={FLASH}&max_num_seqs=16"
+    status, body = call(proxy, "GET", f"/lb/servers/pair/estimate?model_choice={FLASH}&max_num_seqs=16"
                                       f"&max_num_batched_tokens=4096&ple_replicate=false&kv_cache_memory=auto")
     assert status == 200, body
     assert (body["kv_cache_memory"], body["kv_cache_auto"]) == (36_000_000_000, True)
@@ -645,10 +662,10 @@ def test_a_restart_at_auto_that_would_take_a_box_under_the_floor_is_the_switchs_
     smaller pool — and nothing is written."""
     loaded = LOAD["generation_99"]["loaded_gib"]
     cfg, proxy = served(hub_setup=serving_99(rest=loaded))
-    call(proxy, "POST", "/lb/cluster", START_99)
+    call(proxy, "POST", "/lb/servers/pair", START_99)
     before = DesiredStore(cfg.cluster_state_path).load()
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "restart": True, "kv_cache_memory": "auto"})
-    assert status == 409 and body["error"]["type"] == "cluster_rejected", body
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "restart": True, "kv_cache_memory": "auto"})
+    assert status == 409 and body["error"]["type"] == "server_rejected", body
     message = body["error"]["message"]
     assert message.startswith(f"kv_cache_memory \"auto\" cannot be sized now: box-a: {loaded['box-a']:.1f} GiB "
                               f"free now"), message
@@ -660,8 +677,8 @@ def test_auto_is_not_sized_while_the_pair_is_still_starting(served):
     """A starting pair's memory is still moving — weights loading, the pool not yet allocated — so it is neither a
     serving pair to measure nor a free box to size."""
     _, proxy = served(hub_setup=serving_99(held=False))
-    call(proxy, "POST", "/lb/cluster", START_99)
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "restart": True, "kv_cache_memory": "auto"})
+    call(proxy, "POST", "/lb/servers/pair", START_99)
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "restart": True, "kv_cache_memory": "auto"})
     assert status == 409, body
     assert "the pair on box-a and box-b is starting" in body["error"]["message"]
 
@@ -669,7 +686,7 @@ def test_auto_is_not_sized_while_the_pair_is_still_starting(served):
 @pytest.mark.parametrize("value", ["AUTO", "36GB", 7_999_999_999, True, [36_000_000_000]], ids=repr)
 def test_a_pool_that_is_not_a_size_auto_or_null_is_a_400_that_says_all_three(served, value):
     cfg, proxy = served()
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "kv_cache_memory": value})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "kv_cache_memory": value})
     assert status == 400 and body["error"]["type"] == "invalid_request", body
     assert "from 8000000000 to 96000000000" in body["error"]["message"]
     assert "\"auto\"" in body["error"]["message"] and "null" in body["error"]["message"]
@@ -681,7 +698,7 @@ def test_auto_charges_the_load_a_selections_own_prefill_budget_takes_and_never_l
     (generations 96/97 lost 9.5-10.2 GiB to load, 98/99 3.8-5.9). Auto charges the model's slope for the budget
     the selection launches with, and the gateway's measured minimum where that is the larger."""
     _, proxy = served(hub_setup=serving_99())
-    base = f"/lb/cluster/estimate?model_choice={FLASH}&max_num_seqs=16&ple_replicate=false"
+    base = f"/lb/servers/pair/estimate?model_choice={FLASH}&max_num_seqs=16&ple_replicate=false"
     _, small = call(proxy, "GET", base + "&max_num_batched_tokens=4096")
     _, large = call(proxy, "GET", base + "&max_num_batched_tokens=8192")
     assert {b["load_gib"] for b in small["auto"]["boxes"]} == {6.0}
@@ -707,7 +724,7 @@ def test_a_restart_preview_credits_the_running_pairs_own_memory_back(served):
         hub.set_cluster(view)
 
     _, proxy = served(hub_setup=with_launch)
-    same = f"/lb/cluster/estimate?model_choice={FLASH}&" + "&".join(
+    same = f"/lb/servers/pair/estimate?model_choice={FLASH}&" + "&".join(
         f"{k}={str(v).lower() if isinstance(v, bool) else v}" for k, v in START_99.items()
         if k != "enabled" and v is not None)
     status, body = call(proxy, "GET", same)
@@ -737,31 +754,31 @@ def test_a_kv_pin_past_the_profiles_ceiling_is_refused_at_the_switch_with_the_pr
     """GENERATION 187 (2026-10-10 20:55:20Z): this exact POST was answered 202; the launch then refused the pin on every
     tick. The switch answers 409 with the profile's own words and the maximum, and makes no generation."""
     cfg, proxy = served()
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "model_choice": FLASH_SGLANG,
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "model_choice": FLASH_SGLANG,
                                                        "kv_cache_memory": 24_000_000_000})
     assert status == 409, body
     message = body["error"]["message"]
-    assert body["error"]["type"] == "cluster_rejected"
+    assert body["error"]["type"] == "server_rejected"
     assert "mem_fraction_static 0.885" in message and "safe 0.85 ceiling" in message and CEILING_MAX in message, message
     assert DesiredStore(cfg.cluster_state_path).load().mode == "classic"
     # A serving pair is not torn down for it either: the restart is refused and the generation stands.
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "model_choice": FLASH_SGLANG})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "model_choice": FLASH_SGLANG})
     assert status == 202 and body["desired"]["generation"] == 1, body
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "restart": True, "kv_cache_memory": 24_000_000_000})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "restart": True, "kv_cache_memory": 24_000_000_000})
     assert status == 409 and CEILING_MAX in body["error"]["message"], body
     assert DesiredStore(cfg.cluster_state_path).load().generation == 1
     # The maximum itself is taken.
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "restart": True, "kv_cache_memory": 19_918_363_626})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "restart": True, "kv_cache_memory": 19_918_363_626})
     assert status == 202 and body["desired"]["kv_cache_memory"] == 19_918_363_626, body
 
 
 def test_the_estimate_refuses_a_kv_pin_past_the_profiles_ceiling_in_the_profiles_words(served):
     """The estimate is where a refusal has to be READABLE while the knob can still be turned."""
     _, proxy = served(hub_setup=free_memory())
-    base = f"/lb/cluster/estimate?model_choice={FLASH_SGLANG}&max_num_seqs=16&max_model_len=262144"
+    base = f"/lb/servers/pair/estimate?model_choice={FLASH_SGLANG}&max_num_seqs=16&max_model_len=262144"
     status, body = call(proxy, "GET", f"{base}&kv_cache_memory=24000000000")
     assert status == 400, body
-    assert body["error"]["type"] == "cluster_rejected" and CEILING_MAX in body["error"]["message"], body
+    assert body["error"]["type"] == "server_rejected" and CEILING_MAX in body["error"]["message"], body
     assert "safe 0.85 ceiling" in body["error"]["message"]
     status, body = call(proxy, "GET", f"{base}&kv_cache_memory=18000000000")
     assert status == 200 and body["kv_cache_memory"] == 18_000_000_000, body
@@ -775,13 +792,13 @@ def test_auto_for_a_profile_with_a_ceiling_never_sizes_the_pool_past_it(served):
                          "desired": {"mode": "classic"},
                          "boxes": {b: {"mem_available_gib": 125.0, "mem_stable_gib": 125.0} for b in ("box-a", "box-b")}})
     cfg, proxy = served(hub_setup=roomy)
-    base = f"/lb/cluster/estimate?model_choice={FLASH_SGLANG}&max_num_seqs=16&max_model_len=262144"
+    base = f"/lb/servers/pair/estimate?model_choice={FLASH_SGLANG}&max_num_seqs=16&max_model_len=262144"
     status, body = call(proxy, "GET", f"{base}&kv_cache_memory=auto")
     assert status == 200, body
     assert body["auto"]["kv_cache_memory"] == 19_000_000_000, body["auto"]
     assert body["kv_cache_memory"] == 19_000_000_000 and body["kv_cache_auto"] is True
     # …and a Start at auto stores exactly that, so the gate, the launch and the page see one number under the ceiling.
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "model_choice": FLASH_SGLANG,
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "model_choice": FLASH_SGLANG,
                                                        "kv_cache_memory": "auto"})
     assert status == 202, body
     assert (body["desired"]["kv_cache_memory"], body["desired"]["kv_cache_auto"]) == (19_000_000_000, True)

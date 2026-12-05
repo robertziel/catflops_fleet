@@ -44,7 +44,7 @@ def retention(engine, *, model=SGLANG, tier=0, live=True, hours=None, now=None, 
     hub = SimpleNamespace(snapshot=lambda: snap,
                           throughput=lambda b, now: {"kv_cache": {"used": 0, "cached": 1251177, "free": 10}})
     fleet = parse(PAIR)
-    fleet = replace(fleet, clusters={"pair": replace(fleet.clusters["pair"], kv_idle_clear_hours=hours)})
+    fleet = replace(fleet, servers={"pair": replace(fleet.servers["pair"], kv_idle_clear_hours=hours)})
     kv = KvRetention(SimpleNamespace(fleet=fleet), hub, ModelCatalog.from_dict(document()), call=engine,
                      clock=now or (lambda: 1000.0))
     return kv, b
@@ -223,10 +223,10 @@ def test_an_idle_clear_the_engine_refused_is_asked_again():
 
 @pytest.mark.parametrize("value", ["0", "-1", "true", "soon"])
 def test_the_fleets_hours_are_a_positive_number(value):
-    assert parse(PAIR).clusters["pair"].kv_idle_clear_hours is None
+    assert parse(PAIR).servers["pair"].kv_idle_clear_hours is None
     line = "    control: ssh\n"
     stated = parse(PAIR.replace(line, line + "    kv_idle_clear_hours: 1.5\n", 1))
-    assert stated.clusters["pair"].kv_idle_clear_hours == 1.5
+    assert stated.servers["pair"].kv_idle_clear_hours == 1.5
     with pytest.raises(ValueError, match="kv_idle_clear_hours"):
         parse(PAIR.replace(line, line + f"    kv_idle_clear_hours: {value}\n", 1))
 
@@ -235,18 +235,18 @@ def test_the_fleets_hours_are_a_positive_number(value):
 def test_hours_on_a_node_whose_engine_cannot_be_cleared_are_refused_at_load(engine):
     """A node's engines are in the fleet file; a pair's is chosen at each Start, so its hours stand."""
     from vllm_lb.fleet import _idle_clear
-    with pytest.raises(ValueError, match=f"clusters.n.kv_idle_clear_hours.*{engine}"):
-        _idle_clear("clusters.n", {"kv_idle_clear_hours": 2}, [engine])
-    assert _idle_clear("clusters.n", {"kv_idle_clear_hours": 2}, [engine, "sglang"]) == 2.0
-    assert _idle_clear("clusters.n", {"kv_idle_clear_hours": 2}, []) == 2.0
-    assert _idle_clear("clusters.n", {}, [engine]) is None
+    with pytest.raises(ValueError, match=f"servers.n.kv_idle_clear_hours.*{engine}"):
+        _idle_clear("servers.n", {"kv_idle_clear_hours": 2}, [engine])
+    assert _idle_clear("servers.n", {"kv_idle_clear_hours": 2}, [engine, "sglang"]) == 2.0
+    assert _idle_clear("servers.n", {"kv_idle_clear_hours": 2}, []) == 2.0
+    assert _idle_clear("servers.n", {}, [engine]) is None
 
 
 def test_the_loader_refuses_hours_on_a_node_whose_one_engine_keeps_no_kv():
     from tests.fleet_files import LOCAL_ON_PAIR_BOX
     line = "    control: local\n"
     assert line in LOCAL_ON_PAIR_BOX
-    with pytest.raises(ValueError, match="clusters.speech.kv_idle_clear_hours: nemo: "):
+    with pytest.raises(ValueError, match="servers.speech.kv_idle_clear_hours: nemo: "):
         parse(LOCAL_ON_PAIR_BOX.replace(line, line + "    kv_idle_clear_hours: 2\n", 1))
 
 
@@ -272,7 +272,7 @@ def test_the_route_clears_and_records_who_and_the_status_says_it(served, monkeyp
     _, proxy = served()
     kv, _ = retention(Engine())
     proxy.kv_retention = kv
-    status, body = call(proxy, "POST", "/lb/clusters/pair/kv/clear", {"scope": "all"})
+    status, body = call(proxy, "POST", "/lb/servers/pair/kv/clear", {"scope": "all"})
     assert status == 200 and body["cleared"]["dropped"] == ["memory"]
     assert got == [("kv.cleared", "an unnamed caller")] and "kv.cleared" in events.KINDS
 
@@ -280,7 +280,7 @@ def test_the_route_clears_and_records_who_and_the_status_says_it(served, monkeyp
 def test_the_route_refuses_in_the_retentions_words(served):                                 # noqa: F811
     _, proxy = served()
     proxy.kv_retention, _ = retention(Engine(flush=(400, "busy")))
-    status, body = call(proxy, "POST", "/lb/clusters/pair/kv/clear", {"scope": "all"})
+    status, body = call(proxy, "POST", "/lb/servers/pair/kv/clear", {"scope": "all"})
     assert status == 409 and body["error"]["type"] == "kv_busy" and "idle" in body["error"]["message"]
 
 
@@ -289,10 +289,10 @@ def test_the_route_takes_json_only_and_no_get(served):                          
     _, proxy = served()
     proxy.kv_retention, _ = retention(e := Engine())
     conn = http.client.HTTPConnection("127.0.0.1", proxy.port, timeout=10)
-    conn.request("POST", "/lb/clusters/pair/kv/clear", body=b'{"scope": "all"}', headers={"Content-Type": "text/plain"})
+    conn.request("POST", "/lb/servers/pair/kv/clear", body=b'{"scope": "all"}', headers={"Content-Type": "text/plain"})
     assert conn.getresponse().status == 415
-    assert call(proxy, "GET", "/lb/clusters/pair/kv/clear")[0] != 200
-    assert call(proxy, "POST", "/lb/clusters/nowhere/kv/clear", {"scope": "all"})[0] == 404
+    assert call(proxy, "GET", "/lb/servers/pair/kv/clear")[0] != 200
+    assert call(proxy, "POST", "/lb/servers/nowhere/kv/clear", {"scope": "all"})[0] == 404
     assert e.asked == []
 
 
@@ -301,23 +301,23 @@ def test_a_member_may_not_clear(served):                                        
     _, proxy = served()
     proxy.kv_retention, _ = retention(e := Engine())
     conn = http.client.HTTPConnection("127.0.0.1", proxy.port, timeout=10)
-    conn.request("POST", "/lb/clusters/pair/kv/clear", body=b'{"scope": "all"}',
+    conn.request("POST", "/lb/servers/pair/kv/clear", body=b'{"scope": "all"}',
                  headers={"Content-Type": "application/json", "X-Vllm-Role": "member", "X-Vllm-Models": "m"})
     assert conn.getresponse().status == 403 and e.asked == []
 
 
 def test_the_status_carries_each_clusters_retention(served):                                # noqa: F811
     _, proxy = served()
-    clusters = call(proxy, "GET", "/lb/status")[1]["clusters"]
+    clusters = call(proxy, "GET", "/lb/status")[1]["servers"]
     assert clusters and all(set(c["kv_retention"]) == {"refused", "last", "clearing", "idle_clear_hours", "scopes"}
                             for c in clusters.values())
 
 
 def test_a_member_is_not_told_who_cleared_what():
     from vllm_lb.roles import Member, member_status
-    status = {"clusters": {"pair": {"serves": {"served_name": "m"}, "kv_retention": {"last": {"by": "someone"}}}}}
+    status = {"servers": {"pair": {"serves": {"served_name": "m"}, "kv_retention": {"last": {"by": "someone"}}}}}
     got = member_status(status, Member(frozenset({"m"})), None)
-    assert "pair" in got["clusters"] and "someone" not in str(got)
+    assert "pair" in got["servers"] and "someone" not in str(got)
 
 
 def test_one_engine_the_library_does_not_know_does_not_take_the_status_page_down():

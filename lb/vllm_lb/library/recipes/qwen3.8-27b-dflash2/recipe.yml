@@ -1,0 +1,46 @@
+# THE RECIPE for qwen3.8-27b-dflash2 (vllm_lb/recipes.py; docs/design/recipes.md). How it is launched, independent of the hardware
+# (`launch`: engine, build, parsers, flags — library/recipes.json's row until 2026-12-03, minus the knobs that moved
+# into its targets), and per hardware shape it runs on (`targets.<boxes>x-<type>`) the stated settings for every knob a
+# Start takes, each with its source. A null knob is one the engine refuses: it is not sent. Every key is required.
+model: qwen3.8-27b-dflash2
+name: qwen27b-dflash2
+node_engine: vllm
+node_draft_checkpoint: false
+launch:
+  cluster:
+    build: fleet
+    tool_call_parser: qwen3_xml
+    reasoning_parser: qwen3
+    speculative_config:
+      method: dflash
+      num_speculative_tokens: 4
+    draft_checkpoint: true
+    gpu_memory_utilization: 0.7
+    mtp_prefix: ''
+overrides: {}
+targets:
+  2x-gb10:
+    type: gb10
+    boxes: 2
+    cards_per_box: 1
+    link:
+    - roce
+    variant: null
+    settings:
+      max_num_seqs: 6
+      max_model_len: 262144
+      max_num_batched_tokens: 8192
+      num_speculative_tokens: 4
+      kv_cache_dtype: auto
+      kv_cache_memory: 28000000000
+      ple_replicate: null
+      kv_offload_gib: 0
+      long_prefill_token_threshold: 0
+    source:
+      "max_num_seqs, max_model_len": "NOT A BENCH: the figures the LB's former compose defaults gave this row until 2026-10-29 - 6 seats = the default row's (qwen3.8-flash-next-hibrid48) 28 GB pool rule at 262,144 (the LB-wide seat setting of that time left unset), 262,144 = the LB-wide context setting's compose default of that time; both settings are retired and this row's own max_num_seqs / max_model_len state the figures now - written into the row when those settings were retired so the row states what it is offered (a Start of it launched at exactly these before). Replace with a measured sweep."
+      max_num_batched_tokens: "NOT A BENCH: the cluster's fleet-level prefill budget every Start of this row ran at, the row stating none until 2026-12-03 (lb/fleet.example.yml servers.pair.max_num_batched_tokens 8192, the reference pair's)"
+      num_speculative_tokens: "the row's speculative_config num_speculative_tokens, the depth a Start that named none launched (LaunchProfile.num_speculative_tokens)"
+      kv_cache_dtype: "vLLM's own `auto` (no --kv-cache-dtype sent): the row named no KV dtype until 2026-12-03, so every Start of it ran at auto"
+      kv_cache_memory: "the recipe row's own (library/recipes.json launch.cluster until 2026-12-03, moved here unchanged)"
+      "kv_offload_gib, long_prefill_token_threshold": "off: what a Start that named none resolved to (cluster_exec.resolved_launch: None and 0 are both off, the launch with no flag) — the row stated none until 2026-12-03"
+    estimated: false

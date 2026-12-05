@@ -35,25 +35,57 @@ def engines_from_status(doc: dict[str, Any]) -> dict[str, str]:
     return out
 
 
-def shape_status(doc: dict[str, Any]) -> dict[str, Any]:
-    """The live snapshot: what the pair is serving, how fast, and on what hardware."""
-    cluster = doc.get("cluster") or {}
-    state = _s(cluster.get("state")) or "unknown"
-    loaded = cluster.get("loaded_model") or None
-    effective = cluster.get("effective") or {}
-    serving = state == "running" and bool(loaded)
-    engines = engines_from_status(doc)
+def _shape_server(view: dict[str, Any], engines: dict[str, str]) -> dict[str, Any]:
+    """One server of the gateway: its state and what it has loaded (`model`, `configuration`: None when nothing)."""
+    state = _s(view.get("state")) or "unknown"
+    loaded = view.get("loaded_model") or None
+    effective = view.get("effective") or {}
     choice = _s(effective.get("model_choice")) or (_s(loaded.get("spec")) if loaded else None)
+    return {
+        "serving": state == "running" and bool(loaded),
+        "state": state,
+        "detail": _s(view.get("detail")),
+        "since": view.get("since") if isinstance(view.get("since"), (int, float)) else None,
+        "held": bool(view.get("held")),
+        "url": scrub_url(view.get("url")),
+        "model": {
+            "served_name": _s(loaded.get("served_name")),
+            "model_choice": choice,
+            "label": _s(loaded.get("label")),
+            "engine": engines.get(choice or "", "unknown"),
+            "max_model_len": _n(loaded.get("max_model_len")),
+            "generation": _n(effective.get("generation")),
+        } if loaded else None,
+        "configuration": _shape_config(effective) if loaded else None,
+    }
+
+
+def shape_status(doc: dict[str, Any]) -> dict[str, Any]:
+    """The live snapshot: what each server is serving, how fast, and on what hardware.
+
+    `servers` is every server of the gateway by name. The top-level `model` / `configuration` / `cluster_state` are
+    THE one server's (the gateway's `server` view) — with several servers that view names nobody, so they are empty
+    and `cluster_state` says "several": `serving` is then whether ANY server serves, and a caveat points at
+    `servers`. Never "nothing is loaded" off an empty one-server view while a server runs."""
+    cluster = doc.get("server") or {}
+    engines = engines_from_status(doc)
+    views = doc.get("servers") if isinstance(doc.get("servers"), dict) else {}
+    servers = {str(n): _shape_server(v, engines) for n, v in views.items() if isinstance(v, dict)}
+    several = len(servers) > 1
+    one = _shape_server(cluster, engines)
+    state = "several" if several else one["state"]
+    serving = any(s["serving"] for s in servers.values()) if several else one["serving"]
 
     out: dict[str, Any] = {
         "serving": serving,
         "cluster_state": state,
-        "detail": _s(cluster.get("detail")),
-        "since": cluster.get("since") if isinstance(cluster.get("since"), (int, float)) else None,
-        "held": bool(cluster.get("held")),
-        "url": scrub_url(cluster.get("url")),
-        "model": None,
-        "configuration": None,
+        "detail": f"{len(servers)} servers: see `servers`" if several else one["detail"],
+        "since": None if several else one["since"],
+        "held": any(s["held"] for s in servers.values()) if several else one["held"],
+        "url": None if several else one["url"],
+        "servers": servers,
+        "model": None if several else one["model"],
+        "configuration": None if several else one["configuration"],
         "rate": None,
         "boxes": {},
         "backends": [],
@@ -69,17 +101,6 @@ def shape_status(doc: dict[str, Any]) -> dict[str, Any]:
         },
         "caveats": [],
     }
-
-    if loaded:
-        out["model"] = {
-            "served_name": _s(loaded.get("served_name")),
-            "model_choice": choice,
-            "label": _s(loaded.get("label")),
-            "engine": engines.get(choice or "", "unknown"),
-            "max_model_len": _n(loaded.get("max_model_len")),
-            "generation": _n(effective.get("generation")),
-        }
-        out["configuration"] = _shape_config(effective)
 
     target = doc.get("throughput_target") or {}
     if target:
@@ -103,12 +124,13 @@ def shape_status(doc: dict[str, Any]) -> dict[str, Any]:
             "age_s": _n(hw.get("age_s")),
             "stale": bool(hw.get("stale")),
         }
-    for box, cb in sorted((cluster.get("boxes") or {}).items()):
-        if isinstance(cb, dict) and str(box) in out["boxes"]:
-            out["boxes"][str(box)].update({
-                "rank_state": _s(cb.get("state")) or None,
-                "power_w": _n(cb.get("power_w")) or _n(cb.get("pwr")),
-            })
+    for view in (list(views.values()) if several else [cluster]):
+        for box, cb in sorted(((view.get("boxes") if isinstance(view, dict) else None) or {}).items()):
+            if isinstance(cb, dict) and str(box) in out["boxes"]:
+                out["boxes"][str(box)].update({
+                    "rank_state": _s(cb.get("state")) or None,
+                    "power_w": _n(cb.get("power_w")) or _n(cb.get("pwr")),
+                })
 
     for be in doc.get("backends") or ():
         if not isinstance(be, dict):
@@ -138,8 +160,15 @@ def shape_status(doc: dict[str, Any]) -> dict[str, Any]:
         }
         out["caveats"].append(caveats.MFU_PHANTOM)
 
-    if not serving:
-        out["caveats"].insert(0, "Nothing is loaded on the pair: the cluster state is "
+    if several and not serving:
+        out["caveats"].insert(0, f"Nothing is loaded on any of the {len(servers)} servers "
+                                 f"({', '.join(f'{n}: {s['state']}' for n, s in servers.items())}). "
+                                 "That is an answer, not a failure.")
+    elif several:
+        out["caveats"].insert(0, f"The gateway runs {len(servers)} servers: what each has loaded is under `servers`; "
+                                 "the top-level `model` and `configuration` are one server's and are empty here.")
+    elif not serving:
+        out["caveats"].insert(0, "Nothing is loaded on the server: its state is "
                                 f"{state!r}. That is an answer, not a failure.")
     return out
 

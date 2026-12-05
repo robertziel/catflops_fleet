@@ -23,22 +23,27 @@ from vllm_lb.fleet import node_env, parse_fleet, validate_launch
 from vllm_lb.hardware.profiles import types
 
 DIGEST = "rocm/vllm@sha256:" + "2" * 64
-LIMITS = "    node_limits: {memory_gib: 24, cpus: 16, pids: 4096, nice: 10}\n"
+LIMITS = "    node_limits: {memory_gib: 24, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}\n"
 APU = f"""
 panel:
   style: vibe
+gateway: {{box: apu}}
+memory_free: {{ram_gib: 5, vram_gib: 0.5}}
+box_groups:
+  apu: {{boxes: [apu]}}
 boxes:
   apu:
     hostname: apu-host
     label: apu-gpu
     platform: linux/amd64
-    gpu_ram_max_gib: 64
+    ram_gib: 69
 {LIMITS}    cards:
       - {{index: 0, type: radeon8060s, serves: true}}
-clusters:
+servers:
   gui:
+    load_balancer: chat
     control: local
-    run_at_boot: false
+    protocols: [anthropic_messages, openai_chat]
     model: mai-ui-2b
     url: http://gui-node:8000
     launch:
@@ -48,9 +53,9 @@ clusters:
       gpu_memory_utilization: 0.40
       tool_call_parser: hermes
       choices: [mai-ui-2b, qwen3.8-27b-nvidia-nvfp4]
-    ranks:
-      - {{box: apu}}
-backends: {{}}
+    boxes: [apu]
+load_balancers:
+  chat: {{port: none, task: chat, default: true, names: [], loose: [gui]}}
 """
 
 
@@ -65,7 +70,7 @@ def test_every_type_states_whether_the_mfu_patch_loads_with_its_source():
 
 def test_a_choice_that_needs_the_patch_on_a_type_that_cannot_load_it_is_refused_for_itself():
     """That choice alone: the node's boot default, a BF16 row, still launches."""
-    gui = parse_fleet(APU, "fleet.yml").clusters["gui"]
+    gui = parse_fleet(APU, "fleet.yml").servers["gui"]
     why = gui.refused["qwen3.8-27b-nvidia-nvfp4"]
     assert "qwen3.8-27b-nvidia-nvfp4" in why and "mfu_patch_loads" in why, why
     assert gui.unlaunchable == ""
@@ -75,7 +80,7 @@ def test_an_intent_for_it_is_refused_and_never_rendered_with_the_patch_on():
     one = APU.replace("choices: [mai-ui-2b, qwen3.8-27b-nvidia-nvfp4]", "choices: [mai-ui-2b]")
     fleet = parse_fleet(APU, "fleet.yml")
     with pytest.raises(ValueError, match="mfu_patch_loads"):
-        validate_launch(fleet.clusters["gui"], {"model": "qwen3.8-27b-nvidia-nvfp4"})
+        validate_launch(fleet.servers["gui"], {"model": "qwen3.8-27b-nvidia-nvfp4"})
     with pytest.raises(ValueError, match="mfu_patch_loads"):
         node_env(fleet, "gui", {"model": "qwen3.8-27b-nvidia-nvfp4"})
     lines = node_env(parse_fleet(one, "fleet.yml"), "gui", {})
@@ -91,8 +96,8 @@ def test_a_box_hosting_a_local_node_states_its_limits_or_the_fleet_refuses():
     parse_fleet(ONE_HOST.replace(LIMITS, ""), "fleet.yml")
 
 
-@pytest.mark.parametrize("bad", ["{memory_gib: 24, cpus: 16, pids: 4096}", "{memory_gib: 0, cpus: 16, pids: 4096, nice: 10}",
-                                 "{memory_gib: 24, cpus: 16, pids: 4096, nice: 20}", "{memory_gib: 24, cpus: 0, pids: 4096, nice: 10}",
+@pytest.mark.parametrize("bad", ["{memory_gib: 24, cpus: 16, pids: 4096}", "{memory_gib: 0, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}",
+                                 "{memory_gib: 24, cpus: 16, pids: 4096, nice: 20, crash_restarts: 5}", "{memory_gib: 24, cpus: 0, pids: 4096, nice: 10, crash_restarts: 5}",
                                  "{memory_gib: 24, cpus: 16, pids: 4096, nice: 10, swap: 1}", "24"])
 def test_limits_are_whole_and_in_range_never_defaulted(bad):
     with pytest.raises(ValueError, match="node_limits"):

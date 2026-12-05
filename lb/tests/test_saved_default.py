@@ -170,13 +170,13 @@ def test_the_route_saves_names_who_and_the_status_carries_it(served):           
     import http.client
     _, proxy = served()
     conn = http.client.HTTPConnection("127.0.0.1", proxy.port, timeout=10)
-    conn.request("POST", "/lb/clusters/pair/default", body=json.dumps({"settings": a_setup()}),
+    conn.request("POST", "/lb/servers/pair/default", body=json.dumps({"settings": a_setup()}),
                  headers={"Content-Type": "application/json", "X-Vllm-User": "admin"})
     resp = conn.getresponse()
     body = json.loads(resp.read())
     assert resp.status == 200 and body["saved_default"]["settings"] == a_setup()
     assert body["saved_default"]["by"] == "admin" and body["saved_default"]["error"] == ""
-    view = call(proxy, "GET", "/lb/status")[1]["clusters"]["pair"]["saved_default"]
+    view = call(proxy, "GET", "/lb/status")[1]["servers"]["pair"]["saved_default"]
     assert view["settings"] == a_setup()
     # The switch is not touched by a save: it is a default, not a Start and not "save for next start".
     assert not os.path.exists(proxy.cluster_switch.path) or proxy.cluster_switch.load().max_num_seqs != 4
@@ -184,22 +184,22 @@ def test_the_route_saves_names_who_and_the_status_carries_it(served):           
 
 def test_the_route_refuses_what_a_start_would_and_saves_nothing(served):         # noqa: F811
     _, proxy = served()
-    status, body = call(proxy, "POST", "/lb/clusters/pair/default", {"settings": a_setup(model_choice="nope")})
+    status, body = call(proxy, "POST", "/lb/servers/pair/default", {"settings": a_setup(model_choice="nope")})
     assert status == 400 and body["error"]["type"] == "unknown_model_choice"
-    status, body = call(proxy, "POST", "/lb/clusters/pair/default", {"settings": a_setup(max_num_seqs=999)})
+    status, body = call(proxy, "POST", "/lb/servers/pair/default", {"settings": a_setup(max_num_seqs=999)})
     assert status == 409 and body["error"]["type"] == "default_refused" and "max_num_seqs" in body["error"]["message"]
-    status, body = call(proxy, "POST", "/lb/clusters/pair/default", {"nothing": 1})
+    status, body = call(proxy, "POST", "/lb/servers/pair/default", {"nothing": 1})
     assert status == 400
-    assert call(proxy, "GET", "/lb/status")[1]["clusters"]["pair"]["saved_default"] is None
+    assert call(proxy, "GET", "/lb/status")[1]["servers"]["pair"]["saved_default"] is None
 
 
 def test_the_route_clears(served):                                              # noqa: F811
     _, proxy = served()
-    assert call(proxy, "POST", "/lb/clusters/pair/default", {"settings": a_setup()})[0] == 200
-    status, body = call(proxy, "POST", "/lb/clusters/pair/default/clear", {})
+    assert call(proxy, "POST", "/lb/servers/pair/default", {"settings": a_setup()})[0] == 200
+    status, body = call(proxy, "POST", "/lb/servers/pair/default/clear", {})
     assert status == 200 and body == {"cleared": True}
-    assert call(proxy, "GET", "/lb/status")[1]["clusters"]["pair"]["saved_default"] is None
-    assert call(proxy, "POST", "/lb/clusters/pair/default/clear", {}) == (200, {"cleared": False})
+    assert call(proxy, "GET", "/lb/status")[1]["servers"]["pair"]["saved_default"] is None
+    assert call(proxy, "POST", "/lb/servers/pair/default/clear", {}) == (200, {"cleared": False})
 
 
 def test_the_route_takes_json_only_no_get_and_no_member(served):                 # noqa: F811
@@ -208,11 +208,11 @@ def test_the_route_takes_json_only_no_get_and_no_member(served):                
     for headers in ({"Content-Type": "text/plain"},
                     {"Content-Type": "application/json", "X-Vllm-Role": "member", "X-Vllm-Models": "m"}):
         conn = http.client.HTTPConnection("127.0.0.1", proxy.port, timeout=10)
-        conn.request("POST", "/lb/clusters/pair/default", body=json.dumps({"settings": a_setup()}), headers=headers)
+        conn.request("POST", "/lb/servers/pair/default", body=json.dumps({"settings": a_setup()}), headers=headers)
         assert conn.getresponse().status in (403, 415)
-    assert call(proxy, "GET", "/lb/clusters/pair/default")[0] != 200
-    assert call(proxy, "POST", "/lb/clusters/nowhere/default", {"settings": a_setup()})[0] == 404
-    assert call(proxy, "GET", "/lb/status")[1]["clusters"]["pair"]["saved_default"] is None
+    assert call(proxy, "GET", "/lb/servers/pair/default")[0] != 200
+    assert call(proxy, "POST", "/lb/servers/nowhere/default", {"settings": a_setup()})[0] == 404
+    assert call(proxy, "GET", "/lb/status")[1]["servers"]["pair"]["saved_default"] is None
 
 
 def test_a_member_never_reads_the_saved_default():

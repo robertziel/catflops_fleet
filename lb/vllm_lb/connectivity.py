@@ -128,8 +128,8 @@ def _ssh(item: dict, reach: Callable[[Any], tuple[bool, str]]) -> dict:
         ok, detail = False, f"{type(exc).__name__}: {exc}"[:200]
     return _row("ssh", f"{host.ssh_target} ({item['via']})", ok, detail or ("ssh ok" if ok else "ssh failed"),
                 (_short(host.ssh_target, "unreachable over ssh"),
-                 f"the gateway's key (LB_CLUSTER_SSH_KEY) in {host.ssh_target}'s authorized_keys, its host key in "
-                 f"LB_CLUSTER_KNOWN_HOSTS; try `ssh {host.ssh_target} true` from the gateway"),
+                 f"the gateway's key (LB_SERVER_SSH_KEY) in {host.ssh_target}'s authorized_keys, its host key in "
+                 f"LB_SERVER_KNOWN_HOSTS; try `ssh {host.ssh_target} true` from the gateway"),
                 (time.monotonic() - t0) * 1000)
 
 

@@ -72,7 +72,7 @@ def test_the_vllm_node_env_carries_none_of_faster_whispers():
 
 
 def test_a_knob_the_selected_engine_does_not_read_is_refused():
-    stt = parse_fleet(STT, "fleet.yml").clusters["stt"]
+    stt = parse_fleet(STT, "fleet.yml").servers["stt"]
     with pytest.raises(ValueError, match="takes no max_queue"):
         validate_launch(stt, {"max_queue": 4})
     with pytest.raises(ValueError, match="compute_type"):
@@ -84,16 +84,15 @@ def test_a_knob_the_selected_engine_does_not_read_is_refused():
 
 def test_the_fleet_launch_block_may_name_them():
     text = STT.replace("      max_num_seqs: 4\n", "      max_num_seqs: 4\n      max_queue: 4\n")
-    with pytest.raises(ValueError, match="takes no max_queue"):
-        parse_fleet(text, "fleet.yml")          # the boot model is vLLM's
+    assert "takes no max_queue" in parse_fleet(text, "fleet.yml").servers["stt"].unlaunchable   # the boot model is vLLM's
     fw = text.replace("model: whisper-large-v3-turbo\n", f"model: {FW}\n").replace(
         "choices: [whisper-large-v3-turbo, faster-whisper-large-v3-turbo]", f"choices: [{FW}]").replace(
         f'{{vllm: "vllm-audio@sha256:{"3" * 64}", faster-whisper: "{FW_IMAGE}"}}', f'"{FW_IMAGE}"')
-    assert parse_fleet(fw, "fleet.yml").clusters["stt"].launch.max_queue == 4
+    assert parse_fleet(fw, "fleet.yml").servers["stt"].launch.max_queue == 4
 
 
 def test_the_engine_block_of_a_cluster():
-    stt = parse_fleet(STT, "fleet.yml").clusters["stt"]
+    stt = parse_fleet(STT, "fleet.yml").servers["stt"]
     block = engine_block(stt, FW)
     assert block["task"] == "transcription" and block["tiles"] == ["speech"]
     assert block["engine"]["name"] == "faster-whisper"

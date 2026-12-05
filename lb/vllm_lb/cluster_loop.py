@@ -30,7 +30,8 @@ from vllm_lb.atomic import write_json
 from vllm_lb.catalog import RANK_ROLES, ModelCatalog, availability_key
 from vllm_lb.cluster import (CLUSTER_MODE, RELEASE, BoxObs, Desired, DesiredStore, Down, Halt, Heal, Observed, Plan,
                              RamHolder, RankObs, ReleaseReservation, Reservation, Reserve, StartHang, Up, at_rest, blockers,
-                             NodeDown, limits_view, plan, plan_local, plan_node_hold, plan_observed)
+                             NodeDown, actively_refused, limits_view, owned_rank, plan, plan_local, plan_node_hold,
+                             plan_observed)
 from vllm_lb.topology import observed_view
 from vllm_lb.probe import ollama_ps_reply
 from vllm_lb.saturation import gpu_view
@@ -39,7 +40,7 @@ from vllm_lb.cluster_exec import LOG_LINES_RANGE, launch_problem, resolved_launc
 from vllm_lb.memory_estimate import GIB, MemoryEstimate, estimate_memory
 from vllm_lb.cluster_startup import StartupPhase, read_startup, stated_prefill_budget
 from vllm_lb.config import Config
-from vllm_lb.hub import Hub
+from vllm_lb.hub import Hub, head_of
 from vllm_lb.leases import BrokerLeases
 from vllm_lb.state import CLUSTER, VLLM, Lease
 
@@ -95,7 +96,7 @@ def _rank(raw) -> RankObs | None:
     r = raw.get("rank") if isinstance(raw, dict) else None
     if not isinstance(r, dict):
         return None
-    gen, code, choice = r.get("gen"), r.get("exit_code"), r.get("model_choice")
+    gen, code, choice, server = r.get("gen"), r.get("exit_code"), r.get("model_choice"), r.get("server")
     reason = r.get("exit_reason")
     present, running = bool(r.get("present")), bool(r.get("running"))
     # LOST, NOT EXITED: the container started before the box's current boot (both on the box's own clock —
@@ -107,7 +108,8 @@ def _rank(raw) -> RankObs | None:
                    gen=gen if isinstance(gen, int) and not isinstance(gen, bool) else None,
                    exit_code=code if isinstance(code, int) and not isinstance(code, bool) else None,
                    model_choice=choice if isinstance(choice, str) and choice else None,
-                   exit_reason=reason if isinstance(reason, str) else "", lost=lost)
+                   exit_reason=reason if isinstance(reason, str) else "", lost=lost,
+                   server=server if isinstance(server, str) and server else None)
 
 
 def _number(raw, key: str) -> float | None:
@@ -209,6 +211,9 @@ class ClusterLoop:
         self._observed_at: float | None = None
         self._state = "unknown"
         self._since = clock()
+        #: an observed node: when its host began refusing it without a break (None: it answers, or is unreachable —
+        #: which may hide a running node) — Phase A F3
+        self._refused_since: float | None = None
         self._loading: dict = {}
         self._logs_at: float | None = None
         #: job id → when it was first seen back in the queue under a standing rank of this generation.
@@ -216,6 +221,11 @@ class ClusterLoop:
         #: The other declared clusters on this cluster's boxes → whether each holds its box now (`ClusterRun.peers`, set
         #: by the run) — whose broker reservation a node shares, and for whom it keeps its own.
         self.peers: Callable[[], dict[str, bool]] = dict
+        #: Which server owns a rank on these boxes that carries NO server label (launched before the label existed):
+        #: the one whose switch holds the boxes in mode cluster, else the one whose view still holds them, or None
+        #: (`ClusterRun.unlabeled_owner`, set by the run). None here = a loop outside a run, i.e. a one-server fleet's:
+        #: its own switch and view decide (`_unlabeled_owner`).
+        self.unlabeled_owner: Callable[[], str | None] | None = None
         #: box → what it HAS (spec id → Availability), and when every box was last asked. Paced apart
         #: from the status poll: it is a look at several folders, and the picker needs it, not the tick.
         self._availability: dict[str, dict | None] = {}
@@ -375,11 +385,19 @@ class ClusterLoop:
         asked of anything. No switch to read, no executor to call, no boot to record: the LB started nothing. The
         view is the pair's shape (`topology.observed_view`), so the page draws the same card for it."""
         snap = self.hub.snapshot(now)
-        head = next((b for b in snap.backends if b.url == self.cfg.cluster_url), None)
+        head = head_of(snap.backends, self.cfg)
         live = bool(head is not None and head.live)
         error = (head.last_error if head is not None else "") or ""
         box = self.hosts[0].box
-        p = plan_observed(live=live, error=error, box=box)
+        # refused since: the first tick of an UNBROKEN run of active refusals (Phase A F3: the settle window) — an
+        # answer, a timeout or no route ends the run, so only a host that keeps refusing settles to off
+        refused = not live and actively_refused(error)
+        if not refused:
+            self._refused_since = None
+        elif self._refused_since is None:
+            self._refused_since = now
+        p = plan_observed(live=live, error=error, box=box,
+                          refused_s=now - self._refused_since if self._refused_since is not None else 0.0)
         self._note_state(p, now)
         # HOW LONG IT HAS BEEN UP: the engine's own process start, off the /metrics the probe read
         # (`process_start_time_seconds`) — the node's clock is this box's, so no offset is taken.
@@ -417,18 +435,13 @@ class ClusterLoop:
             problems.append(str(exc))
         report = nc.read_report(node_dir, now)
         snap = self.hub.snapshot(now)
-        head = next((b for b in snap.backends if b.url == self.cfg.cluster_url), None)
+        head = head_of(snap.backends, self.cfg)
         live = bool(head is not None and head.live)
         error = (head.last_error if head is not None else "") or ""
         busy = head.waiting + max(head.running, head.inflight) if live else 0
-        # A BOOT NODE NOBODY HAS ASKED ANYTHING OF, AND NOT UP, IS STARTED: the fleet's run_at_boot is the wish —
-        # written once, at its boot default, the moment an applier listens to apply it. A node already answering is
-        # left as it runs (observed); an unreadable wish is never overwritten.
-        if (wish is None and not problems and not live and report["listening"]
-                and topology.fleet_cluster(self.cfg).run_at_boot):
-            wish = wish_store.write(nc.UP, {}, now=now, force=False)
-            log.info("cluster: %s runs at boot: wish #%d up at the fleet's boot default", self.cfg.cluster_name,
-                     wish["id"])
+        # A NODE NOBODY HAS ASKED ANYTHING OF STARTS NOTHING (2026-12-03): every launchable server is in the run, and
+        # only a stored wish — its switch — starts one. The loop never writes a wish of its own (the fleet's
+        # `run_at_boot` did, until it was retired: being in the run is no longer a wish to be up).
         box = self.hosts[0].box
         p = plan_local(desired=wish, intent=released, report=report, live=live, error=error, busy=busy, box=box)
         # THE BOX IS HELD THROUGH broker_parrot FIRST (`Control.reserves`, the broker on): the pair's reservation
@@ -611,7 +624,7 @@ class ClusterLoop:
         `running_jobs` the stepper reads, as the pair's boxes carry them. Broker off: `unreserved`, said."""
         if not self._reserves():
             why = ("the broker is off (LB_BROKER_ENABLED): nothing reserves " + box + " in broker_parrot"
-                   if not self.cfg.broker_enabled else f"cluster {self.cfg.cluster_name} reserves nothing (its fleet "
+                   if not self.cfg.broker_enabled else f"server {self.cfg.cluster_name} reserves nothing (its fleet "
                    f"entry: control {self.cfg.cluster_control}, its reserve rule)")
             return {**view, "reservation": {"state": "unreserved", "detail": why}}
         readable, current, jobs = getattr(self, "_hold_seen", None) or (False, None, None)
@@ -768,12 +781,14 @@ class ClusterLoop:
         boxes = {}
         requeued: dict[str, float] = {}
         backends = self.hub.backends()
-        head = next((b for b in backends if b.url == self.cfg.cluster_url), None)
+        head = head_of(backends, self.cfg)
         live = bool(head is not None and head.live)
         errors = getattr(self.executor, "last_error", {}) or {}
+        owner = self._unlabeled_owner(desired)
         for i, h in enumerate(self.hosts):
             raw = self._status.get(h.box)
-            rank = _rank(raw)
+            # WHOSE RANK: another server's (or nobody's) is foreign — not present for this server (`owned_rank`).
+            rank = owned_rank(_rank(raw), self.cfg.cluster_name, unlabeled_owner=owner)
             current, stale = (reservations or {}).get(h.box, (None, ()))
             requeued_s = None
             # Back in the queue under a standing rank of this generation: a lane restart re-queued it.
@@ -820,6 +835,17 @@ class ClusterLoop:
                         head_model=self._loaded.served_name if self._loaded is not None else None,
                         start_quiet_s=None if self._progress is None else self._progress[2] - self._progress[1],
                         start_phase=str((self._progress[0] if self._progress else {}).get("phase") or ""))
+
+    def _unlabeled_owner(self, desired: Desired) -> str | None:
+        """The server that owns an unlabeled rank on these boxes this tick: the run's answer, or — a loop outside a run,
+        a one-server fleet's — this server when its own switch says cluster or its own view still holds (observed, and
+        not `off`: a Stop writes mode classic, and the server keeps its ranks until they are down; `unknown` — never
+        observed — claims nothing), else nobody."""
+        if self.unlabeled_owner is not None:
+            return self.unlabeled_owner()
+        from vllm_lb.cluster_run import view_holds
+        name = self.cfg.cluster_name
+        return name if desired.mode == CLUSTER_MODE or view_holds(self.hub.cluster_views.get(name)) else None
 
     # ── act ─────────────────────────────────────────────────────────────────
 
@@ -1002,10 +1028,17 @@ class ClusterLoop:
         """`throughput.kv_pool` of the cluster head — what the engine's own `vllm:cache_config_info` said
         about the pool it allocated, as the prober last scraped it. None while it is not answering."""
         snap = self.hub.snapshot()
-        head = next((b for b in snap.backends if b.url == self.cfg.cluster_url), None)
+        head = head_of(snap.backends, self.cfg)
         if head is None or not head.live:
             return None
         return self.hub.throughput(head, snap.now).get("kv_pool")
+
+    def _launch_build(self, eff: dict | None) -> str | None:
+        """The build of the running launch's model (its CLUSTER_MODE launch profile), or None while none runs or the
+        catalog has no such profile (served_window.py then says why the window cannot be told)."""
+        spec = self.store.catalog.get(eff.get("model_choice")) if eff else None
+        prof = spec.profile(CLUSTER_MODE) if spec is not None else None
+        return prof.build if prof is not None else None
 
     def _effective(self, desired: Desired, observed: Observed) -> dict | None:
         """`cluster.effective`: the RESOLVED settings the running pair was launched with — null unless both
@@ -1562,6 +1595,13 @@ class ClusterLoop:
             # WHAT THE RUNNING PAIR WAS LAUNCHED WITH, every default resolved; null when no pair runs. The
             # performance log tags each sample with it, so it is what ran — never what is wanted now.
             "effective": eff,
+            # THE WINDOW THE RUNNING LAUNCH WAS STARTED WITH — the `<max_model_len>` `tp-rank up` was given (TensorFold's
+            # `--context`): the window a head whose engine never lists one serves (served_window.py, hub.py). Null
+            # whenever `effective` is.
+            "launch_window": eff.get("max_model_len") if eff else None,
+            # ...and the BUILD that launch ran (its launch profile's): which server answers, so where it states its
+            # window is read off that build (served_window.py, library/images/<engine>.yml). Null whenever `effective` is.
+            "launch_build": self._launch_build(eff),
             # What an engine knob left at null resolves to for the chosen model, and what an unwritten switch
             # offers: the page shows these where the operator has chosen nothing.
             "defaults": self._defaults(desired),

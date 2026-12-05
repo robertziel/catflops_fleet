@@ -1,10 +1,30 @@
 {
-  "about": "THE MODEL AXIS (vllm_lb/catalog.py `document`): what each checkpoint IS, as its config.json says — format, architectures, quant format, window, layer shapes — plus its label and served name. Facts are {value, source}; `python -m vllm_lb.model_facts <checkpoint>` reads them from a staged folder. No path: WHERE a checkpoint sits is the deployment's (the fleet file's `checkpoints`).",
+  "about": "THE MODEL AXIS (vllm_lb/catalog.py `document`): what each checkpoint IS, as its config.json says — format, architectures, quant format, window, layer shapes — plus its label and served name. Facts are {value, source}; `python -m vllm_lb.model_facts <checkpoint>` reads them from a staged folder. No path: WHERE a checkpoint sits is the deployment's (the fleet file's `checkpoints`). `family` is the model family the board groups a tile under; `sources` says, per checkpoint role (weights, draft, each declared variant), the published checkpoint a box can fetch — {hub, repo, the full 40-hex revision, gated} — or null with a note saying what is unknown (catalog.ModelSource). A stated source is verified against the hub and tied to the row by the repository's own record (a deploy/stage-*.sh pin, the fleet example's snapshot folder, the row's fact sources); the fetched folder is derived from it, <hf_cache>/hub/models--<org>--<name>/snapshots/<revision>.",
   "models": [
     {
       "id": "qwen3.8-flash-next-hibrid48",
       "label": "Qwen3.8 Flash-Next hibrid48 · MoE NVFP4",
       "served_name": "Qwen/Qwen3.8-Flash-Next",
+      "family": "Qwen3.8 Flash-Next",
+      "sources": {
+        "weights": null,
+        "draft": null,
+        "variants": {
+          "uncensored": null
+        },
+        "notes": {
+          "weights": "a mixed-precision (ModelOpt MIXED_PRECISION) build assembled for this fleet (qwen38-flash-next-cluster/Qwen3.8-Flash-Next-hibrid48); this repository records no published repository or revision it can be fetched from",
+          "draft": "no separate drafter checkpoint: its MTP drafter ships inside the weights' own folder",
+          "variants.uncensored": "the staged twin is myllmbox/Qwen3.8-Flash-Next-hibrid48-uncensored @572e216abdc523306fa9e1ded741b26b59d1169e REWRITTEN into hibrid48's ModelOpt layout by deploy/sglang-27b-tp2/ct_to_modelopt.py: the published bytes are not the folder served, so no fetch yields it"
+        },
+        "licenses": {
+          "weights": {
+            "value": "qwen-community-1.0",
+            "inherited_from": "Qwen/Qwen3.8-Flash-Next@812d96e10a0dd82b69d749e68693698cf6c36daa",
+            "source": "not stated: no published repository holds these weights (sources.notes.weights: a ModelOpt MIXED_PRECISION build of Qwen3.8 Flash-Next assembled for this fleet); built from Qwen/Qwen3.8-Flash-Next@812d96e10a0dd82b69d749e68693698cf6c36daa, whose card states license `other` / license_name qwen-community-1.0 with its LICENSE file (read 2026-12-04 off the Hugging Face API, cardData.license_name)"
+          }
+        }
+      },
       "size_gib": 98.1,
       "quant_method": {
         "value": "modelopt_mixed",
@@ -70,6 +90,26 @@
       "id": "qwen3.8-flash-next-sglang",
       "label": "Qwen3.8 Flash-Next hibrid48 · MoE NVFP4 · SGLang NEXTN",
       "served_name": "Qwen/Qwen3.8-Flash-Next-SGLang",
+      "family": "Qwen3.8 Flash-Next",
+      "sources": {
+        "weights": null,
+        "draft": null,
+        "variants": {
+          "uncensored": null
+        },
+        "notes": {
+          "weights": "a mixed-precision (ModelOpt MIXED_PRECISION) build assembled for this fleet (qwen38-flash-next-cluster/Qwen3.8-Flash-Next-hibrid48); this repository records no published repository or revision it can be fetched from",
+          "draft": "no separate drafter checkpoint: its MTP drafter ships inside the weights' own folder",
+          "variants.uncensored": "the staged twin is myllmbox/Qwen3.8-Flash-Next-hibrid48-uncensored @572e216abdc523306fa9e1ded741b26b59d1169e REWRITTEN into hibrid48's ModelOpt layout by deploy/sglang-27b-tp2/ct_to_modelopt.py: the published bytes are not the folder served, so no fetch yields it"
+        },
+        "licenses": {
+          "weights": {
+            "value": "qwen-community-1.0",
+            "inherited_from": "Qwen/Qwen3.8-Flash-Next@812d96e10a0dd82b69d749e68693698cf6c36daa",
+            "source": "not stated: no published repository holds these weights (sources.notes.weights: a ModelOpt MIXED_PRECISION build of Qwen3.8 Flash-Next assembled for this fleet); built from Qwen/Qwen3.8-Flash-Next@812d96e10a0dd82b69d749e68693698cf6c36daa, whose card states license `other` / license_name qwen-community-1.0 with its LICENSE file (read 2026-12-04 off the Hugging Face API, cardData.license_name)"
+          }
+        }
+      },
       "size_gib": 98.1,
       "quant_method": {
         "value": "modelopt_mixed",
@@ -135,6 +175,26 @@
       "id": "qwen3.8-flash-next-tensorfold-nvfp4",
       "label": "Qwen3.8 Flash-Next NVFP4 · TensorFold native · RoCE",
       "served_name": "Qwen/Qwen3.8-Flash-Next-TensorFold",
+      "family": "Qwen3.8 Flash-Next",
+      "sources": {
+        "weights": {
+          "hub": "huggingface",
+          "repo": "nvidia/Qwen3.8-Flash-Next-NVFP4",
+          "revision": "fc694b54fb0174e0913e6adf86691ef85a4ead47",
+          "gated": false
+        },
+        "draft": null,
+        "variants": {},
+        "notes": {
+          "draft": "no separate drafter checkpoint: its MTP drafter ships inside the weights' own folder"
+        },
+        "licenses": {
+          "weights": {
+            "value": "nvidia-open-model-license",
+            "source": "the model card of nvidia/Qwen3.8-Flash-Next-NVFP4 at fc694b54fb01 — read 2026-12-04 off the Hugging Face API (cardData.license: `other` / nvidia-open-model-license; the card's Governing Terms name the NVIDIA Open Model License, and its Additional Information the Qwen Community License 1.0 of the base model Qwen/Qwen3.8-Flash-Next)"
+          }
+        }
+      },
       "size_gib": 123.6,
       "quant_method": {
         "value": "modelopt",
@@ -205,6 +265,26 @@
       "id": "qwen3.8-flash-next-tensorfold-mlx-mtp",
       "label": "Qwen3.8 Flash-Next MLX 4-bit MTP · TensorFold 0.6.6",
       "served_name": "Qwen/Qwen3.8-Flash-Next-MLX-TensorFold",
+      "family": "Qwen3.8 Flash-Next",
+      "sources": {
+        "weights": {
+          "hub": "huggingface",
+          "repo": "TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP",
+          "revision": "2b170fa6309d5d1ee380b35636075fac7945f286",
+          "gated": false
+        },
+        "draft": null,
+        "variants": {},
+        "notes": {
+          "draft": "no separate drafter checkpoint: its MTP drafter ships inside the weights' own folder"
+        },
+        "licenses": {
+          "weights": {
+            "value": "qwen-community-1.0",
+            "source": "the model card of TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP at 2b170fa6309d — read 2026-12-04 off the Hugging Face API (cardData.license: `other` / qwen-community-1.0, its LICENSE file)"
+          }
+        }
+      },
       "size_gib": 105.5,
       "quant_method": {
         "value": null,
@@ -244,6 +324,45 @@
       "id": "qwen3.8-27b-tensorfold-nvfp4",
       "label": "Qwen3.8 27B NVFP4 · TensorFold (one box) · DFlash2",
       "served_name": "Qwen/Qwen3.8-27B-TensorFold-NVFP4",
+      "family": "Qwen3.8 27B",
+      "sources": {
+        "weights": {
+          "hub": "huggingface",
+          "repo": "nvidia/Qwen3.8-27B-NVFP4",
+          "revision": "482ca0f3832238542f8f5295dde86b5f22711d80",
+          "gated": false
+        },
+        "draft": {
+          "hub": "huggingface",
+          "repo": "z-lab/Qwen3.8-27B-DFlash2",
+          "revision": "50307d4c4cde6860d4eee73e2547cd786fe8e8a4",
+          "gated": false
+        },
+        "variants": {
+          "uncensored": {
+            "hub": "huggingface",
+            "repo": "edp1096/Huihui-RadixArk-Qwen3.8-27B-abliterated-NVFP4",
+            "revision": "21565d389fe573a32c1c425e0c7ade204ddb2263",
+            "gated": false
+          }
+        },
+        "notes": {},
+        "licenses": {
+          "weights": {
+            "value": "apache-2.0",
+            "source": "the model card of nvidia/Qwen3.8-27B-NVFP4 at 482ca0f38322 — read 2026-12-04 off the Hugging Face API (cardData.license)"
+          },
+          "draft": {
+            "value": "apache-2.0",
+            "source": "the model card of z-lab/Qwen3.8-27B-DFlash2 at 50307d4c4cde — read 2026-12-04 off the Hugging Face API (cardData.license)"
+          },
+          "variants.uncensored": {
+            "value": "apache-2.0",
+            "inherited_from": "huihui-ai/Huihui-Qwen3.8-27B-abliterated@739e3c5b89849f6c238ce1e5b70008612ae42cdd",
+            "source": "not stated on edp1096/Huihui-RadixArk-Qwen3.8-27B-abliterated-NVFP4@21565d389fe573a32c1c425e0c7ade204ddb2263 (its card has no license field); its card's base_model is huihui-ai/Huihui-Qwen3.8-27B-abliterated@739e3c5b89849f6c238ce1e5b70008612ae42cdd, whose card states apache-2.0 (read 2026-12-04 off the Hugging Face API, cardData.license)"
+          }
+        }
+      },
       "size_gib": 20.4,
       "quant_method": {
         "value": "modelopt_mixed",
@@ -265,11 +384,11 @@
       },
       "chat": {
         "value": true,
-        "source": "a Qwen3.8 instruct checkpoint served through TensorFold's OpenAI and Anthropic APIs (MiaAI-Lab Qwen3.8-27B-DGX-Spark-TensorFold @ c11ff13; the pair's 27B spike, worklog/tensorfold-27b-spike.md: greedy answer and tool call passed, 2026-10-29)"
+        "source": "a Qwen3.8 instruct checkpoint served through TensorFold's OpenAI chat API only: MiaAI-Lab Qwen3.8-27B-DGX-Spark-TensorFold @ c11ff13 runs TensorFold v0.6.0 (c4646171), whose src/tensorfold/server/http.py do_POST routes /v1/chat/completions, /v1/completions and the Responses API and answers every other path 404 — no /v1/messages. Its servers state protocols [openai_chat] (library/images/tensorfold.yml builds.mia27b); a server the fleet file opts in (`translate: [anthropic_messages]`) is given Anthropic requests translated to that OpenAI chat API, every field mapped exactly or refused naming it (messages_via_chat.py), and any other is refused 400 protocol_not_served. The pair's 27B spike, worklog/tensorfold-27b-spike.md: greedy answer and tool call passed over the OpenAI API, 2026-10-29"
       },
       "task": {
         "value": "chat",
-        "source": "a generative LLM checkpoint served through the engine's OpenAI and Anthropic chat APIs; it takes no audio upload"
+        "source": "a generative LLM checkpoint served through the engine's OpenAI chat API (no /v1/messages: see chat); it takes no audio upload"
       },
       "limits": {
         "max_model_len": 262144,
@@ -280,13 +399,40 @@
       },
       "uncensored": {
         "default": true,
-        "calibration": "the same twin as the vLLM and SGLang 27B rows' (its config.json read 2026-11-30: quant_method modelopt, the original's shape); never started on TensorFold"
+        "calibration": "the same twin as the vLLM and SGLang 27B rows' (its config.json read 2026-11-30: quant_method modelopt, the original's shape); never started on TensorFold. Its source rev 21565d38 IS the staged twin byte for byte: that revision's config.json (sha256 6e6fb6989aae), model.safetensors.index.json (dd0819091f57) and three shards (2dd1fab18868, 6abd8c5a6643, db8d565a03b7, from the hub's LFS ids) equal the staged folder's sha256s (compared 2026-12-03, the hub read off Hugging Face, the staged copy where it sits)"
       }
     },
     {
       "id": "qwen3.8-27b-tensorfold-mlx",
       "label": "Qwen3.8 27B MLX 4-bit · TensorFold (one box) · DFlash2",
       "served_name": "Qwen/Qwen3.8-27B-TensorFold-MLX",
+      "family": "Qwen3.8 27B",
+      "sources": {
+        "weights": {
+          "hub": "huggingface",
+          "repo": "TensorFold/Qwen3.8-27B-MLX-4bit",
+          "revision": "22d8d538154e0e5b6f8dcb1fcc74a60a0798104c",
+          "gated": false
+        },
+        "draft": {
+          "hub": "huggingface",
+          "repo": "z-lab/Qwen3.8-27B-DFlash2",
+          "revision": "50307d4c4cde6860d4eee73e2547cd786fe8e8a4",
+          "gated": false
+        },
+        "variants": {},
+        "notes": {},
+        "licenses": {
+          "weights": {
+            "value": "apache-2.0",
+            "source": "the model card of TensorFold/Qwen3.8-27B-MLX-4bit at 22d8d538154e — read 2026-12-04 off the Hugging Face API (cardData.license)"
+          },
+          "draft": {
+            "value": "apache-2.0",
+            "source": "the model card of z-lab/Qwen3.8-27B-DFlash2 at 50307d4c4cde — read 2026-12-04 off the Hugging Face API (cardData.license)"
+          }
+        }
+      },
       "size_gib": 15.0,
       "quant_method": {
         "value": null,
@@ -304,7 +450,7 @@
         "value": [
           "Qwen3_5ForConditionalGeneration"
         ],
-        "source": "TensorFold/Qwen3.8-27B-MLX-4bit's config.json (sha256 14b65a0ee065, read 2026-11-30 where it is staged): Qwen3_5ForConditionalGeneration. The recipe names Vontra/Qwen3.8-27B-MLX-4bit: the same architectures and quantization (affine 4-bit, group 64) and the same 2,180 tensors, 333 of them the vision tower's (both indexes read 2026-11-30)"
+        "source": "TensorFold/Qwen3.8-27B-MLX-4bit's config.json (sha256 14b65a0ee065, read 2026-11-30 where it is staged): Qwen3_5ForConditionalGeneration. The recipe names Vontra/Qwen3.8-27B-MLX-4bit: the same architectures and quantization (affine 4-bit, group 64) and the same 2,180 tensors, 333 of them the vision tower's (both indexes read 2026-11-30). Its source rev 22d8d538 IS the staged copy: the staged folder's own .cache/huggingface/download metadata records that revision for config.json and model.safetensors.index.json, and their etags (3fb03e916f49, 05a3a3a17368) equal the staged files' git blob ids; that config.json is the one whose sha256 14b65a0ee065 is read above (compared 2026-12-03)"
       },
       "vision": {
         "value": true,
@@ -312,11 +458,11 @@
       },
       "chat": {
         "value": true,
-        "source": "a Qwen3.8 instruct checkpoint served through TensorFold's OpenAI and Anthropic APIs (MiaAI-Lab Qwen3.8-27B-DGX-Spark-TensorFold @ c11ff13; the pair's 27B spike, worklog/tensorfold-27b-spike.md: greedy answer and tool call passed, 2026-10-29)"
+        "source": "a Qwen3.8 instruct checkpoint served through TensorFold's OpenAI chat API only: MiaAI-Lab Qwen3.8-27B-DGX-Spark-TensorFold @ c11ff13 runs TensorFold v0.6.0 (c4646171), whose src/tensorfold/server/http.py do_POST routes /v1/chat/completions, /v1/completions and the Responses API and answers every other path 404 — no /v1/messages. Its servers state protocols [openai_chat] (library/images/tensorfold.yml builds.mia27b); a server the fleet file opts in (`translate: [anthropic_messages]`) is given Anthropic requests translated to that OpenAI chat API, every field mapped exactly or refused naming it (messages_via_chat.py), and any other is refused 400 protocol_not_served. The pair's 27B spike, worklog/tensorfold-27b-spike.md: greedy answer and tool call passed over the OpenAI API, 2026-10-29"
       },
       "task": {
         "value": "chat",
-        "source": "a generative LLM checkpoint served through the engine's OpenAI and Anthropic chat APIs; it takes no audio upload"
+        "source": "a generative LLM checkpoint served through the engine's OpenAI chat API (no /v1/messages: see chat); it takes no audio upload"
       },
       "limits": {
         "max_model_len": 262144,
@@ -330,6 +476,45 @@
       "id": "inkling-2-mini-tensorfold-nvfp4",
       "label": "Inkling 2 Mini NVFP4 · TensorFold (one box) · DFlash2",
       "served_name": "thinkingmachines/Inkling-2-Mini",
+      "family": "Inkling 2",
+      "sources": {
+        "weights": {
+          "hub": "huggingface",
+          "repo": "thinkingmachines/Inkling-2-Mini",
+          "revision": "7a67ae2314b44ef05c87fd1d4d311c58aaeb18f6",
+          "gated": false
+        },
+        "draft": {
+          "hub": "huggingface",
+          "repo": "incoai/Inkling-2-Mini-DFlash2",
+          "revision": "4f9088ea66c21f2b99ed657d1941c306b03e84d2",
+          "gated": false
+        },
+        "variants": {
+          "uncensored": {
+            "hub": "huggingface",
+            "repo": "Blackfrost-AI/Inkling-2-Mini-Derisked",
+            "revision": "c352150aacc7d0ca4f6e4f4994cfe39b1077daa8",
+            "gated": false
+          }
+        },
+        "notes": {},
+        "licenses": {
+          "weights": {
+            "value": "apache-2.0",
+            "source": "the model card of thinkingmachines/Inkling-2-Mini at 7a67ae2314b4 — read 2026-12-04 off the Hugging Face API (cardData.license)"
+          },
+          "variants.uncensored": {
+            "value": "apache-2.0",
+            "inherited_from": "thinkingmachines/Inkling-2-Mini@7a67ae2314b44ef05c87fd1d4d311c58aaeb18f6",
+            "source": "not stated as a licence on Blackfrost-AI/Inkling-2-Mini-Derisked@c352150aacc7d0ca4f6e4f4994cfe39b1077daa8: its card says license `other` and 'Released subject to the upstream Inkling-2-Mini model terms and notices' (README, License and disclaimer); its card's base_model is thinkingmachines/Inkling-2-Mini@7a67ae2314b44ef05c87fd1d4d311c58aaeb18f6, whose card states apache-2.0 (read 2026-12-04 off the Hugging Face API, cardData.license)"
+          },
+          "draft": {
+            "value": "apache-2.0",
+            "source": "the model card of incoai/Inkling-2-Mini-DFlash2 at 4f9088ea66c2 — read 2026-12-04 off the Hugging Face API (cardData.license)"
+          }
+        }
+      },
       "size_gib": 20.0,
       "quant_method": {
         "value": "modelopt",
@@ -355,7 +540,7 @@
       },
       "chat": {
         "value": true,
-        "source": "a Thinking Machines instruct checkpoint served through TensorFold's OpenAI and Anthropic APIs (MiaAI-Lab Inkling-2-Mini-DGX-Spark-TensorFold @ 3c1c460c: structured output and tool_choice 10/10, its smoke test and vision check passed, 2026-11-29)"
+        "source": "a Thinking Machines instruct checkpoint served through TensorFold's OpenAI and Anthropic APIs (MiaAI-Lab Inkling-2-Mini-DGX-Spark-TensorFold @ 3c1c460c: structured output and tool_choice 10/10, its smoke test and vision check passed, 2026-11-29). It drafts with the recipe's DFlash2 model, incoai/Inkling-2-Mini-DFlash2 @ 4f9088ea66c21f2b99ed657d1941c306b03e84d2 (MiaAI-Lab Inkling-2-Mini-DGX-Spark-TensorFold @ 3c1c460c scripts/config.sh DRAFTER_REPO/DRAFTER_REV): compared 2026-12-04, its model.safetensors sha256 217980ab00d1 is the hub's LFS id at that revision, the recipe's DRAFTER_SHA256 and the staged Inkling-2-Mini-DFlash2 folder's"
       },
       "task": {
         "value": "chat",
@@ -377,6 +562,38 @@
       "id": "qwen3.8-27b-nvidia-nvfp4",
       "label": "Qwen3.8 27B · dense NVFP4",
       "served_name": "Qwen/Qwen3.8-27B",
+      "family": "Qwen3.8 27B",
+      "sources": {
+        "weights": {
+          "hub": "huggingface",
+          "repo": "nvidia/Qwen3.8-27B-NVFP4",
+          "revision": "482ca0f3832238542f8f5295dde86b5f22711d80",
+          "gated": false
+        },
+        "draft": null,
+        "variants": {
+          "uncensored": {
+            "hub": "huggingface",
+            "repo": "edp1096/Huihui-RadixArk-Qwen3.8-27B-abliterated-NVFP4",
+            "revision": "21565d389fe573a32c1c425e0c7ade204ddb2263",
+            "gated": false
+          }
+        },
+        "notes": {
+          "draft": "no separate drafter checkpoint: no recipe of this model drafts with one"
+        },
+        "licenses": {
+          "weights": {
+            "value": "apache-2.0",
+            "source": "the model card of nvidia/Qwen3.8-27B-NVFP4 at 482ca0f38322 — read 2026-12-04 off the Hugging Face API (cardData.license)"
+          },
+          "variants.uncensored": {
+            "value": "apache-2.0",
+            "inherited_from": "huihui-ai/Huihui-Qwen3.8-27B-abliterated@739e3c5b89849f6c238ce1e5b70008612ae42cdd",
+            "source": "not stated on edp1096/Huihui-RadixArk-Qwen3.8-27B-abliterated-NVFP4@21565d389fe573a32c1c425e0c7ade204ddb2263 (its card has no license field); its card's base_model is huihui-ai/Huihui-Qwen3.8-27B-abliterated@739e3c5b89849f6c238ce1e5b70008612ae42cdd, whose card states apache-2.0 (read 2026-12-04 off the Hugging Face API, cardData.license)"
+          }
+        }
+      },
       "size_gib": 20.4,
       "quant_method": {
         "value": "modelopt_mixed",
@@ -444,13 +661,30 @@
       },
       "uncensored": {
         "default": true,
-        "calibration": "ARCH-EXACT, NOT CALIBRATION-VERIFIED (2026-10-07): edp1096/Huihui-RadixArk-Qwen3.8-27B-abliterated-NVFP4, 20.4 GiB in 3 shards, identical shape to nvidia/Qwen3.8-27B-NVFP4 (same architectures, quant_method modelopt, layer count, max_position_embeddings 262144). The memory block is the ORIGINAL's measurement and has not been watched loading on this checkpoint."
+        "calibration": "ARCH-EXACT, NOT CALIBRATION-VERIFIED (2026-10-07): edp1096/Huihui-RadixArk-Qwen3.8-27B-abliterated-NVFP4, 20.4 GiB in 3 shards, identical shape to nvidia/Qwen3.8-27B-NVFP4 (same architectures, quant_method modelopt, layer count, max_position_embeddings 262144). The memory block is the ORIGINAL's measurement and has not been watched loading on this checkpoint. Its source rev 21565d38 IS the staged twin byte for byte: that revision's config.json (sha256 6e6fb6989aae), model.safetensors.index.json (dd0819091f57) and three shards (2dd1fab18868, 6abd8c5a6643, db8d565a03b7, from the hub's LFS ids) equal the staged folder's sha256s (compared 2026-12-03, the hub read off Hugging Face, the staged copy where it sits)."
       }
     },
     {
       "id": "qwen3.8-27b-nvfp4",
       "label": "Qwen3.8 27B · dense NVFP4",
       "served_name": "qwen3.8:latest",
+      "family": "Qwen3.8 27B",
+      "sources": {
+        "weights": null,
+        "draft": null,
+        "variants": {},
+        "notes": {
+          "weights": "a compressed-tensors NVFP4 folder staged as base.qwen3.8-dense-nvfp4-vllm; this repository records no published repository or revision it came from",
+          "draft": "no separate drafter checkpoint: no recipe of this model drafts with one"
+        },
+        "licenses": {
+          "weights": {
+            "value": "apache-2.0",
+            "inherited_from": "Qwen/Qwen3.8-27B@37561816e66b5b9153b1b64c10968c18c1e6f4a0",
+            "source": "not stated: no published repository holds these weights (sources.notes.weights: a compressed-tensors NVFP4 folder staged by hand); a quantization of Qwen/Qwen3.8-27B@37561816e66b5b9153b1b64c10968c18c1e6f4a0, whose card states apache-2.0 (read 2026-12-04 off the Hugging Face API, cardData.license)"
+          }
+        }
+      },
       "size_gib": 18.4,
       "quant_method": {
         "value": "compressed-tensors",
@@ -521,6 +755,31 @@
       "id": "qwen3.8-27b-dflash2",
       "label": "Qwen3.8 27B · dense NVFP4, BF16 head · DFlash2",
       "served_name": "Qwen/Qwen3.8-27B-DFlash2",
+      "family": "Qwen3.8 27B",
+      "sources": {
+        "weights": null,
+        "draft": {
+          "hub": "huggingface",
+          "repo": "z-lab/Qwen3.8-27B-DFlash2",
+          "revision": "50307d4c4cde6860d4eee73e2547cd786fe8e8a4",
+          "gated": false
+        },
+        "variants": {},
+        "notes": {
+          "weights": "a local copy of nvidia/Qwen3.8-27B-NVFP4 with lm_head moved to BF16 by deploy/dflash2-27b-tp2/make_bf16_lmhead.py: no published repository holds these bytes"
+        },
+        "licenses": {
+          "weights": {
+            "value": "apache-2.0",
+            "inherited_from": "nvidia/Qwen3.8-27B-NVFP4@482ca0f3832238542f8f5295dde86b5f22711d80",
+            "source": "not stated: no published repository holds these bytes (sources.notes.weights: a local copy with lm_head moved to BF16); copied from nvidia/Qwen3.8-27B-NVFP4@482ca0f3832238542f8f5295dde86b5f22711d80, whose card states apache-2.0 (read 2026-12-04 off the Hugging Face API, cardData.license)"
+          },
+          "draft": {
+            "value": "apache-2.0",
+            "source": "the model card of z-lab/Qwen3.8-27B-DFlash2 at 50307d4c4cde — read 2026-12-04 off the Hugging Face API (cardData.license)"
+          }
+        }
+      },
       "size_gib": 22.1,
       "quant_method": {
         "value": "modelopt_mixed",
@@ -582,6 +841,45 @@
       "id": "qwen3.8-27b-sglang-dflash2",
       "label": "Qwen3.8 27B · dense NVFP4 · SGLang DFlash2",
       "served_name": "Qwen/Qwen3.8-27B-SGLang",
+      "family": "Qwen3.8 27B",
+      "sources": {
+        "weights": {
+          "hub": "huggingface",
+          "repo": "nvidia/Qwen3.8-27B-NVFP4",
+          "revision": "482ca0f3832238542f8f5295dde86b5f22711d80",
+          "gated": false
+        },
+        "draft": {
+          "hub": "huggingface",
+          "repo": "z-lab/Qwen3.8-27B-DFlash2",
+          "revision": "50307d4c4cde6860d4eee73e2547cd786fe8e8a4",
+          "gated": false
+        },
+        "variants": {
+          "uncensored": {
+            "hub": "huggingface",
+            "repo": "edp1096/Huihui-RadixArk-Qwen3.8-27B-abliterated-NVFP4",
+            "revision": "21565d389fe573a32c1c425e0c7ade204ddb2263",
+            "gated": false
+          }
+        },
+        "notes": {},
+        "licenses": {
+          "weights": {
+            "value": "apache-2.0",
+            "source": "the model card of nvidia/Qwen3.8-27B-NVFP4 at 482ca0f38322 — read 2026-12-04 off the Hugging Face API (cardData.license)"
+          },
+          "draft": {
+            "value": "apache-2.0",
+            "source": "the model card of z-lab/Qwen3.8-27B-DFlash2 at 50307d4c4cde — read 2026-12-04 off the Hugging Face API (cardData.license)"
+          },
+          "variants.uncensored": {
+            "value": "apache-2.0",
+            "inherited_from": "huihui-ai/Huihui-Qwen3.8-27B-abliterated@739e3c5b89849f6c238ce1e5b70008612ae42cdd",
+            "source": "not stated on edp1096/Huihui-RadixArk-Qwen3.8-27B-abliterated-NVFP4@21565d389fe573a32c1c425e0c7ade204ddb2263 (its card has no license field); its card's base_model is huihui-ai/Huihui-Qwen3.8-27B-abliterated@739e3c5b89849f6c238ce1e5b70008612ae42cdd, whose card states apache-2.0 (read 2026-12-04 off the Hugging Face API, cardData.license)"
+          }
+        }
+      },
       "size_gib": 20.4,
       "quant_method": {
         "value": "modelopt_mixed",
@@ -668,13 +966,33 @@
       },
       "uncensored": {
         "default": true,
-        "calibration": "ARCH-EXACT, NOT CALIBRATION-VERIFIED (2026-10-07): edp1096/Huihui-RadixArk-Qwen3.8-27B-abliterated-NVFP4, 20.4 GiB in 3 shards, identical shape to nvidia/Qwen3.8-27B-NVFP4 (same architectures, quant_method modelopt, layer count, max_position_embeddings 262144). The memory block is the ORIGINAL's measurement and has not been watched loading on this checkpoint."
+        "calibration": "ARCH-EXACT, NOT CALIBRATION-VERIFIED (2026-10-07): edp1096/Huihui-RadixArk-Qwen3.8-27B-abliterated-NVFP4, 20.4 GiB in 3 shards, identical shape to nvidia/Qwen3.8-27B-NVFP4 (same architectures, quant_method modelopt, layer count, max_position_embeddings 262144). The memory block is the ORIGINAL's measurement and has not been watched loading on this checkpoint. Its source rev 21565d38 IS the staged twin byte for byte: that revision's config.json (sha256 6e6fb6989aae), model.safetensors.index.json (dd0819091f57) and three shards (2dd1fab18868, 6abd8c5a6643, db8d565a03b7, from the hub's LFS ids) equal the staged folder's sha256s (compared 2026-12-03, the hub read off Hugging Face, the staged copy where it sits)."
       }
     },
     {
       "id": "glm-5.3-flash-nvfp4",
       "label": "GLM-5.3-Flash · MoE NVFP4",
       "served_name": "zai-org/GLM-5.3-Flash",
+      "family": "GLM-5.3",
+      "sources": {
+        "weights": {
+          "hub": "huggingface",
+          "repo": "RedHatAI/GLM-5.3-Flash-NVFP4",
+          "revision": "18d55bfd5a2194887738da73753975c9d3842f46",
+          "gated": false
+        },
+        "draft": null,
+        "variants": {},
+        "notes": {
+          "draft": "no separate drafter checkpoint: no recipe of this model drafts with one"
+        },
+        "licenses": {
+          "weights": {
+            "value": "mit",
+            "source": "the model card of RedHatAI/GLM-5.3-Flash-NVFP4 at 18d55bfd5a21 — read 2026-12-04 off the Hugging Face API (cardData.license)"
+          }
+        }
+      },
       "size_gib": 184.29,
       "quant_method": {
         "value": "compressed-tensors",
@@ -718,6 +1036,26 @@
       "id": "deepseek-v4-flash-nvfp4",
       "label": "DeepSeek-V4-Flash-0731 · MoE NVFP4",
       "served_name": "deepseek-ai/DeepSeek-V4-Flash",
+      "family": "DeepSeek-V4",
+      "sources": {
+        "weights": {
+          "hub": "huggingface",
+          "repo": "nvidia/DeepSeek-V4-Flash-0731-NVFP4",
+          "revision": "f1caa71142bd0be02f728c79f75042ac1e461579",
+          "gated": false
+        },
+        "draft": null,
+        "variants": {},
+        "notes": {
+          "draft": "no separate drafter checkpoint: no recipe of this model drafts with one"
+        },
+        "licenses": {
+          "weights": {
+            "value": "mit",
+            "source": "the model card of nvidia/DeepSeek-V4-Flash-0731-NVFP4 at f1caa71142bd — read 2026-12-04 off the Hugging Face API (cardData.license)"
+          }
+        }
+      },
       "size_gib": 163.48,
       "quant_method": {
         "value": "deepseek_v4_fp8",
@@ -761,6 +1099,26 @@
       "id": "mai-ui-2b",
       "label": "MAI-UI 2B · Qwen3-VL BF16",
       "served_name": "Tongyi-MAI/MAI-UI-2B",
+      "family": "MAI-UI",
+      "sources": {
+        "weights": {
+          "hub": "huggingface",
+          "repo": "Tongyi-MAI/MAI-UI-2B",
+          "revision": "503050934809558c8dfd2ddedaf9621fa74ac2de",
+          "gated": false
+        },
+        "draft": null,
+        "variants": {},
+        "notes": {
+          "draft": "no separate drafter checkpoint: no recipe of this model drafts with one"
+        },
+        "licenses": {
+          "weights": {
+            "value": "apache-2.0",
+            "source": "the model card of Tongyi-MAI/MAI-UI-2B at 503050934809 — read 2026-12-04 off the Hugging Face API (cardData.license)"
+          }
+        }
+      },
       "size_gib": 3.963,
       "quant_method": {
         "value": null,
@@ -830,6 +1188,26 @@
       "id": "whisper-large-v3-turbo",
       "label": "Whisper large-v3-turbo · vLLM FP16",
       "served_name": "openai/whisper-large-v3-turbo",
+      "family": "Whisper",
+      "sources": {
+        "weights": {
+          "hub": "huggingface",
+          "repo": "openai/whisper-large-v3-turbo",
+          "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
+          "gated": false
+        },
+        "draft": null,
+        "variants": {},
+        "notes": {
+          "draft": "a speech-to-text model: no drafter"
+        },
+        "licenses": {
+          "weights": {
+            "value": "mit",
+            "source": "the model card of openai/whisper-large-v3-turbo at 41f01f3fe87f — read 2026-12-04 off the Hugging Face API (cardData.license)"
+          }
+        }
+      },
       "size_gib": 1.511,
       "quant_method": {
         "value": null,
@@ -847,7 +1225,7 @@
         "value": [
           "WhisperForConditionalGeneration"
         ],
-        "source": "read 2026-10-30 from the staged checkpoint's own config.json (whisper-large-v3-turbo)"
+        "source": "read 2026-10-30 from the staged checkpoint's own config.json (whisper-large-v3-turbo). Its source rev 41f01f3f IS the staged copy: the staged folder's own .cache/huggingface/download metadata records that revision for every file, config.json's etag (ad2f44ff1ed6) equals its git blob id and model.safetensors's (542566a422ae) its sha256 (compared 2026-12-03)"
       },
       "chat": {
         "value": false,
@@ -869,6 +1247,26 @@
       "id": "faster-whisper-large-v3-turbo",
       "label": "Whisper large-v3-turbo · faster-whisper CT2 FP16",
       "served_name": "/models/faster-whisper-large-v3-turbo",
+      "family": "Whisper",
+      "sources": {
+        "weights": {
+          "hub": "huggingface",
+          "repo": "dropbox-dash/faster-whisper-large-v3-turbo",
+          "revision": "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf",
+          "gated": false
+        },
+        "draft": null,
+        "variants": {},
+        "notes": {
+          "draft": "a speech-to-text model: no drafter"
+        },
+        "licenses": {
+          "weights": {
+            "value": "mit",
+            "source": "the model card of dropbox-dash/faster-whisper-large-v3-turbo at 0a363e9161cb — read 2026-12-04 off the Hugging Face API (cardData.license)"
+          }
+        }
+      },
       "size_gib": 1.51,
       "quant_method": {
         "value": null,
@@ -906,6 +1304,26 @@
       "id": "faster-whisper-large-v3",
       "label": "Whisper large-v3 · faster-whisper CT2 FP16",
       "served_name": "/models/faster-whisper-large-v3",
+      "family": "Whisper",
+      "sources": {
+        "weights": {
+          "hub": "huggingface",
+          "repo": "Systran/faster-whisper-large-v3",
+          "revision": "edaa852ec7e145841d8ffdb056a99866b5f0a478",
+          "gated": false
+        },
+        "draft": null,
+        "variants": {},
+        "notes": {
+          "draft": "a speech-to-text model: no drafter"
+        },
+        "licenses": {
+          "weights": {
+            "value": "mit",
+            "source": "the model card of Systran/faster-whisper-large-v3 at edaa852ec7e1 — read 2026-12-04 off the Hugging Face API (cardData.license)"
+          }
+        }
+      },
       "size_gib": 2.88,
       "quant_method": {
         "value": null,
@@ -943,6 +1361,26 @@
       "id": "parakeet-tdt-0.6b-v3",
       "label": "Parakeet TDT 0.6B v3 · NeMo",
       "served_name": "/models/parakeet-tdt-0.6b-v3",
+      "family": "Parakeet",
+      "sources": {
+        "weights": {
+          "hub": "huggingface",
+          "repo": "nvidia/parakeet-tdt-0.6b-v3",
+          "revision": "541d1f99c6b0c3cd0b11a95167540bb8edefd82b",
+          "gated": false
+        },
+        "draft": null,
+        "variants": {},
+        "notes": {
+          "draft": "a speech-to-text model: no drafter"
+        },
+        "licenses": {
+          "weights": {
+            "value": "cc-by-4.0",
+            "source": "the model card of nvidia/parakeet-tdt-0.6b-v3 at 541d1f99c6b0 — read 2026-12-04 off the Hugging Face API (cardData.license)"
+          }
+        }
+      },
       "size_gib": 2.34,
       "quant_method": {
         "value": null,

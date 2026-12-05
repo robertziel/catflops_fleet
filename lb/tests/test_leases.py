@@ -13,7 +13,7 @@ from vllm_lb.config import Config, VllmBox
 from vllm_lb.leases import BrokerLeases
 from vllm_lb.state import LEASE_LOST, LEASE_QUEUED, LEASE_RUNNING
 
-CFG = Config(lease_max_hold_s=1234,
+CFG = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", lease_max_hold_s=1234,
              vllm_boxes=(VllmBox("box-a-gpu", "box-a", "http://192.0.2.10:8000"),
                          VllmBox("box-b-gpu", "box-b", "http://192.0.2.11:8000")),
              lease_workflow="vllm_lb_lease",

@@ -341,6 +341,38 @@ def _profile_pin(spec: ModelSpec | None) -> int | None:
     return profile.kv_cache_memory if profile is not None else None
 
 
+def ssh_options(ssh_bin: str, key_path: str, known_hosts: str, control_dir: str) -> list[str]:
+    """THE ONE ssh COMMAND LINE every script this gateway sends to a box runs under, without its target (tp-rank here,
+    box-setup in box_setup.py, the store questions in inventory.py; build.sh is given exactly these words as BOX_SSH):
+    the pinned key and known_hosts, never a prompt, a dead link noticed within ~15 s, and one shared connection per box
+    (`ControlMaster`) — see the module docstring for why each option is there."""
+    return [ssh_bin, "-i", key_path,
+            "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+            "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={known_hosts}",
+            "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5",
+            "-o", "ServerAliveCountMax=2",
+            "-o", "ControlMaster=auto", "-o", f"ControlPath={control_dir}/cm-%C",
+            "-o", "ControlPersist=120"]
+
+
+def ssh_argv(ssh_bin: str, key_path: str, known_hosts: str, control_dir: str, target: str, command: str) -> list[str]:
+    """`ssh_options` then `-- <target> <command>`. The `--` ends ssh's options: the target (the fleet file's
+    `boxes.<b>.ssh`, which the loader already holds to a user name's first character) is never read as one — a
+    `-oProxyCommand=…` would otherwise run a command on the gateway (security review, 2026-12-03)."""
+    return [*ssh_options(ssh_bin, key_path, known_hosts, control_dir), "--", target, command]
+
+
+def remote_command(env: dict, words: list[str]) -> str:
+    """`env K=V … bash -s -- <words>`, quoted for the box's login shell, which parses it: the script travels on stdin,
+    so nothing on a box is run by path. A key that is not a variable name cannot be quoted, so it is refused (ValueError)
+    before anything is dialled."""
+    bad = [key for key in env if not _ENV_KEY.fullmatch(key)]
+    if bad:
+        raise ValueError(f"env keys must be variable names, not {bad!r}")
+    assignments = [f"{key}={shlex.quote(str(value))}" for key, value in env.items()]
+    return " ".join(["env", *assignments, "bash", "-s", "--", *map(shlex.quote, words)])
+
+
 class ClusterExecutor(ABC):
     """THE EXECUTOR INTERFACE (vllm_lb/executors.py): the verbs the cluster loop runs a cluster by — each answering
     for ONE host (`ClusterHost`) and never raising for a box or a link (`last_error` keeps why). One class per way a
@@ -373,7 +405,7 @@ class SshExecutor(ClusterExecutor):
     def __init__(self, *, key_path: str, known_hosts: str, script_path: str,
                  env: dict[str, str] | None = None, ssh_bin: str = "ssh",
                  status_timeout_s: float = 15.0, action_timeout_s: float = 90.0,
-                 control_dir: str = "/tmp") -> None:
+                 control_dir: str = "/tmp", identity=None) -> None:
         self.key_path = key_path
         self.known_hosts = known_hosts
         #: Read on every call, so a redeployed script is the one the next call sends.
@@ -387,6 +419,10 @@ class SshExecutor(ClusterExecutor):
         self.control_dir = control_dir
         #: box -> the text of its last failure; "" once a call to that box succeeds again.
         self.last_error: dict[str, str] = {}
+        #: WHICH IDENTITY A RANK IS LABELLED WITH (vllm_lb/box_setup.py `BoxSetup.identity`): (box, ssh target) →
+        #: (fleet id, box id), or why the box has not passed box setup over that connection. None: this executor sends
+        #: none, and tp-rank refuses an `up` without them — a rank is never launched unlabelled or labelled on a guess.
+        self.identity = identity
 
     # ── the verbs ──────────────────────────────────────────────────────────
 
@@ -438,6 +474,21 @@ class SshExecutor(ClusterExecutor):
         except LaunchRefused as exc:
             self._fail(host, "up", str(exc))
             return False, self.last_error[host.box]
+        if spec is not None and spec.in_store:
+            # A STORE MODEL is looked for in THIS box's store (`ModelSpec.dirs_on`), never under the roots.
+            try:
+                env = {**(env or {}), "CLUSTER_MODELS_DIRS": ":".join(spec.dirs_on(host.models_store, host.box))}
+            except ValueError as exc:
+                self._fail(host, "up", str(exc))
+                return False, self.last_error[host.box]
+        if self.identity is not None:
+            # THE BOX'S IDENTITY, as box setup verified it over THIS connection: tp-rank labels the rank with it and
+            # checks the box's own identity file says the same. Not set up yet is a box state, retried — not a refusal.
+            got = self.identity(host.box, host.ssh_target)
+            if isinstance(got, str):
+                self._fail(host, "up", got)
+                return False, self.last_error[host.box]
+            env = {**(env or {}), "CLUSTER_FLEET_ID": got[0], "CLUSTER_BOX_ID": got[1]}
         return self._action(host, words, env=env)
 
     def halt(self, host: ClusterHost) -> tuple[bool, str]:
@@ -502,9 +553,13 @@ class SshExecutor(ClusterExecutor):
             image = spec.profile(CLUSTER_MODE).image
             if image not in images:
                 images.append(image)
+        try:
+            models = "\n".join(f"{s.name}\t" + ":".join(s.dirs_on(host.models_store, host.box)) for s in specs)
+        except ValueError as exc:
+            self._fail(host, "availability", str(exc))
+            return None
         proc = self._run(host, ["availability"], self.status_timeout_s,
-                         {"CLUSTER_AVAILABILITY_MODELS":
-                          "\n".join(f"{s.name}\t" + ":".join(s.cluster_dirs) for s in specs),
+                         {"CLUSTER_AVAILABILITY_MODELS": models,
                           "CLUSTER_AVAILABILITY_IMAGES": " ".join(images)})
         if proc is None:
             return None
@@ -538,14 +593,7 @@ class SshExecutor(ClusterExecutor):
     # ── plumbing ───────────────────────────────────────────────────────────
 
     def _argv(self, host: ClusterHost, command: str) -> list[str]:
-        return [self.ssh_bin, "-i", self.key_path,
-                "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
-                "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={self.known_hosts}",
-                "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5",
-                "-o", "ServerAliveCountMax=2",
-                "-o", "ControlMaster=auto", "-o", f"ControlPath={self.control_dir}/cm-%C",
-                "-o", "ControlPersist=120",
-                host.ssh_target, command]
+        return ssh_argv(self.ssh_bin, self.key_path, self.known_hosts, self.control_dir, host.ssh_target, command)
 
     def _command(self, host: ClusterHost, words: list[str], extra: dict | None = None) -> str:
         """`env K=V … bash -s -- <words>`, quoted for the box's login shell, which parses it. It names
@@ -558,11 +606,7 @@ class SshExecutor(ClusterExecutor):
             env.update(CLUSTER_KV_OFFLOAD_DIR=host.kv_offload.dir, CLUSTER_KV_OFFLOAD_MOUNT=host.kv_offload.mount,
                        CLUSTER_KV_OFFLOAD_DISK_RANKS=str(host.kv_offload.disk_ranks),
                        CLUSTER_KV_OFFLOAD_RAM_GB=str(host.kv_offload.ram_gb or ""))
-        bad = [key for key in env if not _ENV_KEY.fullmatch(key)]
-        if bad:
-            raise ValueError(f"env keys must be variable names, not {bad!r}")
-        assignments = [f"{key}={shlex.quote(str(value))}" for key, value in env.items()]
-        return " ".join(["env", *assignments, "bash", "-s", "--", *map(shlex.quote, words)])
+        return remote_command(env, words)
 
     def _run(self, host: ClusterHost, words: list[str], timeout: float,
              env: dict | None = None) -> subprocess.CompletedProcess[str] | None:
@@ -739,6 +783,7 @@ def _is_status(data: object) -> bool:
     return (isinstance(rank.get("present"), bool) and isinstance(rank.get("running"), bool)
             and _int_or_none(rank.get("gen")) and _int_or_none(rank.get("exit_code"))
             and (choice is None or isinstance(choice, str))
+            and (rank.get("server") is None or isinstance(rank.get("server"), str))
             and isinstance(data.get("broker_vllm_running"), bool)
             and isinstance(mem, (int, float)) and not isinstance(mem, bool))
 

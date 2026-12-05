@@ -75,7 +75,7 @@ second. Nothing is ever signalled: this runner starts processes and never stops 
 
 RUNNING IT
 
-    python3 lb/bench_queue_runner.py      # the head is LB_CLUSTER_URL: the environment's, else lb/.env's
+    python3 lb/bench_queue_runner.py      # the head is LB_CLUSTER_URL, set in the environment
 
   and, to survive a reboot, the user unit rendered from deploy/:
 
@@ -337,9 +337,9 @@ def stored_model(lb_url: str, timeout: float = 8.0) -> dict:
     except (urllib.error.URLError, OSError, ValueError) as exc:
         out["error"] = f"{type(exc).__name__}: {exc}"
         return out
-    cluster = status.get("cluster") if isinstance(status, dict) else None
+    cluster = status.get("server") if isinstance(status, dict) else None
     if not isinstance(cluster, dict):
-        out["error"] = "/lb/status carries no cluster block"
+        out["error"] = "/lb/status carries no server block"
         return out
     desired = cluster.get("desired") if isinstance(cluster.get("desired"), dict) else {}
     loaded = cluster.get("loaded_model") if isinstance(cluster.get("loaded_model"), dict) else {}
@@ -584,7 +584,7 @@ def parse(argv=None):
                         "this number as the default and may ask for another within CAP_MIN_RANGE")
     p.add_argument("--lb-url", default=bench_session.LB_URL)
     p.add_argument("--metrics-url", default=bench_session.default_metrics_url(),
-                   help="the head engine's /metrics (default: LB_CLUSTER_URL + /metrics, from the environment or lb/.env)")
+                   help="the head engine's /metrics (default: LB_CLUSTER_URL + /metrics, from the environment)")
     p.add_argument("--model", default=bench_session.MODEL)
     p.add_argument("--tick", type=float, default=2.0, help="seconds between passes")
     p.add_argument("--once", action="store_true", help="one pass, then exit")
@@ -606,7 +606,7 @@ def parse(argv=None):
                         "runner's network still cannot reach Anthropic; anything else refuses the request")
     opts = p.parse_args(argv)
     if not opts.metrics_url:
-        p.error("no head engine to read: LB_CLUSTER_URL is set neither in the environment nor in lb/.env "
+        p.error("no head engine to read: LB_CLUSTER_URL is not set in the environment "
                 "(the head rank's vLLM URL, e.g. http://<head>:8100), and no --metrics-url was passed")
     opts.bench_dir = pathlib.Path(opts.bench_dir)
     opts.queue_dir = pathlib.Path(opts.queue_dir)

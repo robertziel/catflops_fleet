@@ -302,7 +302,7 @@ def test_generation_131_is_relaunched_at_the_capture_limit_and_its_evidence_is_s
     first_down = next(i for i, c in enumerate(calls) if c[0] == "down")
     asked = {c[:2] for c in calls[:first_down] if c[0] in ("logs", "stacks")}
     assert {("logs", "box-a"), ("logs", "box-b"), ("stacks", "box-a"), ("stacks", "box-b")} <= asked
-    where = tmp_path / "start-hangs" / f"gen{gen}-attempt1"
+    where = Path(world.cfg.cluster_state_path).with_name("start-hangs") / f"gen{gen}-attempt1"
     assert (where / "box-a-stacks.txt").read_text() == STACKS["box-a"]
     assert "plan (flashinfer/prefill.py:2340)" in (where / "box-a-stacks.txt").read_text()
     assert "barrier (torch/distributed/distributed_c10d.py" in (where / "box-b-stacks.txt").read_text()
@@ -360,11 +360,11 @@ def test_after_two_relaunches_a_third_hang_is_stalled_and_halted_with_its_logs_k
     v = world.tick(seconds=15)
     assert v["state"] == "stalled" and "hung in" in v["detail"] and "137" not in v["detail"], f"{v['state']} — {v['detail']}"
     assert len(world.calls("up")) == launches, "nothing relaunched: the halt is the operator's to lift"
-    hangs = tmp_path / "start-hangs"
+    hangs = Path(world.cfg.cluster_state_path).with_name("start-hangs")
     assert sorted(p.name for p in hangs.iterdir()) == [f"gen{gen}-attempt{k}" for k in (1, 2, 3)]
     assert json.loads((hangs / f"gen{gen}-attempt3" / "hang.json").read_text())["relaunch"] is False
 
-    boots = [json.loads(line) for f in sorted((tmp_path / "perf").glob("boots-*.jsonl"))
+    boots = [json.loads(line) for f in sorted(Path(world.cfg.cluster_state_path).with_name("perf").glob("boots-*.jsonl"))
              for line in f.read_text().splitlines()]
     assert [(b["generation"], b["attempt"], b["outcome"]) for b in boots] == [(gen, 1, "failed"), (gen, 2, "failed"),
                                                                              (gen, 3, "failed")]
@@ -420,7 +420,7 @@ def test_the_relaunch_budget_survives_an_lb_restart(world):
 
 
 def test_hang_evidence_keeps_the_newest_ten_and_never_touches_a_folder_it_did_not_write(world, tmp_path):
-    root = tmp_path / "start-hangs"
+    root = Path(world.cfg.cluster_state_path).with_name("start-hangs")
     old = time.time() - 86400
     for g in range(1001, 1013):
         (root / f"gen{g}-attempt1").mkdir(parents=True)

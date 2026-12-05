@@ -18,7 +18,7 @@
 # HF_HUB_OFFLINE=1. Nothing is downloaded at launch, and no rank can launch a different drafter from
 # its peer's.
 #
-# The verify-then-rename pattern is deploy/stage-qwen38-27b-nvfp4.sh's: a copy lands as <name>.partial
+# The verify-then-rename pattern is lb/cluster/fetch-checkpoint's: a copy lands as <name>.partial
 # and is renamed only once every file matched the manifest, so the final name means a whole checkpoint.
 set -euo pipefail
 

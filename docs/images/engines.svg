@@ -51,7 +51,7 @@
   <text x="518" y="110" class="ctitle">Model library</text>
   <text x="660" y="110" class="note">lb/vllm_lb/library · one entry per model</text>
   <text x="518" y="138" class="val">models.json · <tspan class="note">facts read from config.json</tspan></text>
-  <text x="518" y="162" class="val"><tspan class="cy">recipes.json</tspan> {engine, build} · <tspan class="gr">node_engine</tspan></text>
+  <text x="518" y="162" class="val"><tspan class="cy">recipes/&lt;id&gt;.yml</tspan> {engine, build, targets} · <tspan class="gr">node_engine</tspan></text>
   <text x="518" y="186" class="val">measurements.json · <tspan class="note">covers engine × acc × TP</tspan></text>
   <text x="518" y="210" class="note">where it sits: your fleet file's checkpoints.&lt;id&gt;</text>
 

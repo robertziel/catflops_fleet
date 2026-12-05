@@ -22,8 +22,8 @@ services:
       - 'exec env $${EDGE_NODE_MAX_QUEUE:+MAX_QUEUE_SIZE=$$EDGE_NODE_MAX_QUEUE FAIL_FAST_WHEN_BUSY=false} nice -n "$$EDGE_NODE_NICE" python -m transcription'
     command: []
     environment:
-      MODEL_SIZE: "/models/${EDGE_NODE_MODEL:?set in deploy/standalone/.env}"
+      MODEL_SIZE: "/models/${EDGE_NODE_MODEL:?set EDGE_NODE_MODEL in the node's env file (an --env-file of this compose)}"
       DEVICE: cuda
-      MAX_ACTIVE_REQUESTS: "${EDGE_NODE_MAX_NUM_SEQS:?set in deploy/standalone/.env}"
-      WORKER_ID: "${EDGE_NODE_NAME:?set in deploy/standalone/.env}"
+      MAX_ACTIVE_REQUESTS: "${EDGE_NODE_MAX_NUM_SEQS:?set EDGE_NODE_MAX_NUM_SEQS in the node's env file (an --env-file of this compose)}"
+      WORKER_ID: "${EDGE_NODE_NAME:?set EDGE_NODE_NAME in the node's env file (an --env-file of this compose)}"
       EDGE_NODE_MAX_QUEUE:

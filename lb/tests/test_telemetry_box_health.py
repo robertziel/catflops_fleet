@@ -29,6 +29,9 @@ from fleet_telemetry.readers.rdma import PHY_COUNTERS, RdmaPorts
 from tests.telemetry_fixtures import (DCB_APP_DSCP, DCB_APPTRUST, DCB_PFC, ETHTOOL_S_MLX5, KMSG_RECORDS, RDMA_TWO_PORTS,
                                       VMSTAT, plant)
 
+#: The senders' shared HMAC secret these envelopes are signed with (fleet_telemetry/signing.py).
+SECRET = "s" * 40
+
 
 # ── RDMA ports ────────────────────────────────────────────────────────────────
 
@@ -343,7 +346,7 @@ def test_the_largest_folders_are_sent_and_the_rest_counted(tmp_path):
 def _wire(tmp_path, **readers):
     from fleet_telemetry.sampler import envelope
     from tests.test_telemetry_sample import apu_sampler
-    return json.loads(envelope(apu_sampler(tmp_path, **readers).sample(), host="h", now=0.0))
+    return json.loads(envelope(apu_sampler(tmp_path, **readers).sample(), host="h", now=0.0, secret=SECRET))
 
 
 def test_a_box_without_rdma_says_why_and_every_other_block_still_flows(tmp_path):

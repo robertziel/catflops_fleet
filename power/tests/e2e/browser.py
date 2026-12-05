@@ -38,6 +38,28 @@ def http(base, path, *, method="GET", body=None, headers=None, auth=True):
         return e.code, e.read()
 
 
+#: A server's states in which nothing runs on its boxes (fleet_power.app.SERVER_OFF, restated: this script runs in an
+#: image without the service's package, and a rule checked against itself proves nothing).
+OFF = ("off", "failed", "stopped")
+
+
+def held_boxes(status: dict, inventory: dict) -> dict:
+    """box -> must a power-off of it ask for the tick, by power's rule (README B9) on the status this test serves:
+    a server that is not off holds the boxes it names — a server of the run, a declared one outside it that holds
+    its boxes, a classic one the gateway does not state off; one that cannot be placed (no box named, or one this
+    inventory does not know) holds every `in_cluster` box."""
+    views = status["servers"]
+    up = [list((v.get("boxes") or {}).keys() or (v.get("topology") or {}).get("boxes") or [])
+          for v in views.values() if v.get("state") not in OFF]
+    up += [list(d.get("boxes") or []) for d in status["declared"] if d["name"] not in views and d.get("holding") is not False]
+    up += [[b["box"]] if b.get("box") else [] for b in status.get("backends") or []
+           if b.get("kind") != "cluster" and b.get("server") not in views
+           and not (b.get("parked") is True and b.get("live") is not True)]
+    unplaced = any(not boxes or any(b not in inventory for b in boxes) for boxes in up)
+    return {name: any(name in boxes for boxes in up) or (bool(box["in_cluster"]) and unplaced)
+            for name, box in inventory.items()}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="http://front:8080")
@@ -52,7 +74,10 @@ def main():
     check(st == 200 and body.count(b'<script src="/power/button.js" defer></script></body>') == 1,
           "panel HTML carries exactly one injected button.js before </body>")
     st, body = http(base, "/gateway.js")
-    check(st == 200 and b"/power/button.js" not in body, "other assets pass through without injection")
+    # WITHOUT INJECTION: the tag nginx adds to the panel's HTML is in no other asset (the script may well NAME
+    # /power/button.js in a comment of its own: that is its text, not an injection).
+    check(st == 200 and b'<script src="/power/button.js" defer></script>' not in body,
+          "other assets pass through without injection")
     st, body = http(base, "/lb/status")
     check(st == 200 and b"button.js" not in body, "/lb/status (JSON) untouched")
     st, _ = http(base, "/power/api/confirm", method="POST", body=b'{"box":"box-b","action":"poweroff"}',
@@ -68,8 +93,13 @@ def main():
                  headers={"Content-Type": "application/json", "Origin": base,
                           "X-Power-User": "mallory", "X-Power-Gate": "forged"})
     check(st == 200, "client-sent X-Power-User/X-Power-Gate are replaced by nginx's (audit must say operator)", str(st))
+    # THE SERVICE REACHED DIRECTLY, past nginx. Two doors, in the service's own order: the Host it is asked for must
+    # be one it serves (POWER_ALLOWED_HOSTS — a DNS-rebinding page asks for another), else 421 before anything is
+    # read; then the gate secret only nginx holds, else 403. Each is asked for on its own.
     st, _ = http("http://power:8016", "/power/api/state", auth=False)
-    check(st == 403, "the service reached directly (no nginx gate secret) -> 403", str(st))
+    check(st == 421, "the service reached directly by a Host it does not serve -> 421", str(st))
+    st, _ = http("http://power:8016", "/power/api/state", auth=False, headers={"Host": "front"})
+    check(st == 403, "the service reached directly as its served Host, no nginx gate secret -> 403", str(st))
 
     with sync_playwright() as p:
         b = p.chromium.launch()
@@ -78,8 +108,18 @@ def main():
         page = ctx.new_page()
         errors: list[str] = []
         page.on("pageerror", lambda e: errors.append(str(e)))
+        console: list[str] = []
+        refused: list[str] = []
+        page.on("console", lambda m: console.append(m.text[:300]) if m.type == "error" else None)
+        page.on("response", lambda r: refused.append(f"{r.status} {r.url}") if r.status >= 400 else None)
         page.goto(base + "/")
-        page.wait_for_selector("#lb-backends article.card .pw-ctl", timeout=15000)
+        try:
+            page.wait_for_selector("#lb-backends article.card .pw-ctl", timeout=15000)
+        except Exception:
+            # WHY the panel drew no machine card with a control, in its own words, before the failure
+            print("NO MACHINE CARD WITH A CONTROL. page errors:", errors, "console:", console[:8],
+                  "refused:", sorted(set(refused))[:12], flush=True)
+            raise
         page.wait_for_timeout(1500)
 
         def ctl_boxes():
@@ -104,10 +144,24 @@ def main():
                   flush=True)
         st, body = http(base, "/power/api/state")
         check(st == 200 and b'"box-c"' in body, "the service still offers box-c in /api/state", str(st))
-        cluster_ctl = page.evaluate("""() => [...document.querySelectorAll('#lb-backends article.card')]
-            .filter(c => (c.querySelector('.box-name')||{}).textContent?.startsWith('box-a + box-b'))
-            .map(c => !!c.querySelector('.pw-ctl'))""")
-        check(cluster_ctl == [False], "no control on the cluster card", str(cluster_ctl))
+        # WHICH BOXES ARE HELD is read off the status this test serves — never assumed: held and not-held both.
+        status = json.loads(http(base, "/lb/status")[1])
+        held = held_boxes(status, json.loads(body)["boxes"])
+        print(f"NOTE servers {({n: v.get('state') for n, v in status['servers'].items()})}: held {held}", flush=True)
+        check(any(held.values()) and not all(held.values()), "this status holds some boxes and not others", str(held))
+        for name, want in sorted(held.items()):
+            st, got = http(base, "/power/api/confirm", method="POST", headers={"Content-Type": "application/json", "Origin": base},
+                           body=json.dumps({"box": name, "action": "poweroff"}).encode())
+            got = json.loads(got)
+            check(st == 200 and got.get("needs_cluster_ack") is want,
+                  f"{name}: a power-off {'asks for' if want else 'asks for no'} tick", f"{st} {got.get('needs_cluster_ack')}")
+        # A CONTROL IS A BOX'S, never a server's: the panel also draws a card per server (its engine card, named by
+        # the server and its topology) — none of those carries a ⏻, and no control sits outside the machine cards.
+        elsewhere = page.evaluate("""() => ({
+            named: [...document.querySelectorAll('.box-name')].filter(e => !e.closest('#lb-backends')).length,
+            controls: [...document.querySelectorAll('.pw-ctl')].filter(e => !e.closest('#lb-backends')).length})""")
+        check(elsewhere["named"] >= 1, "the panel draws a server's card beside the machine cards", str(elsewhere))
+        check(elsewhere["controls"] == 0, "no control on a server's card", str(elsewhere))
         phases = page.evaluate("""() => Object.fromEntries([...document.querySelectorAll('#lb-backends .pw-ctl')]
             .map(e => [e.dataset.box, e.querySelector('.pw-phase').textContent]))""")
         expect = {"box-a": "off", "box-b": "on", "box-c": "on"}
@@ -141,21 +195,38 @@ def main():
         text = dlg.inner_text()
         check("Power off box-b?" in text, "dialog names the box and action")
         check("DRY RUN" in text, "dialog says DRY RUN")
-        check("chat falls back" in text and "needs Start" in text, "dialog states the GB10 box consequences")
+        check("The server goes down" in text and "needs Start" in text,
+              "dialog states the box's consequence, the inventory's own words")
         # Whatever the gateway says right now — the live cluster is "running" between benchmark
         # configurations and "starting"/"off" while one is being brought up. The dialog must show
         # the state the gateway reports, not a state this test wishes for.
-        cl_state = json.loads(http(base, "/lb/status")[1])["cluster"]["state"]
-        check(f"Model cluster: {cl_state}" in text, "dialog shows the cluster state the gateway reports",
-              f"expected '{cl_state}' in: " + text.replace("\n", " | "))
+        views = status["servers"]
+        for name, view in views.items():
+            said = f"{name} {view.get('state') or 'unknown'}"
+            check(said in text and ("Server: " in text or "Servers:" in text) and "Model server" not in text, f"dialog shows server {name} in the state the gateway reports",
+                  f"expected '{said}' in: " + text.replace("\n", " | "))
+            # the gateway's own words on a server (an ssh client's stderr, once) stay behind the disclosure
+            detail = " ".join(str(view.get("detail") or "").split())
+            if detail:
+                check(detail[:60] not in text, f"server {name}: the gateway's detail is not dumped into the line")
+                why = dlg.locator("details.pw-why").first
+                why.locator("summary").click()
+                check(detail[:60] in why.inner_text(), f"server {name}: …and is behind the disclosure")
+                why.locator("summary").click()
         check("null" not in text and "undefined" not in text, "no stray null/undefined in the dialog", text)
         check(dlg.locator("input[type=text]").count() == 0, "no box name to type any more")
         check("Press and hold the button for 1 s" in text, "the dialog says how to confirm: a 1 s hold")
         hold = dlg.locator("button.pw-hold")
-        check(hold.is_disabled(), "the hold button is disabled until the cluster-drop box is ticked")
         page.screenshot(path=f"{out}/dialog-box-b-poweroff.png")
-        dlg.locator("input[type=checkbox]").check()
-        check(hold.is_enabled(), "enabled once ticked")
+        if held["box-b"]:
+            check("Stop in" in text and "⋮ menu" in text and '"Stop server" above' not in text,
+                  "box-b is held: the dialog says where the Stop is (the ⋮ menu on the panel)", text)
+            check(hold.is_disabled(), "box-b is held: the hold button is disabled until the server-drop box is ticked")
+            dlg.locator("input[type=checkbox]").check()
+            check(hold.is_enabled(), "enabled once ticked")
+        else:
+            check(dlg.locator("input[type=checkbox]").count() == 0 and hold.is_enabled(),
+                  "box-b is not held: no tick asked, the hold button is ready")
         hold.click()
         page.wait_for_timeout(800)
         check(dlg.locator(".pw-out").is_hidden() and fill() == 0, "a plain click runs nothing")
@@ -196,9 +267,14 @@ def main():
             page.click('.pw-ctl[data-box="box-c"] .pw-btn')
             dlg.locator("button.pw-hold").wait_for(timeout=10000)
             text = dlg.inner_text()
-            check("smart plug" in text and "100+" in text, "box-c dialog: services go down, power-on is its smart plug")
-            check(dlg.locator("input[type=checkbox]").count() == 0, "box-c needs no cluster tick")
+            check("smart plug" in text and "every service on the host go down" in text,
+                  "box-c dialog: services go down, power-on is its smart plug — the inventory's own words")
             page.screenshot(path=f"{out}/dialog-box-c-poweroff.png")
+            if held["box-c"]:
+                check(dlg.locator("button.pw-hold").is_disabled(), "box-c is held: the tick is asked first")
+                dlg.locator("input[type=checkbox]").check()
+            else:
+                check(dlg.locator("input[type=checkbox]").count() == 0, "box-c is not held: no tick asked")
             hold_for(dlg.locator("button.pw-hold"), 1500)
             dlg.locator(".pw-out").wait_for(state="visible", timeout=30000)
             res = dlg.locator(".pw-out").inner_text()
@@ -245,7 +321,7 @@ def main():
         check("no lock state" in text, "it does not pretend to read the cap back from the driver")
         check("2200 MHz" in text and "2300 MHz" in text and "3003" in text,
               "it names every cap and the GPU's own maximum", text[:600])
-        check("keeps serving" in text, "it says the cluster keeps serving")
+        check("the server keeps serving" in text, "it says the server keeps serving")
         check(dlg.locator("input[type=text]").count() == 0, "no box name to type for a clock change")
         titles = dlg.locator(".pw-opt button").all_inner_texts()
         check(titles == ["Limit the GPU to 2200 MHz", "Limit the GPU to 2300 MHz",
@@ -269,6 +345,8 @@ def main():
         page.set_viewport_size({"width": 390, "height": 844})
         page.wait_for_timeout(3500)
         page.locator("#lb-backends").screenshot(path=f"{out}/panel-phone-cards.png")
+        sizes = page.eval_on_selector_all("#lb-backends .pw-btn", "els => els.map(e => { const r = e.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })")
+        check(sizes and all(w >= 44 and h >= 44 for w, h in sizes), "on a phone every ⏻ is a 44 px touch target", str(sizes))
         overflow = page.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")
         check(overflow <= 0, "no horizontal scroll at 390 px", str(overflow))
         page.click('.pw-ctl[data-box="box-b"] .pw-btn')

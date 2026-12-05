@@ -4,7 +4,7 @@ The LB has no docker socket, no SSH key and no shell on the node's host, and mus
 (operator, 2026-10-11: no new credential). So the panel's Start, Stop and settings travel as ONE FILE, the pattern
 the swarm button already uses (vllm_lb/benchswarm.py: start.request → runner.json):
 
-    the page     ->  POST /lb/cluster
+    the page     ->  POST /lb/servers/<name>
     the LB       ->  validates (fleet.validate_launch: the fleet's launch block's own validator) and writes ONE file,
                      <state>/node/intent.json — whole or not at all
     the applier  ->  vllm_lb/node_applier.py, a `systemd --user` oneshot on the node's host (a .path unit on the intent,
@@ -41,7 +41,7 @@ from typing import Any
 
 from vllm_lb.atomic import retire_blueprint_field, write_json
 
-#: The directory beside the LB's cluster switch (`Config.cluster_state_path`'s), lb/state/node on the host.
+#: The directory beside the LB's cluster switch (`Config.cluster_state_path`'s), lb/state/servers/<name>/node on the host.
 NODE_DIR = "node"
 INTENT, REPORT, FRAGMENT = "intent.json", "report.json", "node.env"
 #: The node's current START identity for its broker_parrot reservation (cluster_loop `_start`), written by the LB.
@@ -64,17 +64,50 @@ LOG_TAIL_LINES = 400
 LOG_TAIL_CHARS = 65536
 
 
+#: Where the per-server state lives under the state directory — and where it lived until load balancers
+#: (docs/design/load-balancers.md, slice 7), which is refused, never read.
+SERVERS_DIR, RETIRED_SERVERS_DIR = "servers", "clusters"
+
+
 def state_path_for(root: str, name: str, names) -> str:
-    """WHERE cluster `name`'s switch lives (worklog/parallel-clusters.md) — the ONE rule the LB (`Config.for_cluster`)
-    and the host applier (node_applier.py) share, so both read the same intent. `root` is LB_CLUSTER_STATE: the switch
-    itself when the fleet names ONE cluster (live continuity: a live deployment's file stays where it is), else
-    `<dir>/clusters/<name>/<file>`, its node dir beside it (`node_dir`). ValueError for a name not among `names`."""
+    """WHERE server `name`'s switch lives — the ONE rule the LB (`Config.for_cluster`) and the host applier
+    (node_applier.py) share, so both read the same intent. `root` is LB_SERVER_STATE; the switch is
+    `<dir>/servers/<name>/<file>` WHATEVER THE SERVER COUNT, its node dir beside it (`node_dir`).
+
+    WHY no fleet-of-one branch: a server's state found under its own name in every fleet means adding a second
+    server moves nothing (the 1 -> 2 transition used to strand the first server's switch at the root), removing one
+    archives exactly its directory, and a one-box deploy and the reference fleet share one layout and one test.
+
+    ValueError — never a fresh default, since an unread switch defaults to `classic` and would stop a running
+    server — for a name not among `names`; while `<dir>/clusters/` (the directory's name before) is still there; and
+    while the one-server layout before 2026-12-03 (the switch AT `root`, its node dir at `<dir>/node`) sits where
+    this server's own files are missing: the refusal names the exact mkdir + mv."""
     names = list(names)
     if name not in names:
-        raise ValueError(f"no cluster {name!r}: the clusters are {', '.join(names) or 'none'}")
-    if len(names) == 1:
-        return root
-    return os.path.join(os.path.dirname(root), "clusters", name, os.path.basename(root))
+        raise ValueError(f"no server {name!r}: the servers are {', '.join(names) or 'none'}")
+    base = os.path.dirname(root)
+    old, new = os.path.join(base, RETIRED_SERVERS_DIR), os.path.join(base, SERVERS_DIR)
+    if os.path.isdir(old) and os.path.isdir(new):
+        # `mv clusters servers` here would nest the old directory as servers/clusters/, which nobody reads
+        raise ValueError(f"{base} holds both {RETIRED_SERVERS_DIR}/ and {SERVERS_DIR}/: move each server's directory "
+                         f"from {RETIRED_SERVERS_DIR}/<n>/ into {SERVERS_DIR}/<n>/ (or remove {RETIRED_SERVERS_DIR}/ "
+                         f"if {SERVERS_DIR}/ is current) — this gateway reads only {SERVERS_DIR}/")
+    if os.path.isdir(old):
+        raise ValueError(f"{old} holds this gateway's per-server state under its old name: move it — mv {old} {new} — "
+                         f"before starting (it is {new}/<server>/ now; never read as a fresh default)")
+    path = os.path.join(new, name, os.path.basename(root))
+    mine = os.path.dirname(path)
+    # The one-server layout before 2026-12-03: each piece still at the root while this server lacks its own. Both
+    # present (a root file left beside a server that already has one) is not ambiguous — the server's own is read.
+    moves = [(src, dst) for src, dst in ((root, path), (os.path.join(base, NODE_DIR), node_dir(path)))
+             if os.path.exists(src) and not os.path.exists(dst)]
+    if moves:
+        raise ValueError(f"{', '.join(src for src, _ in moves)} {'is' if len(moves) == 1 else 'are'} the one-server "
+                         f"layout, retired: every server's state is {new}/<server>/, one server or several — move it "
+                         f"to the server it belongs to: mkdir -p {mine} && "
+                         + " && ".join(f"mv {src} {dst}" for src, dst in moves)
+                         + " — never read as a fresh default")
+    return path
 
 
 def node_dir(cluster_state_path: str) -> str:
@@ -167,16 +200,19 @@ class IntentStore:
 
 
 def report_doc(*, heartbeat: float, host: str, applied: dict | None, container: dict | None,
-               log: str | None, applying: dict | None = None) -> dict:
+               log: str | None, applying: dict | None = None, unreachable: str = "", log_why: str = "") -> dict:
     """The report, as the applier writes it — one shape, defined here for both sides.
 
     `applied`: the last intent applied — its id, at, state, force and launch, `done_at`, and how it went: `refused`
     (the validator's or the in-flight gate's words; nothing was run), else `exit` and `stderr` (the command's tail).
     `applying`: the intent whose command is running right now ({id, at, state, force, since}), or None.
     `container`: the node container's docker state ({status, exit_code, restarts}) or None when it does not exist.
-    `log`: the node's log tail, or None."""
+    `log`: the node's log tail, or None; `log_why`: why there is none though the container exists ("" when it was read
+    or there is no container) — a `docker logs` past its timeout is said, never the pass's failure. `unreachable`: why the node's box could not be asked this pass ("" when it
+    was) — a gateway-applied node's box over its ssh (node_remote.py): container and log are then unknown, not absent."""
     return {"heartbeat": float(heartbeat), "host": host, "applied": applied, "applying": applying,
-            "container": container, "log": log[-LOG_TAIL_CHARS:] if isinstance(log, str) else None}
+            "container": container, "log": log[-LOG_TAIL_CHARS:] if isinstance(log, str) else None,
+            "unreachable": unreachable, "log_why": log_why}
 
 
 def write_report(directory: str, doc: dict) -> None:
@@ -189,7 +225,7 @@ def read_report(directory: str, now: float) -> dict:
     applying and what it last applied and how, the node container's state and log tail — and `error`, the one line
     the panel shows when nobody is listening or the report cannot be read ("" when all is well)."""
     out = {"listening": False, "heartbeat_age_s": None, "host": None, "applied": None, "applying": None,
-           "container": None, "log": None, "error": ""}
+           "container": None, "log": None, "log_why": "", "unreachable": "", "error": ""}
     path = os.path.join(directory, REPORT)
     try:
         with open(path, encoding="utf-8") as fh:
@@ -212,7 +248,9 @@ def read_report(directory: str, now: float) -> dict:
     limit = APPLIER_STALE_S + (UP_TIMEOUT_S if applying is not None else 0)
     out.update(listening=age <= limit, heartbeat_age_s=age,
                host=raw.get("host") if isinstance(raw.get("host"), str) else None,
-               applied=applied, applying=applying, container=container, log=log)
+               applied=applied, applying=applying, container=container, log=log,
+               log_why=raw.get("log_why") if isinstance(raw.get("log_why"), str) else "",
+               unreachable=raw.get("unreachable") if isinstance(raw.get("unreachable"), str) else "")
     if not out["listening"]:
         out["error"] = f"no applier listening: its last heartbeat was {age:.0f} s ago"
     return out

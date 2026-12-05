@@ -69,7 +69,8 @@ def test_a_gpu_kind_file_exists_for_every_reader_and_names_it():
 
 # ── 6. compose: per-server values from .env, GPU kind named, no published port ───────────────────
 
-COMPOSE = ("docker-compose.yml", "gpu-nvidia.yml", "gpu-amd.yml", "bridged.yml", "kmsg.yml", "disks.example.yml")
+COMPOSE = ("docker-compose.yml", "gpu-nvidia.yml", "gpu-amd.yml", "bridged.yml", "kmsg.yml", "disks.example.yml",
+           "source.yml")
 VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)([^}]*)\}")
 IPV4 = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 #: Names that would make a compose file describe one installation beyond the deployment's own words
@@ -139,7 +140,9 @@ def test_the_base_is_the_lan_broadcast_with_its_own_project():
     assert svc["environment"] == {"HW_SENDER_PORT": "${HW_SENDER_PORT:?set in lb/hw_sender/.env}",
                                   "HW_SENDER_NETWORK": "host",
                                   "HW_SENDER_DISKS": "${HW_SENDER_DISKS:?set in lb/hw_sender/.env}",
-                                  "HW_SENDER_MODELS_DIRS": "${HW_SENDER_MODELS_DIRS:?set in lb/hw_sender/.env}"}
+                                  "HW_SENDER_MODELS_DIRS": "${HW_SENDER_MODELS_DIRS:?set in lb/hw_sender/.env}",
+                                  # the gateway's LB_HW_SECRET: every datagram is signed (fleet_telemetry/signing.py)
+                                  "HW_SENDER_SECRET": "${HW_SENDER_SECRET:?set in lb/hw_sender/.env}"}
     for key in ("devices", "deploy", "gpus", "runtime", "privileged", "cap_add", "pid"):
         assert key not in svc, f"the base grants {key}: GPU access comes only from a NAMED gpu-*.yml"
 
@@ -204,6 +207,20 @@ def test_kmsg_grants_the_kernel_log_read_only_and_nothing_else():
     """The Xid counts need /dev/kmsg (readers/kernel.py): the device with cgroup permission `r` only — the sender can
     never write into the host's log — and CAP_SYSLOG (dmesg_restrict). Opt-in: the base grants neither."""
     assert _svc("kmsg.yml") == {"devices": ["/dev/kmsg:/dev/kmsg:r"], "cap_add": ["SYSLOG"]}
+
+
+def test_source_runs_the_checkouts_package_read_only_over_the_images_copy_and_grants_nothing_else():
+    """source.yml: the sender runs lb/fleet_telemetry from the checkout beside lb/hw_sender — bound READ-ONLY over the
+    image's copy at the WORKDIR the image runs it from — so a stdlib-only code change reaches a box with no image built
+    or loaded (a pair box builds nothing; a box kept image-free gets none). Only the package: no other host path."""
+    assert _svc("source.yml") == {"volumes": [{"type": "bind", "source": "../fleet_telemetry",
+                                               "target": "/opt/telemetry/fleet_telemetry", "read_only": True,
+                                               "bind": {"create_host_path": False}}]}
+    dockerfile = (SENDER / "Dockerfile").read_text()
+    assert "COPY fleet_telemetry/ /opt/telemetry/fleet_telemetry/" in dockerfile and "WORKDIR /opt/telemetry" in dockerfile
+    readme = (SENDER / "source.yml").read_text()
+    for said in ("senders first", "gateway", "Rollback", "--once", "--no-build"):
+        assert said in readme, f"source.yml's header must say {said!r}"
 
 
 def test_no_server_specific_literal_in_code():

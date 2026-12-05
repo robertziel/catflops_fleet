@@ -1,5 +1,5 @@
 """A STRICT YAML SUBSET, read and written with the standard library alone — what the setup wizard (SETUP.md) reads its
-question library and answer sheets with, and writes lb/fleet.yml with.
+question library and answer sheets with, and writes lb/fleet/fleet.yml with.
 
 Why not PyYAML: the wizard's renderer runs in python:3.12-slim, before any image of this repo is built (CLAUDE.md: a
 third-party dependency belongs to a service's Dockerfile, and deploy/setup is no service). The LB reads its fleet file

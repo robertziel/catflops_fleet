@@ -59,6 +59,9 @@ from vllm_lb.state import CLUSTER
 from vllm_lb.throughput import PREFILL_FLOOR, Throughput
 from tests.fleet import GB10_PEAK_GBPS
 
+#: The cluster loop's view of a box carries this server's rank there (cluster_loop._box_view): present = its own.
+OWN_RANK = {"present": True, "running": True}
+
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
 BUSY_A = (FIXTURES / "sglang-metrics-2026-10-02-busy-a.txt").read_text()
 BUSY_B = (FIXTURES / "sglang-metrics-2026-10-02-busy-b.txt").read_text()
@@ -419,14 +422,14 @@ def _status(choice: str, reads: list[tuple[float, dict]]) -> dict:
     from tests.fleet_files import gb10_pair
     # The pair's cards: GB10s, whose type states 273 GB/s and 323.2 TFLOP/s nvfp4 — without a peak there is no
     # CUDA CORES tile at all.
-    cfg = Config(probe_interval_s=5.0, vllm_boxes=(), 
+    cfg = Config(endpoint_bind="", probe_interval_s=5.0, vllm_boxes=(), 
                  cluster_hosts=parse_hosts(HOSTS), cluster_url=HEAD, fleet=gb10_pair(),
                  listen_host="127.0.0.1", listen_port=0)
     hub = Hub(cfg)
     hub.set_cluster({"configured": True, "state": "running",
                      "effective": {"model_choice": choice, "num_speculative_tokens": 4,
                                    "max_num_batched_tokens": 8192},
-                     "boxes": {"box-a": {"gpu": gpu_view(BOX_A)}, "box-b": {"gpu": gpu_view(BOX_A)}}})
+                     "boxes": {"box-a": {"rank": OWN_RANK, "gpu": gpu_view(BOX_A)}, "box-b": {"rank": OWN_RANK, "gpu": gpu_view(BOX_A)}}})
     for at, scrape in reads:
         hub.update_backend(HEAD, live=True, last_probe_at=at, mono_at=at, depth_known=True,
                            waiting=scrape.get("waiting") or 0, running=scrape.get("running") or 0,
@@ -441,7 +444,7 @@ def test_lb_status_draws_the_modeled_bandwidth_for_an_sglang_generation():
     assert sat["bandwidth"]["pct"] == pytest.approx(36.6, abs=0.05)
     assert sat["bandwidth_model"]["floor"] == PREFILL_FLOOR
     assert sat["verdict"] == BUSY_UNMEASURED and sat["headroom"] is None
-    assert sat["cluster_gbps"] == pytest.approx(199.6, abs=0.1)
+    assert sat["server_gbps"] == pytest.approx(199.6, abs=0.1)
     head = next(b for b in s["backends"] if b["kind"] == CLUSTER)
     assert head["throughput"]["bandwidth_model"]["gbps_per_gpu"] == pytest.approx(99.81, abs=0.01)
 

@@ -22,6 +22,7 @@ from vllm_lb.config import Config, VllmBox
 from vllm_lb.hub import Hub
 from vllm_lb.proxy import Proxy
 from vllm_lb.state import LEASE_RUNNING, Lease
+from tests.wiring import WIRING
 
 
 @pytest.fixture
@@ -29,7 +30,7 @@ def stack():
     made = []
 
     def make(backend: FakeBackend, **over):
-        cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", backend.url),), 
+        cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", backend.url),), 
                      listen_host="127.0.0.1", listen_port=0, connect_timeout_s=2.0, **over)
         hub = Hub(cfg)
         b = hub.backend_for(backend.url)
@@ -54,7 +55,7 @@ def _post(proxy, body, timeout=60):
 
 
 def test_config_defaults_and_env():
-    c = Config()
+    c = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="")
     # 1800, not 300, since 2026-10-03. Five minutes of silence was a fault when a turn was a question
     # and an answer; an agentic turn is silent for longer than that while perfectly healthy — a long
     # tool call, a follow-up turn's prefill, an extended reasoning block — and cutting it produced
@@ -62,7 +63,7 @@ def test_config_defaults_and_env():
     # as the client's own stream-idle watchdog, so neither side gives up before the other.
     assert c.stall_timeout_s == 1800.0, "30 minutes of silence mid-stream is a fault"
     assert c.first_byte_timeout_s >= 1800.0, "queueing + load + prefill must not be a fault"
-    e = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_STALL_TIMEOUT_S": "7", "LB_FIRST_BYTE_TIMEOUT_S": "99"})
+    e = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_STALL_TIMEOUT_S": "7", "LB_FIRST_BYTE_TIMEOUT_S": "99"})
     assert e.stall_timeout_s == 7.0 and e.first_byte_timeout_s == 99.0
 
 

@@ -3,13 +3,38 @@
 (fleet.load.demo.yml) is OBSERVED — every box answers tp-rank's `status` as a box with no rank running and RAM free —
 and the card offers what an operator starts a pair with, while no host is ever reached: this program opens no socket.
 
+BOX SETUP (vllm_lb/box_setup.py, lb/cluster/box-setup) sees a ready box: `probe` answers as box-setup's probe does for a
+box with docker, the NVIDIA runtime, the ROCm device nodes, every storage dir asked for, and no container of ours; `claim`
+records the identity it is given in this container's /tmp (one file per target), which the next `probe` reports — so a
+Start passes the box gate as it does on a box that was set up, and fails only where the demo reaches no host.
+
+STORE QUESTIONS run HERE, in this container, under the box's own home (/tmp/demo-homes/<target>): the provisioner's
+presence probes (`if test -e …`, the stamps: `if test -f …`), its copy (`python3 -I - stage …`) and its verify in place
+(`python3 -I -c <reader> fetch --verify-only … --manifest -`: provision.py BOX_WITH_INPUT, the script then the manifest
+the gateway fetched on stdin), lb/cluster/fetch-checkpoint on stdin — what a
+box's shell would run, so a dropped recipe's model is downloaded from the demo hub (up.sh DEMO_HUB=1), copied into the
+head's store and checked from the other box with no host reached. A box whose store is the head's directory sees the
+copy; a box whose store is `~/…` has its own home and does not.
+
+THE STORE PROBE (vllm_lb/inventory.py: the stamps by `if test -f …` above, box-setup `stock`) sees an EMPTY box: no
+image archive at its standard path, no image in its docker, every store dir 10 % full — so a recipe dropped on the demo pair is placed as a build on its head,
+and its provisioning job runs and fails where build.sh reaches no host (provision.py says it in build.sh's words).
+
 Every other verb (`up`, `down`, `halt`, `availability`, …) exits 255 naming that no box stands behind the demo, so a Start
 held in the demo fails where a Start against an unreachable box fails, in the loop's own words. The reply's shape is
 tp-rank's `status` (vllm_lb/cluster_exec.py `_is_status`): nothing is filled in that the planner reads as more."""
 import json
+import os
+import re
 import shlex
+import subprocess
 import sys
 
+STORE_COMMANDS = ("if test -e ", "if test -f ", "python3 -I - stage ", "python3 -I -c ")
+if len(sys.argv) > 2 and sys.argv[-1].startswith(STORE_COMMANDS):
+    home = "/tmp/demo-homes/" + re.sub(r"[^A-Za-z0-9_.-]", "_", sys.argv[-2])
+    os.makedirs(home, exist_ok=True)
+    sys.exit(subprocess.run(["bash", "-c", sys.argv[-1]], env={**os.environ, "HOME": home}).returncode)
 sys.stdin.buffer.read()                                # tp-rank's bytes arrive on stdin (SshExecutor._run): drained
 command = shlex.split(sys.argv[-1]) if len(sys.argv) > 1 else []
 words = command[command.index("--") + 1:] if "--" in command else []
@@ -18,5 +43,24 @@ if words[:1] == ["status"]:
                       "broker_vllm_running": False, "mem_available_gib": 110.0}))
     sys.exit(0)
 target = sys.argv[-2] if len(sys.argv) > 2 else "?"
+env = dict(w.split("=", 1) for w in command[:command.index("bash")] if "=" in w) if "bash" in command else {}
+identity = f"/tmp/demo-box-identity-{re.sub(r'[^A-Za-z0-9_.-]', '_', target)}.json"
+if words[:1] == ["probe"]:
+    seen = json.load(open(identity)) if os.path.exists(identity) else None
+    dirs = [d for d in env.get("BOX_STORAGE_DIRS", "").split(":") if d]
+    print(json.dumps({"ok": True, "hostname": target.split("@")[-1], "boot_id": "demo-boot", "docker":
+                      {"ok": True, "version": "demo"}, "runtimes": ["nvidia", "runc"], "devices": {"kfd": True, "dri": True},
+                      "storage": [{"dir": d, "exists": True} for d in dirs], "identity": seen, "containers": []}))
+    sys.exit(0)
+if words[:1] == ["stock"]:
+    disks = [d for d in env.get("BOX_DISK_DIRS", "").split(":") if d]
+    print(json.dumps({"ok": True, "docker": {"ok": True, "root": "/var/lib/docker", "images": []},
+                      "disk": [{"dir": d, "used_pct": 10} for d in disks + ["/var/lib/docker"]]}))
+    sys.exit(0)
+if words[:1] == ["claim"] and len(words) == 3:
+    with open(identity, "w") as f:
+        json.dump({"fleet": words[1], "box": words[2]}, f)
+    print(json.dumps({"ok": True, "action": "claimed", "identity": {"fleet": words[1], "box": words[2]}}))
+    sys.exit(0)
 print(f"demo stand-in: no box stands behind {target} (verb {words[:1] or '?'}): the demo reaches no host", file=sys.stderr)
 sys.exit(255)

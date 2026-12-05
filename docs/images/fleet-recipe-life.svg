@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="640" viewBox="0 0 1600 640" role="img" aria-label="Life of a recipe run: in the Recipe runner a load balancer&#x27;s tab offers the recipes of its task, an unlit one greyed with why; placement takes the largest target that fits each box group (boxes, cards, link), names the blockers, the memory it would hold and what must reach the boxes, looks for a hand-staged checkpoint in the box&#x27;s store, and refuses a box a broker lane holds with 409 box_busy unless the place says share: true, written reserve: false; one POST /lb/servers writes the servers to the fleet file; provisioning asks each box what it holds, downloads on the gateway and stages onto the head, builds or loads the image on the head, stores it and sends it to the other boxes; then the node launches, one box as control local over ssh on a port in node_ports, two boxes as control ssh with tp-rank; it serves on its load balancer, its model named on any load balancer and walked in the loose order">
+  <!-- The gateway's palette (lb/vllm_lb/static/gateway.css): page #0d1117, panels #161b22, the mark's silver, cyan and green. -->
+  <defs>
+    <style>
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+      .cap { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; letter-spacing: 1.6px; fill: #8b949e; }
+      .card { fill: #161b22; stroke: #30363d; stroke-width: 1.5; }
+      .opt { fill: #161b22; stroke: #4d5866; stroke-width: 1.5; stroke-dasharray: 6 5; }
+      .group { fill: none; stroke: #4d5866; stroke-width: 1.5; stroke-dasharray: 6 5; }
+      .title { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 19px; fill: #e6edf3; }
+      .ctitle { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 18px; fill: #e6edf3; }
+      .sub { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 15px; fill: #8b949e; }
+      .note { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; fill: #8b949e; }
+      .port { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; fill: #64EBDB; }
+      .route { fill: #1b2129; }
+      .rtext { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; fill: #B1B8C0; }
+      .verb { fill: #7BEE98; }
+      .edge { fill: none; stroke: #5a6572; stroke-width: 1.6; }
+      .hot { fill: none; stroke: #64EBDB; stroke-width: 2; }
+      .ctl { fill: none; stroke: #7BEE98; stroke-width: 1.6; stroke-dasharray: 7 5; }
+      .dash { fill: none; stroke: #5a6572; stroke-width: 1.5; stroke-dasharray: 6 5; }
+      .elabel { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; fill: #8b949e; }
+    </style>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#5a6572"/></marker>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#64EBDB"/></marker>
+    <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#7BEE98"/></marker>
+  </defs>
+
+  <rect width="1600" height="640" rx="16" fill="#0d1117"/>
+  <text x="40" y="50" class="cap">1 · PICK</text>
+  <rect x="40" y="70" width="330" height="220" rx="6" class="card"/>
+  <text x="58" y="100" class="title">Recipe runner</text>
+  <text x="58" y="126" class="sub">a tab per load balancer</text>
+  <text x="58" y="148" class="note">recipes of that LB&#x27;s task</text>
+  <text x="58" y="167" class="note">unlit → grey, with why:</text>
+  <text x="58" y="186" class="note">no tested settings · pin</text>
+  <text x="58" y="205" class="note">incomplete · no source</text>
+  <text x="58" y="224" class="note">tick boxes: placements</text>
+  <text x="430" y="50" class="cap">2 · PLACE · PER BOX GROUP</text>
+  <rect x="430" y="70" width="520" height="220" rx="6" class="card"/>
+  <text x="448" y="100" class="title">placement</text>
+  <text x="448" y="126" class="sub">nothing written yet</text>
+  <text x="448" y="148" class="note">target: the largest that fits boxes × cards × link</text>
+  <text x="448" y="167" class="note">memory_gib per box (estimate) · blockers</text>
+  <text x="448" y="186" class="note">staged checkpoint: looked for in the box&#x27;s store</text>
+  <text x="448" y="205" class="note">  never asked → inventory · pinned → download</text>
+  <text x="448" y="224" class="note">broker lane on the box → 409 box_busy,</text>
+  <text x="448" y="243" class="note">  unless share: true → reserve: false</text>
+  <text x="1010" y="50" class="cap">3 · WRITE</text>
+  <rect x="1010" y="70" width="550" height="220" rx="6" class="card"/>
+  <text x="1028" y="100" class="ctitle">POST /lb/servers</text>
+  <text x="1028" y="126" class="note">{recipe, placements, load_balancer}</text>
+  <text x="1028" y="145" class="note">one write for every place, or none:</text>
+  <text x="1028" y="164" class="note">a refused place names its reason</text>
+  <text x="1028" y="183" class="note"></text>
+  <text x="1028" y="202" class="note">servers.&lt;name&gt;: recipe · target · boxes</text>
+  <text x="1028" y="221" class="note">  control · port · load_balancer</text>
+  <path d="M370 180H430" class="edge" marker-end="url(#a)"/>
+  <path d="M950 180H1010" class="edge" marker-end="url(#a)"/>
+  <text x="40" y="360" class="cap">4 · PROVISION · RESUMABLE · RETRY</text>
+  <rect x="40" y="380" width="250" height="200" rx="6" class="card"/>
+  <text x="58" y="410" class="title">inventory</text>
+  <text x="58" y="436" class="sub">ask each box</text>
+  <text x="58" y="458" class="note">store markers</text>
+  <text x="58" y="477" class="note">docker image ids</text>
+  <rect x="320" y="380" width="270" height="200" rx="6" class="card"/>
+  <text x="338" y="410" class="title">download</text>
+  <text x="338" y="436" class="sub">when missing</text>
+  <text x="338" y="458" class="note">fetched on the gateway</text>
+  <text x="338" y="477" class="note">MODELS_DIR</text>
+  <text x="338" y="496" class="note">staged onto the head</text>
+  <text x="338" y="515" class="note">head held: refused</text>
+  <rect x="620" y="380" width="290" height="200" rx="6" class="card"/>
+  <text x="638" y="410" class="title">image</text>
+  <text x="638" y="436" class="sub">per box, one id</text>
+  <text x="638" y="458" class="note">build on the head, or</text>
+  <text x="638" y="477" class="note">load from its store</text>
+  <text x="638" y="496" class="note">store the archive</text>
+  <text x="638" y="515" class="note">send to other boxes</text>
+  <text x="960" y="360" class="cap">5 · LAUNCH</text>
+  <rect x="960" y="380" width="290" height="200" rx="6" class="card"/>
+  <text x="978" y="410" class="title">node</text>
+  <text x="978" y="436" class="sub">when every step passed</text>
+  <text x="978" y="458" class="note">1 box: control local,</text>
+  <text x="978" y="477" class="note">applier pass over ssh,</text>
+  <text x="978" y="496" class="note">port in node_ports</text>
+  <text x="978" y="515" class="note">2 boxes: control ssh,</text>
+  <text x="978" y="534" class="note">tp-rank on each</text>
+  <text x="1300" y="360" class="cap">6 · SERVE</text>
+  <rect x="1300" y="380" width="260" height="200" rx="6" class="card"/>
+  <text x="1318" y="410" class="title">on its LB</text>
+  <text x="1318" y="436" class="sub">named: any LB</text>
+  <text x="1318" y="458" class="note">loose: the LB&#x27;s order</text>
+  <text x="1318" y="477" class="note">replicas: one model</text>
+  <path d="M1285 290V335H165V380" class="edge" marker-end="url(#a)"/>
+  <path d="M290 480H320" class="edge" marker-end="url(#a)"/>
+  <path d="M590 480H620" class="edge" marker-end="url(#a)"/>
+  <path d="M910 480H960" class="ctl" marker-end="url(#ag)"/>
+  <path d="M1250 480H1300" class="hot" marker-end="url(#ah)"/>
+</svg>

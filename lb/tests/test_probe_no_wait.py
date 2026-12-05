@@ -11,9 +11,11 @@ import time
 from vllm_lb.config import Config, VllmBox
 from vllm_lb.control import Controller
 from vllm_lb.hub import Hub
+from tests.fakes import HUNG_S
+from tests.wiring import WIRING
 
 FAST, SLOW = "http://192.0.2.1:8000", "http://192.0.2.2:8000"
-CFG = Config(vllm_boxes=(VllmBox("fast-gpu", "fast", FAST), VllmBox("slow-gpu", "slow", SLOW)),
+CFG = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", vllm_boxes=(VllmBox("fast-gpu", "fast", FAST), VllmBox("slow-gpu", "slow", SLOW)),
              probe_interval_s=0, tick_s=0.2)
 
 
@@ -45,7 +47,7 @@ def test_a_slow_probe_does_not_hold_the_tick_or_the_other_probes():
         assert prober.calls.count(FAST) == 3
         assert prober.calls.count(SLOW) == 1, "a backend whose probe is still out is not probed again"
         prober.release.set()
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + HUNG_S
         while not hub.backend_for(SLOW).live and time.monotonic() < deadline:
             time.sleep(0.02)
         assert hub.backend_for(SLOW).live, "the slow probe's answer lands when it comes"
@@ -58,8 +60,8 @@ def test_a_slow_probe_does_not_hold_the_tick_or_the_other_probes():
 
 def test_the_tick_period_is_tick_s_not_tick_s_plus_the_ticks_own_work():
     """`run_forever` sleeps what is LEFT of `tick_s` after a tick, so a 1 s tick is a 1 s period — it slept a whole
-    `tick_s` after every tick, and a tick that waited its full `tick_s` for a probe made a 2 s period."""
-    cfg = Config(vllm_boxes=(), probe_interval_s=1.0, tick_s=0.3)
+    `tick_s` after every tick, and a tick that waited its full `tick_s` for a probe made a 2 s period (review)."""
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", vllm_boxes=(), probe_interval_s=1.0, tick_s=0.3)
     starts: list[float] = []
 
     class Slow(Controller):
@@ -80,9 +82,9 @@ def test_the_tick_period_is_tick_s_not_tick_s_plus_the_ticks_own_work():
 
 def test_a_period_of_zero_or_below_is_refused_at_load_naming_its_key():
     """A probe interval or tick of 0 is not "as fast as possible": the page would divide by it (graph columns) and
-    the loop would spin. Refused at boot with the key's name."""
+    the loop would spin. Refused at boot with the key's name (review)."""
     import pytest
     for key in ("LB_PROBE_INTERVAL_S", "LB_TICK_S"):
         for bad in ("0", "-1"):
             with pytest.raises(ValueError, match=key):
-                Config.from_env({"LB_ALLOWED_HOSTS": "loopback", key: bad})
+                Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, key: bad})

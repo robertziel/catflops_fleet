@@ -28,13 +28,14 @@ from vllm_lb.cluster import ClusterHost
 from vllm_lb.cluster_exec import SshExecutor
 from vllm_lb.config import Config
 from vllm_lb.connectivity import check, plan
+from tests.wiring import WIRING
 
 NOW = 1_795_176_000.0
 
 
 def _cfg(tmp_path):
-    return Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_FLEET": fleet_files.write(tmp_path, fleet_files.PAIR),
-                            "LB_CLUSTER_STATE": str(tmp_path / "state.json")})
+    return Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": fleet_files.write(tmp_path, fleet_files.PAIR),
+                            "LB_SERVER_STATE": str(tmp_path / "state.json")})
 
 
 class B:
@@ -58,6 +59,11 @@ def test_plan_names_every_fleet_box_its_engines_and_its_ssh_targets(tmp_path):
 ONE_SSH_BOX_NO_CLUSTER = """
 panel:
   style: vibe
+gateway: {box: quiet}
+memory_free: {ram_gib: 5, vram_gib: 0.5}
+box_groups:
+  solo: {boxes: [solo]}
+  quiet: {boxes: [quiet]}
 boxes:
   solo:
     hostname: solo-host
@@ -70,16 +76,16 @@ boxes:
     platform: linux/amd64
     cards:
       - {index: 0, type: rtx5090, serves: false}
-clusters: {}
-backends: {}
+servers: {}
+load_balancers: {}
 """
 
 
 def test_a_box_with_an_ssh_address_outside_any_ssh_cluster_gets_its_row(tmp_path):
     """The power panel's boxes: an ssh address in the fleet file, no cluster driving it — still reachable or not."""
-    cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback",
-                           "LB_FLEET": fleet_files.write(tmp_path, ONE_SSH_BOX_NO_CLUSTER),
-                           "LB_CLUSTER_STATE": str(tmp_path / "state.json")})
+    cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_HW_SECRET": "s" * 40, **WIRING,
+                           "LB_FLEET_BACKUPS_KEEP": "5", "LB_FLEET": fleet_files.write(tmp_path, ONE_SSH_BOX_NO_CLUSTER),
+                           "LB_SERVER_STATE": str(tmp_path / "state.json")})
     plans = {p["box"]: p for p in plan(cfg, [])}
     assert [(s["via"], s["host"].ssh_target, s["host"].box) for s in plans["solo"]["ssh"]] == \
         [("fleet", "operator@192.0.2.30", "solo")]
@@ -209,7 +215,7 @@ def test_the_route_answers_every_box_and_is_the_admins(tmp_path, monkeypatch):
     # dials no network.
     monkeypatch.setattr(SshExecutor, "reach", lambda self, host, timeout_s=8.0: dialled.append(host.ssh_target)
                         or (False, "ssh exit 255: fake"))
-    cfg = Config(fleet=fleet_files.gb10_pair(), listen_host="127.0.0.1", listen_port=0)
+    cfg = Config(endpoint_bind="", fleet=fleet_files.gb10_pair(), listen_host="127.0.0.1", listen_port=0)
     p = Proxy(cfg, Hub(cfg))
     p.start()
     try:

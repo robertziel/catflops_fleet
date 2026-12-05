@@ -13,14 +13,16 @@ Three shapes exist, and every rule here keys off which one is configured — nev
   none  (1 host)   a standalone server's node (deploy/standalone): its OWN compose service starts, stops and configures
                    it from its server file. This LB reads the node's HTTP API — the probe every backend gets — and
                    nothing else, so the planner for it (`cluster.plan_observed`) has no actions: `running` while the
-                   node answers, `unknown` while it does not. Start, Stop and the settings are refused here, saying
-                   why (`OBSERVED_WHY`), never accepted and dropped.
+                   node answers, `unknown` while it does not — `off` once its host has refused it past
+                   `OBSERVED_SETTLE_S`, so a node that is gone frees its box (a timeout stays `unknown`: it may
+                   run). Start, Stop and the settings are refused here, saying why (`OBSERVED_WHY`), never accepted
+                   and dropped.
 
 WHERE IT IS DECLARED is the deployment's fleet file (AGENTS.md, "Open-source ready"), whose loader fills
 `Config.cluster_hosts`, `cluster_url` and `cluster_control`; no environment variable names a control channel. The
 environment's one cluster form, LB_CLUSTER_HOSTS (retiring into that file), can only say the SSH pair.
 
-Both publish ONE view shape (`/lb/status.cluster`): the page draws the same card, the same load figures and the same
+Both publish ONE view shape (`/lb/status.server`): the page draws the same card, the same load figures and the same
 strip for either, from `topology` — the TP, the boxes, the control channel and the start steps that apply to it.
 
 WHICH CARD a node runs on, and WHAT that card is, are the fleet file's (vllm_lb/fleet.py: each box's cards, the
@@ -58,21 +60,21 @@ def problem(cfg) -> str:
     a host with no SSH target is refused, and a pair that is incomplete stays "not configured", as before."""
     control, hosts, url = cfg.cluster_control, tuple(cfg.cluster_hosts), cfg.cluster_url
     if control not in CONTROLS:
-        return (f"cluster control {control!r}: the control channels are {SSH} (tp-rank over SSH, the TP=2 pair), "
+        return (f"server control {control!r}: the control channels are {SSH} (tp-rank over SSH, the TP=2 pair), "
                 f"{LOCAL} (one node this LB requests and its host applies) and {NONE} (one node it only observes)")
     if control == SSH:
         bare = next((h for h in hosts if not h.ssh_target), None)
         if bare is not None:
-            return (f"cluster host {bare.label}={bare.box} has no SSH target: control {SSH} reaches every box over "
+            return (f"server host {bare.label}={bare.box} has no SSH target: control {SSH} reaches every box over "
                     f"SSH (label=box=user@control=interconnect); a one-host node is control {LOCAL} or {NONE}")
         return ""
     if not hosts and not url:
         return ""                                    # nothing named: there is no cluster
     if len(hosts) != 1:
-        return f"control {control} runs ONE node: the cluster names {len(hosts)} hosts"
+        return f"control {control} runs ONE node: the server names {len(hosts)} hosts"
     host = hosts[0]
     if host.ssh_target or host.interconnect:
-        return (f"cluster host {host.label}={host.box} has an SSH target nothing would use: control {control} reads "
+        return (f"server host {host.label}={host.box} has an SSH target nothing would use: control {control} reads "
                 f"the node over HTTP")
     if not url:
         return f"no URL for the node's API, which this LB probes (control {control})"
@@ -111,20 +113,20 @@ def named(cfg) -> str:
     boxes = [h.box for h in cfg.cluster_hosts]
     tp = cluster.tp if cluster is not None else len(boxes)
     on = f" on {', '.join(boxes)}" if boxes else ""
-    return f"cluster {cluster.name} (TP={tp}{on})" if cluster is not None else f"the cluster (TP={tp}{on})"
+    return f"server {cluster.name} (TP={tp}{on})" if cluster is not None else f"the server (TP={tp}{on})"
 
 
 def fleet_cluster(cfg):
-    """The fleet file's cluster THIS config speaks of (vllm_lb/fleet.py `Cluster`, by `cfg.cluster_name` — a one-cluster
+    """The fleet file's cluster THIS config speaks of (vllm_lb/fleet.py `Server`, by `cfg.cluster_name` — a one-cluster
     Config: `Config.for_cluster`), or None where no fleet names it. What the hardware and the declaration below ask of
     the fleet, they ask through here."""
     fleet = getattr(cfg, "fleet", None)
-    return fleet.clusters.get(getattr(cfg, "cluster_name", "")) if fleet is not None else None
+    return fleet.servers.get(getattr(cfg, "cluster_name", "")) if fleet is not None else None
 
 
 def serving_cards(cfg) -> tuple:
     """The cards the cluster serves on, HEAD FIRST: the fleet file's `serves: true` cards of its ranks' boxes
-    (vllm_lb/fleet.py `Cluster.serving_cards`), each with its hardware profile. () where no fleet names them — then
+    (vllm_lb/fleet.py `Server.serving_cards`), each with its hardware profile. () where no fleet names them — then
     no card is claimed, never a guessed one."""
     cluster = fleet_cluster(cfg)
     return cluster.serving_cards if cluster is not None else ()
@@ -143,7 +145,7 @@ def serving_card(cfg, hardware: dict, box: str) -> dict | None:
 
 
 def cluster_model(cfg):
-    """What a node this LB only OBSERVES serves, as the fleet file names it (`clusters.<name>.model`: a ClusterModel —
+    """What a node this LB only OBSERVES serves, as the fleet file names it (`servers.<name>.model`: a ClusterModel —
     catalog row and variant) — or None: a pair this LB drives names its model at its Start (`effective`), never here."""
     cluster = fleet_cluster(cfg)
     return cluster.model if cluster is not None else None
@@ -220,7 +222,7 @@ AGREES, MISMATCH, NOT_EXPOSED = "agrees", "mismatch", "not exposed by the node"
 
 def declaration(cfg, *, launch=None, source: str | None = None) -> dict | None:
     """`cluster.declared` before the node is asked anything: what a one-host node IS — its catalog row and checkpoint
-    (`clusters.<name>.model`, a fleet.ClusterModel the loader validated against the catalog) — and is LAUNCHED WITH:
+    (`servers.<name>.model`, a fleet.ClusterModel the loader validated against the catalog) — and is LAUNCHED WITH:
     the fleet's `launch:` block (a fleet.NodeLaunch, which the server file renders into the node's command line; {}
     where the fleet names none), or — for a node the LB requests — `launch`, that block moved by the last intent its
     host applied, with `source` saying so. None for the pair (its Start names its model, its launch record what it
@@ -234,10 +236,38 @@ def declaration(cfg, *, launch=None, source: str | None = None) -> dict | None:
     # nor is a setting its engine does not read (fleet.NodeEngine.settings: faster-whisper has no context window).
     from vllm_lb.fleet import ENGINES, MOVABLE
     reads = {st.key for st in ENGINES[launch.engine].settings(cluster.task)} if launch is not None else set()
-    return {"source": source or cfg.fleet.source, "cluster": cluster.name, "model": model.ref,
+    return {"source": source or cfg.fleet.source, "server": cluster.name, "model": model.ref,
             "model_choice": model.spec.id, "uncensored": model.variant == "uncensored",
             "launch": {k: v for k, v in asdict(launch).items() if v is not None and (k not in MOVABLE or k in reads)}
             if launch is not None else {}}
+
+
+def node_build(engine: str, spec) -> tuple[str | None, str]:
+    """(the build a node launch of `engine` runs for catalog row `spec`, "") — or (None, why). A node's launch pins its
+    image by id and names no build, so the build is the ONE build of its engine whose capabilities serve the checkpoint
+    (library/images/<engine>.yml; engine_library.model_problem, the rule a recipe's build is checked by): an image of
+    any other build could not serve it. None when no build serves it, or several do (which one runs is then not told)."""
+    from vllm_lb import images as images_mod
+    from vllm_lb.engine_library import model_problem
+    matrix = images_mod.images().get(engine)
+    if matrix is None:
+        return None, f"engine {engine!r} has no image matrix (library/images/{engine}.yml)"
+    fits = [name for name, b in matrix.builds.items()
+            if not model_problem(b, fmt=spec.format, architectures=spec.architectures, quant_format=spec.quant_format)]
+    if len(fits) == 1:
+        return fits[0], ""
+    return None, (f"{len(fits)} of {engine}'s builds serve {spec.id}" + (f" ({', '.join(fits)})" if fits else "")
+                  + ": which one its image is cannot be told")
+
+
+def _launch_record(cfg, launch) -> dict:
+    """`launch_window` / `launch_build` for a node's view: the applied launch's window and the build that serves the model
+    it selected (`node_build`); both null without an applied launch — nothing records what it runs."""
+    if launch is None:
+        return {"launch_window": None, "launch_build": None}
+    model = selected_model(fleet_cluster(cfg), launch) or cluster_model(cfg)
+    return {"launch_window": launch.max_model_len,
+            "launch_build": node_build(launch.engine, model.spec)[0] if model is not None else None}
 
 
 def selected_model(cluster, launch):
@@ -278,7 +308,7 @@ def observed_view(cfg, *, state: str, detail: str, held: bool, since: float, liv
                   error: str = "", up_since: float | None = None, loaded_model: dict | None = None,
                   catalog_error: str = "", effective: dict | None = None, served=(), launch=None,
                   source: str | None = None, generation: int | None = None) -> dict:
-    """`/lb/status.cluster` for a one-host node: the SAME keys the pair's loop publishes (tests/test_cluster_one_host.py
+    """`/lb/status.server` for a one-host node: the SAME keys the pair's loop publishes (tests/test_cluster_one_host.py
     pins them equal), each null where the node has nothing to say — for one this LB only observes, no switch
     (`desired`), no start in progress (`loading`, `rescue`, `freeing`), no applier (`applier`; `local_view` fills
     them for a node the LB requests). `effective` is what the node says it runs (`observed_effective`) and `served`
@@ -303,6 +333,12 @@ def observed_view(cfg, *, state: str, detail: str, held: bool, since: float, liv
             "held": held, "loading": {}, "boxes": {h.box: observed_box(h, live=live, error=error)
                                                    for h in cfg.cluster_hosts},
             "rescue": None, "freeing": None, "url": cfg.cluster_url, "limits": limits_view(), "effective": effective,
+            # THE WINDOW ITS LAUNCH WAS STARTED WITH, and the build it ran (served_window.py reads these as it reads the
+            # pair's): for a node the LB requests, the intent its host APPLIED (`launch`, `applied_launch`) — its
+            # `max_model_len` is what node_env renders as EDGE_NODE_MAX_MODEL_LEN, the engine's context flag. A node this
+            # LB only observes, or whose applied launch is not known, recorded none: null, and its window is its own
+            # /v1/models' or null with why.
+            **_launch_record(cfg, launch),
             "defaults": None, "setups": {}, "since": float(since), "max_depth": seats,
             "up_since": up_since, "recommended": None, "clamp": "", "store_error": "", "models": [], "offers": None,
             # Nothing to choose a KV dtype for on a node this LB only observes (the pair's: per model, per card).
@@ -315,8 +351,8 @@ def observed_view(cfg, *, state: str, detail: str, held: bool, since: float, liv
 
 def local_desired(cfg, wish: dict | None) -> dict:
     """`cluster.desired` for a node the LB requests: the operator's wish (vllm_lb/node_control.py, the node's switch)
-    — or, never set, the fleet's boot default, on exactly when the fleet runs it at boot (`run_at_boot`) — as the
-    launch it asks for: the fleet's launch block moved by the
+    — or, never set, the fleet's boot default, OFF (nothing starts without a wish, 2026-12-03) — as the launch it asks
+    for: the fleet's launch block moved by the
     wish's figures, as stored. Whether the fleet takes it is `local_fit`'s `refused` (fleet.validate_launch's words),
     shown beside it; the model's row and twin are null for a ref that is no longer among the fleet's choices."""
     from vllm_lb.fleet import MOVABLE
@@ -327,9 +363,9 @@ def local_desired(cfg, wish: dict | None) -> dict:
     # `local_fit` says why it is refused. The prefill chunk is null where neither names one: vLLM's own default.
     asked = {k: moved.get(k, getattr(boot, k)) for k in MOVABLE}
     model = next((m for m in cluster.choices if m.ref == asked["model"]), None)
-    # NEVER ASKED: the fleet's run_at_boot says whether it is meant to run (a declared `run_at_boot: false` node is off
-    # until a Start — never "on", which offered Stop for a node nobody started, live 2026-10-17).
-    on = wish["state"] == "up" if wish else cluster.run_at_boot
+    # NEVER ASKED: off until a Start — never "on", which offered Stop for a node nobody started (live 2026-10-17). Being
+    # in the run is no wish to be up (the fleet's `run_at_boot` is retired, 2026-12-03).
+    on = bool(wish) and wish["state"] == "up"
     # ONLY WHAT ITS ENGINE READS (fleet.NodeEngine.settings): a knob the selected model's engine does not read is no
     # setting of this node — faster-whisper has no context window nor memory fraction to show.
     from vllm_lb.fleet import ENGINES
@@ -346,7 +382,7 @@ def applied_launch(cluster, overrides: dict):
     """The launch a node's host APPLIED: the fleet's boot default moved by the applied intent's model and figures, AS
     APPLIED — never re-judged by today's fleet (a stricter fit since does not change what runs, nor may the boot
     default stand in for it). The model's checkpoint, served name and image are its catalog row's and the fleet's
-    image for that row (`Cluster.images`: the 27B and Inkling run different TensorFold images), never the
+    image for that row (`Server.images`: the 27B and Inkling run different TensorFold images), never the
     boot default's. None for a model no longer among the fleet's choices: what it loaded is then not known here."""
     from dataclasses import replace
     boot = cluster.launch
@@ -428,7 +464,7 @@ def local_choices(cfg) -> list[dict]:
     checkpoint it loads, its weights and its own limits — `overhead_chunk`, the prefill chunk its one-card overhead
     was measured at (null where the catalog names none): the largest chunk the fit can check — and `kv_pin_max`, the
     largest pool the fit takes PINNED on the serving card (fleet.pin_ceiling; null where a term is not stated) — and
-    `refused`, why THAT choice cannot start ("" = it fits: fleet `Cluster.refused`, e.g. a row with no measured
+    `refused`, why THAT choice cannot start ("" = it fits: fleet `Server.refused`, e.g. a row with no measured
     engine_memory), so the panel says so beside it while the node's other choices still start."""
     from vllm_lb.fleet import pin_ceiling
     cluster = fleet_cluster(cfg)
@@ -439,7 +475,7 @@ def local_choices(cfg) -> list[dict]:
     return [{"ref": m.ref, "model_choice": m.spec.id, "uncensored": m.variant == "uncensored", "label": m.spec.label,
              "checkpoint": m.checkpoint, "size_gib": m.spec.size_gib, "limits": m.spec.limits.view(),
              "overhead_chunk": chunk(m), "kv_pin_max": pin_ceiling(m, cluster.serving_cards[0].type),
-             # ITS ENGINE (fleet.ENGINES; /lb/status `clusters.<name>.engines` declares each): what the panel renders
+             # ITS ENGINE (fleet.ENGINES; /lb/status `servers.<name>.engines` declares each): what the panel renders
              # its settings from when it is selected.
              "engine": m.spec.node_engine, "refused": cluster.refused.get(m.ref, "")}
             for m in getattr(cluster, "choices", ())]
@@ -449,7 +485,7 @@ def local_kv_cache_dtypes(cluster) -> dict:
     """`cluster.kv_cache_dtypes` for a node the LB requests: per fleet choice (the ref an intent sends), every KV dtype
     and why its launch image cannot run it on the serving cards — the ONE library the fleet's validator asks
     (fleet._kv_dtype), in the pair's shape (`ModelSpec.kv_cache_dtype_choices`). Each choice is read off ITS image
-    (`Cluster.images`: one engine may run a different image per model), the one its Start would run."""
+    (`Server.images`: one engine may run a different image per model), the one its Start would run."""
     from vllm_lb import kv_dtype
     archs = [c.type.arch.value for c in cluster.serving_cards]
     return {m.ref: kv_dtype.library().choices(cluster.images[m.spec.id], archs)
@@ -471,7 +507,7 @@ def applier_view(report: dict, state: str) -> dict:
 
 def local_view(cfg, *, desired: dict | None, applier: dict, loading: dict, fit: dict | None,
                store_error: str = "", **observed) -> dict:
-    """`/lb/status.cluster` for a node the LB requests: `observed_view`'s, with what only this topology has — the
+    """`/lb/status.server` for a node the LB requests: `observed_view`'s, with what only this topology has — the
     wish (`desired`, `local_desired`) and what it needs on the card (`fit`, `local_fit`), the models it may select
     (`choices`) with the selected one's catalog limits, the applier (`applier_view`), the start's progress read off
     the node's log by the pair's own reader (`loading`), a stored wish the LB could not read (`store_error`), and how

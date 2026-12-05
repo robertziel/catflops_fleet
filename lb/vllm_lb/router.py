@@ -6,15 +6,21 @@ wins; ties break on URL so the choice is stable. THERE IS NO FALLBACK TIER (oper
 can't run, no fallback box"): a request no server can take waits for one on its way, or is refused naming why and
 what is live — the LB's ollama fallback, its leases and its keep-loaded are retired (config.RETIRED_KEYS).
 
+WHO MAY ANSWER is `route` — `load_balancers.resolve` over this Config's routing table (`table_of`) and the snapshot's
+servers (`candidates`); `choose` picks among the servers it offers. There is no second rule of who is a candidate.
+
 With the broker OFF (`Config.broker_enabled`) there is no lease to hold: every configured vLLM sits in the first tier.
 """
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
 
-from vllm_lb.catalog import CHAT, EFFORT_OFF, ENGINE_DROPS_PRIORITY, TRANSCRIPTION
+from vllm_lb import protocols
+from vllm_lb.catalog import CHAT, CLASSIC, CLUSTER_MODE, EFFORT_OFF, ENGINE_DROPS_PRIORITY, TRANSCRIPTION
 from vllm_lb.config import Config
+from vllm_lb.fleet import routing_servers, variant_refs
+from vllm_lb.images import ImageMissing, build_of
+from vllm_lb.load_balancers import NAMED, Candidate, Route, Table, derived, resolve
 from vllm_lb.state import CLUSTER, VLLM, Backend, Snapshot
 
 
@@ -33,92 +39,338 @@ def task_of_path(path: str) -> str:
 
 
 def task_of(b: Backend, cfg: Config) -> str:
-    """The task backend `b` serves: its cluster's (fleet `Cluster.task`, its models' catalog task). A classic server and
+    """The task backend `b` serves: its cluster's (fleet `Server.task`, its models' catalog task). A classic server and
     a cluster no fleet declares run the LB's own launch profiles, which the catalog holds to chat."""
     fleet = cfg.fleet
-    c = fleet.clusters.get(b.cluster) if fleet is not None and b.kind == CLUSTER and b.cluster else None
+    c = fleet.servers.get(b.cluster) if fleet is not None and b.kind == CLUSTER and b.cluster else None
     return c.task if c is not None else CHAT
 
 
-def serving(snap: Snapshot, cfg: Config, model: str | None, *, exact: bool = False, task: str = CHAT
-            ) -> list[Backend]:
-    """The backends a request naming `model` may go to (worklog/parallel-clusters.md, routing).
-
-    FIRST BY TASK (`task_of_path`): only backends serving the request's task are candidates — a transcription never
-    reaches a chat cluster, a chat request never a transcription backend. Then by name, the same rule for both tasks,
-    each with ITS default cluster (`Config.default_cluster_for`): a transcription's name is its form's `model` field,
-    and a loose one (an OpenAI client's `whisper-1`) is the default speech cluster's, which `multipart.set_field` renames to its
-    own.
-
-    A name some server SERVES (`served_by`: its /v1/models) narrows the servers to those — two clusters serving two
-    models each get their own requests; the same model on two is picked by depth as ever. A name none serves is, when
-    `exact` (a model this fleet's clusters run: `fleet_models`), served by NO server — it names a model this fleet runs
-    elsewhere or not now, and rewriting it onto whatever is up would be a silent substitution.
-
-    NO MODEL, or a LOOSE name nobody serves (Claude Code's `qwen3.8:latest`, the chat's unnamed turn): THE DEFAULT
-    CLUSTER — and any other serving the SAME model (`replicas_of`) — alone among the clusters
-    (`Config.default_cluster`, the fleet's `default: true`; the one cluster of a fleet of one) — under its served
-    name (`rewrite_model`), as today's single cluster takes it — beside the classic servers, as ever. Never another
-    cluster: the audit's 2B GUI agent answered Claude Code's turns (AUDIT-FINAL P1-3). With one
-    cluster nothing changes. No fallback is ever offered (the tier is retired)."""
-    backends = [b for b in snap.backends if task_of(b, cfg) == task]
-    if model is not None:
-        servers = [b for b in backends if model in served_by(b, cfg)]
-        if servers or exact:
-            return servers
-    default = cfg.default_cluster_for(task)
-    same = replicas_of(backends, cfg, default)
-    return [b for b in backends if b.kind != CLUSTER or b.cluster == default or b.cluster in same]
+def _declared(b: Backend, cfg: Config):
+    """The fleet's cluster backend `b` heads — None for a classic server and a cluster no fleet declares."""
+    fleet = cfg.fleet
+    return fleet.servers.get(b.cluster) if fleet is not None and b.kind == CLUSTER and b.cluster else None
 
 
-def replicas_of(backends: list[Backend], cfg: Config, name: str | None) -> frozenset[str]:
-    """The clusters the fleet DECLARES as running the SAME MODEL as cluster `name` — the same catalog row launched
-    from the same checkpoint (`ref`: `<id>[@variant]`), so two one-box nodes of one model are one server to a request,
-    and nothing else ever joins. The declaration decides, NEVER a name the engine self-reports: an ANY-overlap on
-    /v1/models strings lets the row's OTHER VARIANT (the uncensored twin answers under the original's served name) or
-    any cluster merely mentioning that name join the default's LOOSE traffic — the gate AUDIT-FINAL P1-3 closed,
-    reopened by a data string. The DEFAULT being down or not yet
-    probed changes nothing: the fleet knows what it launched; a replica joins only while it is live. A cluster the
-    fleet declares no model for is nobody's replica."""
-    if cfg.fleet is None or name is None:
-        return frozenset()
-    mine = cfg.fleet.clusters.get(name)
-    if mine is None or mine.model is None:
-        return frozenset()
-    live = {b.cluster for b in backends if b.kind == CLUSTER and b.live and b.cluster}
-    return frozenset(other for other, cl in cfg.fleet.clusters.items()
-                     if other != name and other in live
-                     and cl.model is not None and cl.model.ref == mine.model.ref)
+def _choice(b: Backend, snap: Snapshot) -> str | None:
+    """The catalog row the LB's own launch of cluster head `b` named (its view's effective choice) — None: none."""
+    return (snap.cluster_view_of(b).get("effective") or {}).get("model_choice") if b.kind == CLUSTER else None
 
 
-def elsewhere(snap: Snapshot, cfg: Config, model: str | None, *, exact: bool = False, task: str = CHAT) -> list[str]:
-    """What is LIVE but not offered to this request (`serving` left it out) — `<served name> (cluster <name>)` — for the
-    503's words: the client learns what it may name instead of being moved onto it. Only its own task's: another
-    task's model is nothing it could name."""
-    pool = {b.url for b in serving(snap, cfg, model, exact=exact, task=task)}
-    return [f"{m} (cluster {b.cluster})" for b in snap.backends
-            if b.live and b.url not in pool and b.kind == CLUSTER and task_of(b, cfg) == task
+def _running(b: Backend, snap: Snapshot, cfg: Config, catalog) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(the refs backend `b` SERVES NOW, the row ids it serves an unknown variant of) — `rows_of`, `Candidate`.
+
+    A REF NAMES EXACT WEIGHTS: `<id>` is the row's base weights, `<id>@uncensored` its twin — never each other.
+    Which one a server runs is, in this order: THE ONE REF its fleet cluster declares (a node given one model can
+    run nothing else, whatever name its engine lists); the launch this gateway made (its view's choice and the
+    variant that launch named); else the rows of its cluster whose served name or id its /v1/models lists — each by
+    the one variant the cluster declares of it. A row it declares SEVERAL variants of, with no launch known, is an
+    UNKNOWN VARIANT: no ref of it is this server's name (a guess could serve the wrong weights). A cluster whose
+    Start names its model (the pair): the launched choice, where its /v1/models lists that row. A CLASSIC server: the
+    library's classic rows whose tag (their served name) its /v1/models lists, by id. Nothing for a backend listing
+    nothing, and for a name no row of it has."""
+    served = b.served_models
+    if not served:
+        return (), ()
+    if b.kind == VLLM:
+        # A CLASSIC SERVER runs the library's classic row under its tag: that row's id is its name too (one model,
+        # two names) — whatever this deployment stages.
+        return (tuple(row for row, tag in catalog.names_of(CLASSIC) if tag in served) if catalog is not None else ()), ()
+    c, choice = _declared(b, cfg), _choice(b, snap)
+    effective = (snap.cluster_view_of(b).get("effective") or {}) if b.kind == CLUSTER else {}
+
+    def launched(spec) -> str | None:
+        if "uncensored" in effective:
+            return f"{spec.id}@uncensored" if effective["uncensored"] is True else spec.id
+        return None if variant_refs(spec) else spec.id            # a row with one set of weights has no variant to know
+    if c is not None and c.model is not None:
+        declared = list({m.ref: m for m in (c.model, *(c.choices or ()))}.values())
+        if len(declared) == 1:
+            return (declared[0].ref,), ()
+
+        def of(row: str) -> list[str]:
+            return [m.ref for m in declared if m.spec.id == row]
+        if choice is not None and of(choice):
+            ref = launched(next(m.spec for m in declared if m.spec.id == choice))
+            ref = ref or (of(choice)[0] if len(of(choice)) == 1 else None)
+            return ((ref,), ()) if ref is not None else ((), (choice,))
+        listed = list(dict.fromkeys(m.spec.id for m in declared
+                                    if m.spec.served_name in served or m.spec.id in served))
+        return (tuple(of(row)[0] for row in listed if len(of(row)) == 1),
+                tuple(row for row in listed if len(of(row)) > 1))
+    spec = catalog.get(choice) if catalog is not None and choice and b.kind == CLUSTER else None
+    if spec is None or not (spec.served_name in served or spec.id in served):
+        return (), ()
+    ref = launched(spec)
+    return ((ref,), ()) if ref is not None else ((), (choice,))
+
+
+def _launching(b: Backend, snap: Snapshot, cfg: Config, catalog) -> tuple[str, ...]:
+    """THE LAUNCH IN FLIGHT on cluster head `b`, as the names of the model it brings up (`Candidate.coming`): `b` is
+    DOWN — or still serving the model a switch is taking it off — and its view says which model its Start is launching — what the operator wants on (`desired`, mode
+    cluster), or, a view with no wish in it, what the engine was launched with (`effective`). Its ref
+    (`<id>[@uncensored]`, the variant that launch names) and the row's served name — only a model this server can
+    run. Nothing for a live server no switch is wanted of (it says what it serves), a classic one, and a server
+    wanted off."""
+    if b.kind != CLUSTER or catalog is None:
+        return ()
+    view = snap.cluster_view_of(b)
+    desired, effective = view.get("desired") or {}, view.get("effective") or {}
+    if b.live:
+        # STILL SERVING (a switch's drain): a launch is in flight where the wish names OTHER weights than the
+        # engine was launched with — both known. Its own names stay its own until it stops (`Candidate.awaits`).
+        same = (desired.get("model_choice"), desired.get("uncensored") is True) == (
+            effective.get("model_choice"), effective.get("uncensored") is True)
+        wish = desired if desired.get("mode") == CLUSTER_MODE and effective.get("model_choice") and not same else {}
+    elif desired.get("mode"):
+        wish = desired if desired["mode"] == CLUSTER_MODE else {}
+    else:
+        wish = effective
+    spec = catalog.get(wish.get("model_choice"))
+    if spec is None:
+        return ()
+    ref = f"{spec.id}@uncensored" if wish.get("uncensored") is True else spec.id
+    return (ref, spec.served_name) if ref in cluster_models(cfg, catalog, b.cluster) else ()
+
+
+def rows_of(b: Backend, snap: Snapshot, cfg: Config, catalog) -> tuple[str, ...]:
+    """THE REFS backend `b` SERVES NOW (`_running`) — the one place a served name, a catalog id and a declared ref
+    meet (`Candidate.serves`, `protocols_of`)."""
+    return _running(b, snap, cfg, catalog)[0]
+
+
+def ref_of(b: Backend, snap: Snapshot, cfg: Config, catalog) -> str | None:
+    """THE ONE REF server head `b` is — what the board names it by: the ref it serves now (`_running`), else the one
+    its launch in flight brings up (`_launching`). None where it serves several rows, a variant nobody stated, or
+    nothing and no launch says what is coming: never its declaration in place of what it runs."""
+    rows, unknown = _running(b, snap, cfg, catalog)
+    if rows or unknown:
+        return rows[0] if len(rows) == 1 and not unknown else None
+    coming = _launching(b, snap, cfg, catalog)
+    return coming[0] if coming else None
+
+
+def _stated(b: Backend, snap: Snapshot, cfg: Config, catalog) -> tuple[tuple[str, ...] | None, str | None]:
+    """(the protocols backend `b` answers, the build it runs) — `protocols_of`, `build_of_backend`."""
+    c, choice = _declared(b, cfg), _choice(b, snap)
+    if c is not None and c.protocols is not None:
+        if b.served_models:
+            # SERVING: the row it serves — recognised by what it lists, else the LB's own launch. No stand-in: a
+            # running model that is neither is not held to answer what the declared model would.
+            running, unknown = _running(b, snap, cfg, catalog)          # a ref's row, whatever its variant
+            row = (next((r.split("@", 1)[0] for r in running), None) or next(iter(unknown), None)
+                   or (choice if choice in c.protocols else None))
+        else:
+            # DOWN: what its Start launches — the launched choice, else its declared (boot) model.
+            row = choice if choice in c.protocols else (c.model.spec.id if c.model is not None else None)
+        every, images = set(c.protocols.values()), set(c.images.values())
+        spoken = c.protocols[row] if row in c.protocols else (next(iter(every)) if len(every) == 1 else ())
+        # the fleet's opt-in (`translate`): the families the gateway translates for it join its facts here, so a
+        # named and a loose request alike may take it (protocols.effective)
+        return protocols.effective(spoken, c.translate), c.images.get(row) or (next(iter(images)) if len(images) == 1 else None)
+    if catalog is None:
+        return None, None
+    if b.kind == CLUSTER:
+        spec = catalog.get(choice) if choice else None
+        profile = spec.profile(CLUSTER_MODE) if spec is not None else None
+    else:
+        spec = catalog.default(CLASSIC)
+        profile = spec.profile(CLASSIC) if spec is not None else None
+    if profile is None or not profile.build:
+        return None, None
+    try:
+        return build_of(profile.engine, profile.build).protocols.value, f"{profile.engine} {profile.build}"
+    except ImageMissing:
+        return None, None
+
+
+def protocols_of(b: Backend, snap: Snapshot, cfg: Config, catalog) -> tuple[str, ...] | None:
+    """The API families backend `b` answers (protocols.py) — None where nothing states them (never filtered).
+
+    A server whose image is the FLEET's own (a one-host node: fleet `protocols`, per catalog row): the row it serves
+    NOW (`rows_of`), else the choice the LB launched on it; a server that is down answers what its Start launches
+    (that choice, else its declared model). Where every row states the same, that — whatever it runs. Where they
+    differ and what it serves is none of them: `()` — NO STAND-IN (the declared model's protocols are not an
+    unrecognised model's), so it is no candidate on a protocol's path and a request naming its model is refused
+    saying so. A server the LB launches from the image matrix — the pair's Start, a classic server — answers what
+    its running profile's BUILD states (images.py): the view's launched choice's cluster profile, the catalog's
+    classic default's. Nothing launched, no catalog, a build the matrix lacks: nothing states it."""
+    return _stated(b, snap, cfg, catalog)[0]
+
+
+def build_of_backend(b: Backend, snap: Snapshot, cfg: Config, catalog) -> str | None:
+    """The build backend `b` runs, for a refusal's words: a one-host node's pinned image (fleet `launch.image`, the
+    running row's), a launched server's `<engine> <build>` of the image matrix — None where nothing states it."""
+    return _stated(b, snap, cfg, catalog)[1]
+
+
+def server_name(b: Backend, cfg: Config) -> str:
+    """The routing name of backend `b` (load_balancers.Server): its name in the fleet's `servers:` — a cluster head's
+    cluster, a classic server's own (`Config.vllm_boxes`, found by its box's label); a classic server the Config does
+    not name goes by its label (its URL where it has none)."""
+    if b.kind == CLUSTER and b.cluster:
+        return b.cluster
+    return next((v.name for v in cfg.vllm_boxes if v.name and v.host_label == b.host_label), b.host_label or b.url)
+
+
+#: THE CONFIG'S PART OF THE ROUTING TABLE, built once per (Config, catalog) — both immutable, so held by identity:
+#: every routing question (the first choice, each claim-wait poll, the hold, the 503's words) asks `route`, and none
+#: rebuilds it. A few entries: the gateway's Config, and a counterfactual's beside it.
+_TABLES: list[tuple] = []
+_TABLES_KEPT = 4
+
+
+def _config_table(cfg: Config, catalog) -> tuple:
+    """(`cfg`'s routing table with no backend of a snapshot, the cluster facts it was derived from — None for a
+    fleet file's — and its classic names), built once (`_TABLES`)."""
+    for held_cfg, held_catalog, built in _TABLES:
+        if held_cfg is cfg and held_catalog is catalog:
+            return built
+    fleet = cfg.fleet
+    models = fleet_models(cfg, catalog) if catalog is not None else ()
+    # WHAT A CLASSIC SERVER CAN RUN: the catalog's classic rows (by id and served name) — theirs to serve, or refused.
+    # Asked of the LIBRARY, not of what this fleet stages: a classic server needs no checkpoint folder.
+    classic_models = frozenset(n for row in catalog.names_of(CLASSIC) for n in row) \
+        if catalog is not None else frozenset()
+    if cfg.load_balancers is not None:
+        built = (routing_servers(
+            cfg.load_balancers, fleet.servers, fleet.backends, models=models, attachments=cfg.attachments,
+            can_run=lambda name: cluster_models(cfg, catalog, name) if catalog is not None else frozenset(),
+            classic_models=classic_models), None, (), models, classic_models)
+    else:
+        def facts(c):
+            declared = fleet.servers.get(c.name) if fleet is not None else None
+            ref = declared.model.ref if declared is not None and declared.model is not None else None
+            return (c.name, c.task, c.default, ref,
+                    cluster_models(cfg, catalog, c.name) if catalog is not None else frozenset())
+        clusters = [facts(c) for c in cfg.clusters]
+        classic = tuple(v.name or v.host_label for v in cfg.vllm_boxes)
+        built = (derived(clusters, classic=classic, models=models, classic_models=classic_models),
+                 clusters, classic, models, classic_models)
+    _TABLES.insert(0, (cfg, catalog, built))
+    del _TABLES[_TABLES_KEPT:]
+    return built
+
+
+def table_of(cfg: Config, catalog=None, backends=()) -> Table:
+    """THE ROUTING TABLE of this Config (load_balancers.Table) — its own part built once (`_config_table`).
+
+    A Config read from a fleet file routes by THE FILE'S load balancers and attachments (`Config.load_balancers`,
+    fleet.routing_servers): a server attached to none, and a backend the file does not name, is in no route — no
+    request reaches it. A Config built by hand with no load balancers (a test's; the scaler's counterfactual) is
+    routed as its clusters' `default` flags say (`load_balancers.derived`): per task one load balancer walking the
+    task's default cluster beside the classic servers, every cluster attached to its task's, and a backend the
+    Config does not name beside them — only such STRAY backends of `backends` make a table of their own.
+
+    A server's `ref` is its fleet cluster's declared model; what it CAN RUN is `cluster_models`. `catalog` None (a
+    caller with no catalog): no model is known as the fleet's, so no name is held to "served as named or refused" —
+    as `choose` always answered without one."""
+    table, clusters, classic, models, classic_models = _config_table(cfg, catalog)
+    if clusters is None:
+        return table
+    known = {name for name, *_ in clusters}
+    stray = [(n, CHAT, False, None, frozenset()) for n in dict.fromkeys(
+        server_name(b, cfg) for b in backends if b.kind == CLUSTER) if n not in known]
+    more = tuple(n for n in dict.fromkeys(server_name(b, cfg) for b in backends if b.kind != CLUSTER)
+                 if n not in classic)
+    if not stray and not more:
+        return table
+    return derived([*clusters, *stray], classic=(*classic, *more), models=models, classic_models=classic_models)
+
+
+def takes_loose(cfg: Config, catalog=None) -> frozenset[str]:
+    """THE SERVERS A REQUEST NAMING NO MODEL MAY GO TO — every server listed in the `loose` order of a default load
+    balancer of this Config's table, as it routes NOW (a run's changes included): what `/lb/status` calls a server's
+    `default`. Which of them takes a given request is that request's Route."""
+    table = table_of(cfg, catalog)
+    return frozenset(n for lb in table.load_balancers.values() if lb.default for n in lb.listed
+                     if n in table.servers and table.servers[n].load_balancer == lb.name)
+
+
+def candidates(snap: Snapshot, cfg: Config, catalog=None) -> list[Candidate]:
+    """Every backend of `snap` as the resolver sees it: what it serves now, whether it is live, whether it is READY
+    (live — and, a cluster head, HELD: its loop's word), and the protocols it states (`protocols_of`), the catalog rows it serves (`rows_of`) and its build (`build_of_backend`)."""
+    def one(b: Backend) -> Candidate:
+        spoken, build = _stated(b, snap, cfg, catalog)
+        rows, unknown = _running(b, snap, cfg, catalog)
+        return Candidate(server_name(b, cfg), tuple(b.served_models), b.live,
+                         b.live and (b.kind != CLUSTER or bool(snap.cluster_view_of(b).get("held"))),
+                         spoken, rows, build, unknown, _launching(b, snap, cfg, catalog))
+    return [one(b) for b in snap.backends]
+
+
+def serving_now(snap: Snapshot, cfg: Config, model: str | None, catalog=None, backend: Backend | None = None) -> bool:
+    """Does a LIVE server (`backend`: that one) serve `model` as named — by the ONE name resolution routing asks
+    (`Candidate.serves`: a name it lists, or the ref of the exact weights it runs)? A member's turn asks this, so a
+    grant naming a ref is the model an admin naming that ref reaches."""
+    return any(c.live and c.serves(model)
+               for b, c in zip(snap.backends, candidates(snap, cfg, catalog)) if backend is None or b.url == backend.url)
+
+
+def weights_of(catalog):
+    """`name -> the refs it names` by THE CATALOG alone (roles.coverage, where no server says): a row's id names its
+    base weights, `<id>@<variant>` that variant, and a served name EVERY variant that is served under it — a row
+    with a twin serves both under one name, so that name is both. Nothing for a name the catalog does not know."""
+    known: dict[str, frozenset[str]] = {}
+    for spec in (catalog.specs if catalog is not None else ()):
+        refs = (spec.id, *variant_refs(spec))
+        known.update({ref: frozenset({ref}) for ref in refs})
+        known[spec.served_name] = known.get(spec.served_name, frozenset()) | frozenset(refs)
+    return lambda name: known.get(name, frozenset())
+
+
+def names_now(snap: Snapshot, cfg: Config, catalog=None, backend: Backend | None = None) -> list[frozenset[str]]:
+    """Per server (`backend`: that one alone), EVERY NAME THAT IS ITS MODEL'S NOW (`Candidate.names`) — the names of
+    one set of exact weights: what a grant naming one of them covers (roles.covers). Never base ↔ twin: a server
+    runs one of them, and only that one's ref is among its names."""
+    return [c.names for b, c in zip(snap.backends, candidates(snap, cfg, catalog))
+            if backend is None or b.url == backend.url]
+
+
+def route(snap: Snapshot, cfg: Config, *, model: str | None = None, task: str = CHAT, protocol: str | None = None,
+          exact: bool = False, path: str | None = None, catalog=None, lb: str | None = None) -> Route:
+    """WHO MAY ANSWER a request of `task` naming `model` over `protocol` — `load_balancers.resolve` over this
+    Config's table and this snapshot: the one definition every routing question asks (the first choice, the claim
+    wait, the hold, the 503's words, /v1/models). `exact`: served as named or not at all (a member's turn). `path`:
+    the path asked, for a refusal's words. `lb`: the request arrived on that load balancer's own port — routed
+    through it alone (load_balancers.resolve)."""
+    return resolve(table_of(cfg, catalog, snap.backends), candidates(snap, cfg, catalog), task=task, model=model,
+                   protocol=protocol, exact=exact, path=path, lb=lb)
+
+
+def offered(snap: Snapshot, cfg: Config, found: Route) -> list[Backend]:
+    """The backends of `snap` a Route offers."""
+    return [b for b in snap.backends if server_name(b, cfg) in found.servers]
+
+
+def elsewhere(snap: Snapshot, cfg: Config, found: Route, task: str = CHAT, *, protocol: str | None = None,
+              catalog=None) -> list[tuple[str, str | None]]:
+    """What is LIVE but not offered to this request (`found` left it out) — (`<served name> (server <name>)`, the
+    load balancer that server is attached to) each — for the 503's words: the client learns what it may name instead of being moved onto it. Only its own task's: another
+    task's model is nothing it could name, and neither is a server's that does not answer the request's `protocol`
+    (naming it would be refused 400)."""
+    servers = table_of(cfg, catalog, snap.backends).servers
+    return [(f"{m} (server {b.cluster})", s.load_balancer if (s := servers.get(b.cluster)) is not None else None)
+            for b in snap.backends
+            if b.live and server_name(b, cfg) not in found.servers and b.kind == CLUSTER and task_of(b, cfg) == task
+            and protocols.speaks(protocols_of(b, snap, cfg, catalog), protocol)
             for m in served_by(b, cfg)]
 
 
-@dataclass(frozen=True)
-class Eligible:
-    """`eligible`'s answer: the backends the request may go to (`serving`), and `why` it is `model_not_served` when
-    no server serves the catalog model it names ("" otherwise)."""
-    backends: list[Backend]
-    why: str = ""
-
-
 def fleet_models(cfg: Config, catalog) -> frozenset[str]:
-    """Every name a CLUSTER of this fleet may serve — the `exact` names (`serving`): each catalog row a cluster can
-    launch (a `cluster` launch profile: the pair's Start picks among them) and each row a declared cluster names in
-    the fleet file (`model`, `choices`: a one-host node's), by id and served name. A classic-only row is not one: its
-    served name (`qwen3.8:latest`) is the classic servers' tag, which clients use loosely."""
-    from vllm_lb.catalog import CLUSTER_MODE
-    rows = list(catalog.for_mode(CLUSTER_MODE))
-    for c in (cfg.fleet.clusters.values() if cfg.fleet is not None else ()):
-        rows += [m.spec for m in ((c.model,) if c.model is not None else ()) + tuple(c.choices or ())]
-    return frozenset(n for s in rows for n in (s.id, s.served_name))
+    """Every name THE CATALOG AND THE FLEET KNOW — a name held to "served as named or refused" (`resolve`, step 3):
+    every catalog row by id and served name, whether or not a server of this fleet can launch it (a request naming
+    it asked for THOSE weights: answered by a server running them, or refused saying who can run them, or that
+    nobody here can), each row's `<id>@<variant>` it has a checkpoint for, and each ref a declared server names."""
+    rows, refs = list(catalog.specs), []
+    for c in (cfg.fleet.servers.values() if cfg.fleet is not None else ()):
+        declared = ((c.model,) if c.model is not None else ()) + tuple(c.choices or ())
+        rows += [m.spec for m in declared]
+        refs += [m.ref for m in declared]                    # `<id>@<variant>`: a name of the fleet's, as declared
+    # … and every row of the LIBRARY, staged in this deployment or not: known = in the catalog, whatever
+    # `checkpoints` holds.
+    return (frozenset(n for s in rows for n in (s.id, s.served_name, *variant_refs(s))) | frozenset(refs)
+            | catalog.names())
 
 
 def cluster_models(cfg: Config, catalog, name: str | None) -> frozenset[str]:
@@ -126,56 +378,33 @@ def cluster_models(cfg: Config, catalog, name: str | None) -> frozenset[str]:
     node's), or — a cluster whose Start names its model (the pair: no `model` declared) — every catalog row a cluster
     can launch. Empty for no such cluster."""
     from vllm_lb.catalog import CLUSTER_MODE
-    c = cfg.fleet.clusters.get(name) if cfg.fleet is not None and name else None
+    c = cfg.fleet.servers.get(name) if cfg.fleet is not None and name else None
     if c is None:
         return frozenset()
-    rows = (catalog.for_mode(CLUSTER_MODE) if c.model is None
-            else [m.spec for m in (c.model, *(c.choices or ()))])
-    return frozenset(n for s in rows for n in (s.id, s.served_name))
-
-
-def exact_models(cfg: Config, catalog, task: str = CHAT) -> frozenset[str]:
-    """THE names routed EXACTLY on a `task` path — served as named or refused, never moved: what this fleet's clusters
-    run, of every task (`fleet_models`: a speech model named on a chat path is refused, not answered by the pair), less
-    what that task's DEFAULT cluster can launch (`cluster_models`), which is the default's as a loose name is (a client
-    may name a pair profile the pair is not serving). So only a model nothing but ANOTHER
-    cluster runs is refused unserved; a fleet of one routes nothing exactly — as before parallel clusters."""
-    return fleet_models(cfg, catalog) - cluster_models(cfg, catalog, cfg.default_cluster_for(task))
-
-
-def eligible(snap: Snapshot, cfg: Config, *, model: str | None = None, catalog=None) -> Eligible:
-    """`serving` for a request naming `model`, with `fleet_models` deciding `exact`, and the 503's words when no server
-    serves that catalog model — naming the CHAT models that ARE live (`exact` is a chat path's: an upload names none
-    the router reads), so the client learns what it may ask for. `catalog`:
-    the proxy's (the one its pickers and switch validate against); the shipped catalog file when left out — the same
-    file, never another source."""
-    from vllm_lb.catalog import ModelCatalog
-    if catalog is None:
-        catalog = ModelCatalog.load()
-    exact = model in exact_models(cfg, catalog)
-    pool = serving(snap, cfg, model, exact=exact)
-    if exact and not any(model in served_by(b, cfg) for b in pool):
-        live = sorted({m for b in snap.backends if b.live and task_of(b, cfg) == CHAT for m in served_by(b, cfg)})
-        return Eligible(pool, f"model {model!r} is not served by any cluster on this gateway right now; "
-                              f"live: {', '.join(live) if live else 'nothing'}")
-    return Eligible(pool)
+    declared = ((c.model,) if c.model is not None else ()) + tuple(c.choices or ())
+    refs = frozenset(m.ref for m in declared)
+    if c.model is not None:
+        # A NODE runs exactly the refs its fleet cluster declares — `<id>` the base weights, `<id>@<variant>` that
+        # variant, never each other — under those rows' served names.
+        return refs | frozenset(m.spec.served_name for m in declared)
+    # THE PAIR's Start names its model AND its variant: every row a cluster can launch, as either.
+    return refs | frozenset(n for s in catalog.for_mode(CLUSTER_MODE) for n in (s.id, s.served_name, *variant_refs(s)))
 
 
 def choose(snap: Snapshot, cfg: Config, exclude: frozenset[str] = frozenset(),
            *, require_lease: bool = True, model: str | None = None, exact: bool = False,
-           task: str = CHAT) -> Backend | None:
+           task: str = CHAT, protocol: str | None = None, path: str | None = None, catalog=None,
+           lb: str | None = None) -> Backend | None:
     """`exclude` = backends already tried for THIS request (failover walks the tiers).
 
     `require_lease=False` answers the SCALER's counterfactual — "would this be chosen if we
     held it?" — and is never passed by the proxy.
 
-    `model` = what the request names (worklog/parallel-clusters.md): a name ANY configured backend SERVES
-    (`served_models`, its /v1/models) narrows the candidates to the backends serving it — two clusters serving two
-    models each get their own requests, and the same model on two is picked by queue depth as ever. A name none
-    serves keeps today's contract (any backend; `rewrite_model` renames it to what that backend serves): the fleet
-    has always absorbed loose client names, and with one cluster nothing changes. `exact`: the name is a catalog
-    model (`eligible`) — served as named or not at all (`serving`). `task`: the request's (`task_of_path`)."""
-    pool = serving(snap, cfg, model, exact=exact, task=task)
+    `model`, `task`, `protocol`, `exact`, `catalog`, `lb`: what `route` is asked with — it says who may answer."""
+    found = route(snap, cfg, model=model, task=task, protocol=protocol, exact=exact, path=path, catalog=catalog, lb=lb)
+    if found.kind == NAMED and found.waiting:
+        return None                 # its model is being launched on a server still answering as another: waited for
+    pool = offered(snap, cfg, found)
     # EACH CLUSTER BACKEND ANSWERS TO ITS OWN CLUSTER'S VIEW (`Snapshot.cluster_view_of`, keyed by `Backend.cluster`):
     # HELD is that cluster loop's word — its ranks up on boxes it holds and the head answering
     # (worklog/vllm-cluster-control-plane.md); its SEATS are its own `max_depth` (the pair's concurrency, a node's

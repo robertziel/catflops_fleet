@@ -45,6 +45,10 @@ class GpuRow:
     vram: bool
 
 
+#: GiB in a GB as a spec sheet prints memory (10^9 bytes).
+GIB_PER_GB = 1e9 / 2**30
+
+
 class MemoryModel:
     """One kind of GPU memory: how a box's memory figure is read off its hardware sample, and how its GPUs are drawn."""
 
@@ -72,6 +76,17 @@ class MemoryModel:
     def shared_pool(self, box) -> tuple[int | None, str]:
         """`(GiB, "")`: the ONE pool engines of several clusters on `box` share, summed against it (fleet.share_problem)
         — or `(None, why)`: the box has none, and one cluster holds it whole."""
+        raise NotImplementedError
+
+    def box_ram_refused(self, card_type) -> str:
+        """Why a box of this card type may NOT state its own RAM (`boxes.<b>.ram_gib`) — "" where it may."""
+        raise NotImplementedError
+
+    def pool_of(self, box_name: str, serving, ram_gib, ram_free: float, vram_free: float,
+                whose: str) -> tuple[float | None, str]:
+        """THE BOX'S SHARED POOL, GiB, and how it was had — its memory less what is kept free (`ram_free` of RAM,
+        `vram_free` of a card's VRAM, both from `whose`) — or (None, why). `serving`: the box's serving cards; `ram_gib`:
+        the box's own stated RAM. ValueError where the fleet must state something it does not."""
         raise NotImplementedError
 
     def read(self, sample: dict, gpus: list) -> tuple[float | int | None, float | int | None]:
@@ -106,22 +121,41 @@ class UnifiedMemory(MemoryModel):
     def pool_problem(self, box, pool_gib: float) -> str:
         """THE BOX BOUNDS THE POOL: a GPU pool of `pool_gib` (util × the measured pool) is carved from `box`'s own RAM,
         which the LB, the chat, the broker's work share — and vLLM's own start check does not guard it (on an APU it
-        reads the pool's free figure, ~29 GiB above the box's free RAM, measured 2026-10-17). So the box states the
-        most GiB of its RAM a node's GPU pool may take (`gpu_ram_max_gib`, the fleet's: no default), and a pool above
-        it is refused in its numbers; a box that states none is refused naming the key."""
-        bound = getattr(box, "gpu_ram_max_gib", None)
+        reads the pool's free figure, ~29 GiB above the box's free RAM, measured 2026-10-17). So a pool above the box's
+        shared pool (`Box.pool_gib`: its RAM less the fleet's `memory_free`) is refused in its numbers."""
+        bound = getattr(box, "pool_gib", None)
         if bound is None:
-            return (f"box {box.name} has unified memory — a GPU pool is carved from its own RAM — and states no "
-                    f"gpu_ram_max_gib (the most GiB of it a node's pool may take), so no launch on it can be bounded")
+            return (f"box {box.name} has unified memory — a GPU pool is carved from its own RAM — and its pool is not "
+                    f"known ({box.pool_said}), so no launch on it can be bounded")
         if pool_gib > bound:
-            return (f"a {pool_gib:.2f} GiB GPU pool > box {box.name}'s gpu_ram_max_gib {bound} GiB: the pool is the "
-                    f"box's own RAM — lower gpu_memory_utilization")
+            return (f"a {pool_gib:.2f} GiB GPU pool > box {box.name}'s {bound:g} GiB ({box.pool_said}): the pool is "
+                    f"the box's own RAM — lower gpu_memory_utilization")
         return ""
 
-    def shared_pool(self, box) -> tuple[int | None, str]:
-        """Every node's pool on the box is carved from its one RAM, so the box's bound is what they share."""
-        bound = getattr(box, "gpu_ram_max_gib", None)
-        return (bound, "" if bound is not None else f"box {box.name} states no gpu_ram_max_gib")
+    def box_ram_refused(self, card_type) -> str:
+        if card_type.memory_gb.known:
+            return (f"its {card_type.key} states the box's memory ({card_type.memory_gb.value} GB: "
+                    f"{card_type.memory_gb.source})")
+        return ""
+
+    def pool_of(self, box_name, serving, ram_gib, ram_free, vram_free, whose):
+        """Its RAM — the card type's stated memory_gb, else the box's own `ram_gib` — less `ram_free`."""
+        t = serving[0].type
+        if t.memory_gb.known:
+            total, said = t.memory_gb.value * GIB_PER_GB, f"{t.memory_gb.value:g} GB of RAM ({t.key})"
+        elif ram_gib is not None:
+            total, said = ram_gib, f"{ram_gib:g} GiB of RAM (boxes.{box_name}.ram_gib)"
+        else:
+            # DECLARED, NOT RUN: a box whose RAM nothing states has no pool — its servers' launches are refused naming
+            # the key (each blocks only itself), never a guessed size
+            return None, (f"its {t.key} shares the box's own RAM and states no memory of its own, and "
+                          f"boxes.{box_name}.ram_gib states none")
+        return _less(box_name, total, said, ram_free, f"{whose}.ram_gib")
+
+    def shared_pool(self, box) -> tuple[float | None, str]:
+        """Every node's pool on the box is carved from its one RAM: its RAM less what the fleet keeps free."""
+        bound = getattr(box, "pool_gib", None)
+        return (bound, "" if bound is not None else f"box {box.name}'s pool is not known ({box.pool_said})")
 
 
 class DiscreteMemory(MemoryModel):
@@ -148,9 +182,30 @@ class DiscreteMemory(MemoryModel):
         """A discrete card's pool is its own VRAM: the box's RAM bounds nothing of it."""
         return ""
 
-    def shared_pool(self, box) -> tuple[int | None, str]:
-        """Each card's VRAM is its own and nothing here bounds two engines on one card: none is shared."""
-        return (None, f"box {box.name}'s cards have VRAM of their own, which no fleet bound divides between engines")
+    def box_ram_refused(self, card_type) -> str:
+        return f"its {card_type.key} has VRAM of its own: the box's RAM is no GPU pool"
+
+    def pool_of(self, box_name, serving, ram_gib, ram_free, vram_free, whose):
+        """Its ONE serving card's VRAM (memory_gb) less `vram_free`; several serving cards: none shared."""
+        t = serving[0].type
+        if len(serving) != 1:
+            return None, "each serving card has VRAM of its own"
+        if not t.memory_gb.known:
+            return None, f"its {t.key} states no VRAM ({t.memory_gb.source})"
+        return _less(box_name, t.memory_gb.value * GIB_PER_GB, f"{t.memory_gb.value:g} GB of VRAM ({t.key})",
+                     vram_free, f"{whose}.vram_gib")
+
+    def shared_pool(self, box) -> tuple[float | None, str]:
+        """The box's ONE serving card's VRAM less what the fleet keeps free (`Box.pool_gib`, `memory_free.vram_gib`):
+        engines on that card share it. A box of several serving cards has none (each card is its own)."""
+        bound = getattr(box, "pool_gib", None)
+        return (bound, "" if bound is not None else f"box {box.name} has no one shared pool ({box.pool_said})")
+
+
+def _less(box_name: str, total: float, said: str, keep: float, key: str) -> tuple[float, str]:
+    if total - keep <= 0:
+        raise ValueError(f"{key} keeps {keep:g} GiB free of box {box_name}'s {said}: nothing left to share")
+    return round(total - keep, 2), f"{said} less {keep:g} GiB kept free ({key})"
 
 
 UNIFIED = UnifiedMemory()

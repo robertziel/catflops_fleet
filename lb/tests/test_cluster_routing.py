@@ -12,7 +12,7 @@ from vllm_lb.router import choose
 from vllm_lb.state import CLUSTER, VLLM, Backend, Lease, Snapshot
 
 #: One cluster, "pair" (the TP head below): the default cluster an unnamed turn goes to.
-CFG = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", "http://s1:8000"),),
+CFG = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", "http://s1:8000"),),
              cluster_name="pair",
              cluster_hosts=parse_hosts("box-a-gpu=box-a=operator@192.0.2.10=198.51.100.1,"
                                        "box-b-gpu=box-b=operator@192.0.2.11=198.51.100.2"),

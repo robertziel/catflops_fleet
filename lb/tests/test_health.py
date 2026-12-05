@@ -33,11 +33,16 @@ HEALTH_YAML = """health:
 FLEET = parse_fleet("""
 panel:
   style: vibe
+gateway: {box: big}
+memory_free: {ram_gib: 5, vram_gib: 0.5}
+box_groups:
+  solo: {boxes: [solo]}
+  big: {boxes: [big]}
 boxes:
   solo: {hostname: solo-host, platform: linux/arm64, cards: [{index: 0, type: gb10, serves: false}]}
   big: {hostname: big-host, platform: linux/amd64, cards: [{index: 0, type: rtx5090, serves: false}]}
-clusters: {}
-backends: {}
+servers: {}
+load_balancers: {}
 """, "fleet.yml")
 
 

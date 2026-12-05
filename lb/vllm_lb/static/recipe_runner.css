@@ -1,0 +1,157 @@
+/* THE RECIPE RUNNER (recipe_runner.js): the top of the server panel — load balancer tabs, each with its servers, and the
+   three-step "Run recipe". Every colour, size and corner is one of the panel's tokens (gateway.css; each style re-values
+   them, test_style_tokens.py), so it follows every style. Roles as the board's: --accent "you can act here", --ok serving,
+   --warn in progress, --bad failed / refused / Remove. Every class is rr-prefixed. Compact at a phone's width; the
+   wizard's three steps stand side by side once the tile is wide (a container query, not the viewport: the layout
+   decides how wide the tile is). */
+
+.rr { container-type: inline-size; margin: 0 0 .8rem; padding-bottom: .7rem; border-bottom: 1px solid var(--line); }
+.rr [hidden] { display: none !important; }
+.rr h2 { margin: 0 0 .5rem; font-size: var(--fs-105); font-weight: 600; }
+.rr button, .rr input, .rr select { font: inherit; color: inherit; }
+.rr-tabs { display: flex; flex-wrap: wrap; gap: .3rem; margin-bottom: .5rem; }
+.rr-tab { border: 1px solid var(--line-strong); background: var(--panel); border-radius: var(--radius-pill); padding: .3rem .75rem;
+  min-height: 32px; cursor: pointer; white-space: nowrap; }
+.rr-tab[aria-selected="true"] { background: var(--ink); border-color: var(--ink); color: var(--panel); }
+.rr-tab .rr-count { opacity: .7; margin-left: .2rem; font-variant-numeric: tabular-nums; }
+.rr-tab.rr-new { border-style: dashed; color: var(--accent); }
+.rr-head { margin: .2rem 0 .35rem; color: var(--muted); font-size: var(--fs-84); }
+.rr-empty { margin: .3rem 0; color: var(--muted); font-size: var(--fs-86); }
+.rr-bad { margin: .3rem 0; color: var(--bad); font-size: var(--fs-86); overflow-wrap: anywhere; }
+.rr-rows { list-style: none; margin: 0 0 .5rem; padding: 0; display: grid; gap: .25rem; }
+.rr-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .2rem .5rem; padding: .3rem .4rem;
+  border: 1px solid var(--line); border-radius: var(--radius-box); background: var(--panel); }
+.rr-row.rr-sel { border-color: var(--accent); }
+.rr-pick { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: baseline; gap: 0 .45rem; min-width: 0;
+  text-align: left; border: 0; background: transparent; padding: .1rem 0; cursor: pointer; }
+.rr-pick b { font-weight: 600; overflow-wrap: anywhere; }
+.rr-state { color: var(--ink-dim); font-size: var(--fs-84); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rr-sub { grid-column: 2 / 4; display: block; color: var(--muted); font-size: var(--fs-82); overflow-wrap: anywhere; }
+.rr-dot { width: .6rem; height: .6rem; border-radius: 50%; display: inline-block; border: 1.5px solid var(--ink-faint); align-self: center; }
+.rr-dot.rr-ok { background: var(--ok); border-color: var(--ok); }
+.rr-dot.rr-spin, .rr-dot.rr-wait { border-color: var(--warn); border-style: dashed; }
+.rr-dot.rr-bad { background: var(--bad); border-color: var(--bad); }
+.rr-acts { display: flex; gap: .25rem; align-items: center; }
+.rr-why { grid-column: 1 / 3; color: var(--muted); font-size: var(--fs-82); overflow-wrap: anywhere; }
+.rr-why.rr-failed { color: var(--bad); }
+.rr-menu { grid-column: 1 / 3; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; padding-top: .3rem; border-top: 1px solid var(--line); }
+.rr-menu label { display: flex; align-items: center; gap: .3rem; color: var(--muted); font-size: var(--fs-84); }
+.rr-btn { border: 1px solid var(--line-strong); background: var(--panel); border-radius: var(--radius-pill); padding: .25rem .7rem;
+  min-height: 30px; min-width: 30px; cursor: pointer; }
+.rr-btn:hover { border-color: var(--ink-faint); }
+.rr-btn.rr-pri { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+.rr-btn.rr-danger { color: var(--bad); }
+.rr-btn[disabled] { opacity: .45; cursor: not-allowed; }
+.rr-plus { font-weight: 700; padding: .25rem .55rem; }
+.rr-link { border: 0; background: transparent; padding: 0 .2rem; color: var(--accent); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.rr select, .rr input[type="text"], .rr input[type="search"] { border: 1px solid var(--line-strong); background: var(--panel);
+  border-radius: var(--radius-box); padding: .3rem .5rem; min-height: 32px; max-width: 100%; }
+.rr :is(button, input, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* the inline links ("why", "hide", "change") carry the app's focus ring in every style — the id outranks a style's own
+   button rule, whose half-alpha ring vanished on a link with no fill of its own (Glass light, 2026-12-04) */
+#recipe-runner .rr-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-band); }
+.rr-newlb { display: flex; flex-wrap: wrap; align-items: end; gap: .4rem; margin: 0 0 .5rem; }
+.rr-newlb label { display: grid; gap: .15rem; color: var(--muted); font-size: var(--fs-84); }
+
+/* ── Run recipe ────────────────────────────────────────────────────────────────────────────────────────────────── */
+.rr-wiz { margin-top: .6rem; padding: .6rem; border: 1px solid var(--accent); border-radius: var(--radius-card); background: var(--panel); }
+.rr-wiz-head { display: flex; align-items: center; gap: .5rem; }
+.rr-title { margin: 0; flex: 1; font-size: var(--fs-95); font-weight: 600; overflow-wrap: anywhere; }
+.rr-title small { font-weight: 400; color: var(--muted); font-size: var(--fs-84); }
+.rr-x { border: 0; background: transparent; font-size: var(--fs-125); line-height: 1; cursor: pointer; padding: 0 .3rem; min-height: 30px; }
+.rr-steps { display: grid; gap: .6rem; margin-top: .4rem; }
+.rr-step { min-width: 0; }
+.rr-step h4 { margin: 0 0 .3rem; font-size: var(--fs-84); font-weight: 600; color: var(--ink-dim); }
+.rr-n { display: inline-grid; place-items: center; width: 1.2rem; height: 1.2rem; border-radius: 50%; background: var(--ink); color: var(--panel);
+  font-size: var(--fs-76); margin-right: .2rem; }
+.rr-step input[type="search"] { width: 100%; }
+.rr-recipes { margin-top: .3rem; }
+.rr-rcount { margin: 0 0 .2rem; color: var(--muted); font-size: var(--fs-82); font-variant-numeric: tabular-nums; }
+/* the cap follows the screen (dvh), not a fixed height; past it the list scrolls and its foot fades (rrFade) */
+.rr-rlist { display: grid; gap: .1rem; max-height: 55dvh; overflow: auto; padding: 2px; overscroll-behavior: contain; }
+.rr-rlist.rr-fade { mask-image: linear-gradient(to bottom, var(--ink) calc(100% - 3rem), transparent); }
+.rr-recipe { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 .5rem; width: 100%; text-align: left; border: 0;
+  background: transparent; border-radius: var(--radius-band); padding: .35rem .45rem; cursor: pointer; min-height: 44px; }
+button.rr-recipe:hover { background: var(--panel-2); }
+.rr-recipe b { font-weight: 600; overflow-wrap: anywhere; }
+.rr-recipe .rr-sub { grid-column: 1 / 3; }
+.rr-sz { color: var(--ink-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rr-recipe.rr-off { cursor: default; }
+.rr-rname { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 .5rem; width: 100%; text-align: left; border: 0;
+  background: transparent; padding: 0; cursor: pointer; color: var(--muted); min-height: 44px; align-content: center; }
+.rr-rname b { font-weight: 500; }
+.rr-off .rr-why { grid-column: 1 / 3; }
+.rr-full { grid-column: 1 / 3; display: block; color: var(--ink-dim); font-size: var(--fs-82); overflow-wrap: anywhere; }
+.rr-picked { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .4rem; }
+.rr-picked .rr-sub { flex-basis: 100%; }
+.rr-options { display: grid; gap: .2rem; }
+.rr-opt { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 0 .5rem; padding: .3rem .35rem;
+  border-radius: var(--radius-band); cursor: pointer; }
+.rr-opt:hover { background: var(--panel-2); }
+.rr-opt input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.rr-oname { font-weight: 600; overflow-wrap: anywhere; }
+.rr-osay, .rr-opt .rr-bad { grid-column: 2; color: var(--ink-dim); font-size: var(--fs-82); overflow-wrap: anywhere; margin: 0; }
+.rr-opt .rr-bad { color: var(--bad); }
+.rr-opt-off { cursor: default; }
+.rr-opt-off:hover { background: transparent; }
+.rr-opt-off input { cursor: not-allowed; }
+.rr-opt-off .rr-oname { color: var(--muted); font-weight: 500; }
+.rr-clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.rr-chip { display: inline-block; margin-left: .3rem; padding: 0 .45rem; border-radius: var(--radius-pill); border: 1px solid var(--warn);
+  color: var(--warn); font-size: var(--fs-76); font-weight: 600; vertical-align: middle; }
+.rr-opt-shared { box-shadow: inset 3px 0 0 var(--warn); }
+.rr-line { margin: 0 0 .3rem; color: var(--ink-dim); font-size: var(--fs-84); overflow-wrap: anywhere; }
+.rr-go { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .3rem; }
+.rr-recipe-said { margin: 0 0 .4rem; }
+.rr-said-k { color: var(--muted); font-size: var(--fs-84); }
+
+@container (min-width: 760px) {
+  .rr-steps { grid-template-columns: 1.1fr 1.1fr .8fr; align-items: start; }
+  .rr-rlist { max-height: 70dvh; }
+}
+
+/* A FINGER'S TARGET (WCAG 2.5.5, design 2026-12-04): 44 px on a coarse pointer — the row's +, switch and ⋯, the tabs,
+   the wizard's ×; an option is its whole label row (the checkbox's hit area), a recipe its whole row (above). */
+@media (pointer: coarse) {
+  .rr-btn, .rr-tab, .rr-x { min-height: 44px; min-width: 44px; }
+  /* 44 px to a finger, but the text's lines stay tight: the box's extra height is taken back in its margins, so it
+     never opens a gap in the sentence it sits in (2026-12-04) */
+  .rr-link { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center;
+    margin-block: -12px; vertical-align: middle; }
+  .rr-opt { min-height: 44px; }
+  .rr-opt input { width: 22px; height: 22px; }
+}
+
+/* A PHONE'S ROW: the buttons go under the words, so a server's name and model keep the row's width (design, 2026-12-04:
+   three buttons left ~110 px for them at 390 px) */
+@container (max-width: 480px) {
+  .rr-row { grid-template-columns: minmax(0, 1fr); }
+  .rr-acts { justify-content: flex-end; }
+  .rr-why, .rr-menu { grid-column: 1; }
+}
+
+/* The tab's endpoint (rrEndpointHtml): port and reach, a URL per network with its copy buttons, its port set right there. */
+.rr-endpoint { margin: 0 0 .5rem; padding: .4rem .5rem; border: 1px solid var(--line); border-radius: var(--radius-box); font-size: var(--fs-84); }
+.rr-ep-port, .rr-ep-missing { margin: 0; overflow-wrap: anywhere; }
+.rr-ep-missing { color: var(--muted); }
+.rr-ep-nets { list-style: none; margin: .35rem 0 0; padding: 0; display: grid; gap: .3rem; }
+.rr-ep-nets li { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .4rem; }
+.rr-ep-net { color: var(--muted); min-width: 4.5em; }
+.rr-ep-copy { display: inline-flex; flex-wrap: wrap; gap: .3rem; }
+.rr-endpoint code { background: var(--panel-2); padding: 1px 5px; border-radius: var(--radius-badge); overflow-wrap: anywhere; }
+.rr-copy { white-space: nowrap; display: inline-grid; }
+/* its label and "Copied ✓" share one cell: the wider sets the width, so a copy never resizes the button */
+.rr-copy-l, .rr-copy-d { grid-area: 1 / 1; text-align: center; }
+.rr-copy-d, .rr-copy.rr-copied .rr-copy-l { visibility: hidden; }
+.rr-copy.rr-copied .rr-copy-d { visibility: visible; }
+.rr-ep-hand { display: grid; gap: .2rem; margin: .35rem 0 0; }
+.rr-ep-hand input { width: 100%; }
+.rr-ep-facts { display: grid; grid-template-columns: auto 1fr; gap: .2rem .6rem; margin: .35rem 0 0; }
+.rr-ep-facts dt { color: var(--muted); }
+.rr-ep-facts dd { margin: 0; overflow-wrap: anywhere; }
+.rr-port { display: flex; flex-wrap: wrap; align-items: end; gap: .4rem; margin: .4rem 0 0; }
+.rr-port label { display: grid; gap: .15rem; color: var(--muted); }
+.rr-port input, .rr-newlb input[data-act="lbNewPort"] { width: 7ch; }
+.rr-row-btns { display: inline-flex; flex-wrap: nowrap; gap: .4rem; }
+.rr-endpoint > .rr-btn { margin-top: .4rem; }
+@media (pointer: coarse) { .rr-copy, .rr-endpoint .rr-btn, .rr-newlb .rr-btn { min-height: 44px; } }

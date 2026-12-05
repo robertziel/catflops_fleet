@@ -73,17 +73,17 @@ def test_a_granted_model_not_loaded_is_503_never_another_model():
 def fleet():
     spec = lambda n: SimpleNamespace(served_name=n)                       # noqa: E731
     box = lambda n: SimpleNamespace(name=n)                               # noqa: E731
-    return SimpleNamespace(clusters={
+    return SimpleNamespace(servers={
         "mine": SimpleNamespace(choices=(SimpleNamespace(spec=spec("a/m")),), boxes=(box("box-a"),)),
         "theirs": SimpleNamespace(choices=(SimpleNamespace(spec=spec("b/m")),), boxes=(box("box-b"),)),
     })
 
 
 STATUS = {
-    "now": 1, "backends": [{"url": "u1", "box": "box-a", "cluster": "mine", "served_models": ["a/m"]},
-                           {"url": "u2", "box": "box-b", "cluster": "theirs", "served_models": ["b/m"]}],
-    "clusters": {"mine": {"serves": None}, "theirs": {"serves": {"served_name": "b/m"}}},
-    "cluster": {"configured": True, "state": "running"},
+    "now": 1, "backends": [{"url": "u1", "box": "box-a", "server": "mine", "served_models": ["a/m"]},
+                           {"url": "u2", "box": "box-b", "server": "theirs", "served_models": ["b/m"]}],
+    "servers": {"mine": {"serves": None}, "theirs": {"serves": {"served_name": "b/m"}}},
+    "server": {"configured": True, "state": "running"},
     "hardware": {"box-a": {"cpu_percent": 1}, "box-b": {"cpu_percent": 2}},
     "models": {"cluster": [{"served_name": "a/m"}, {"served_name": "b/m"}], "classic": [], "error": None},
     "leases": [{"lease_id": "x"}], "desired_leases": 2, "declared": [{"n": 1}], "swarm": {"configured": True},
@@ -96,10 +96,10 @@ STATUS = {
 def test_a_member_sees_the_servers_and_boxes_that_can_load_their_models_only():
     view = roles.member_status(STATUS, M, fleet(), cluster_name="theirs")
     assert [b["box"] for b in view["backends"]] == ["box-a"]
-    assert list(view["clusters"]) == ["mine"]
+    assert list(view["servers"]) == ["mine"]
     assert list(view["hardware"]) == ["box-a"]
     assert view["models"]["cluster"] == [{"served_name": "a/m"}]
-    assert view["cluster"] == {"configured": False}            # the one cluster is "theirs"
+    assert view["server"] == {"configured": False}            # the one cluster is "theirs"
     assert (view["role"], view["granted_models"]) == ("member", ["a/m"])
 
 
@@ -112,13 +112,13 @@ def test_a_member_sees_nobody_elses_requests_leases_or_runs():
 
 
 def test_a_server_serving_a_granted_model_is_shown_even_when_no_fleet_cluster_declares_it():
-    status = {**STATUS, "clusters": {"loose": {"serves": {"served_name": "a/m"}}}}
-    assert list(roles.member_status(status, M, SimpleNamespace(clusters={}))["clusters"]) == ["loose"]
+    status = {**STATUS, "servers": {"loose": {"serves": {"served_name": "a/m"}}}}
+    assert list(roles.member_status(status, M, SimpleNamespace(servers={}))["servers"]) == ["loose"]
 
 
 def test_a_member_with_no_models_sees_no_server():
     view = roles.member_status(STATUS, roles.Member(frozenset()), fleet())
-    assert (view["backends"], view["clusters"], view["hardware"]) == ([], {}, {})
+    assert (view["backends"], view["servers"], view["hardware"]) == ([], {}, {})
 
 
 # ── through the proxy ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -128,7 +128,7 @@ def lb():
 
     def make():
         engine = FakeBackend(served=(SERVED,))
-        cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", engine.url),), listen_host="127.0.0.1", listen_port=0,
+        cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", engine.url),), listen_host="127.0.0.1", listen_port=0,
                      connect_timeout_s=2.0, first_byte_timeout_s=30.0, admission_wait_s=0)
         hub = Hub(cfg)
         b = hub.backend_for(engine.url)
@@ -191,13 +191,26 @@ def test_an_admin_and_an_internal_caller_send_as_before(lb):
     assert call(proxy.port, "POST", "/v1/messages", turn(SERVED))[0] == 200
 
 
-@pytest.mark.parametrize("method,path", [("POST", "/lb/cluster"), ("POST", "/lb/clusters/pair"), ("POST", "/v1/embeddings"),
+@pytest.mark.parametrize("method,path", [("POST", "/lb/servers/mine"), ("POST", "/lb/servers/pair"), ("POST", "/v1/embeddings"),
                                          ("POST", "/lb/requests/x/kill"), ("GET", "/lb/bench"),
                                          ("POST", "/lb/swarm/start"), ("GET", "/lb/perf")])
 def test_a_member_is_refused_the_lbs_own_controls(lb, method, path):
     proxy, _ = lb()
     status, body = call(proxy.port, method, path, {} if method == "POST" else None, MEMBER)
     assert status == 403 and body["error"]["type"] == "admin_only"
+
+
+def test_a_member_reads_the_pages_door_like_anyone_and_is_not_refused(lb):
+    """The page asks GET /auth/session at every load (access.js, the connect panel). Where no gate in front answers
+    it the gateway does — for a member too: the same answer an admin gets (the door is the gateway; it names no
+    deployment detail), never a 403 the member's own page logs. Writing to it stays nobody's."""
+    from vllm_lb.connect import LB_SESSION
+    proxy, _ = lb()
+    assert call(proxy.port, "GET", "/auth/session", None, MEMBER) == (200, LB_SESSION)
+    assert call(proxy.port, "GET", "/auth/session") == (200, LB_SESSION)
+    status, body = call(proxy.port, "POST", "/auth/session", {}, MEMBER)
+    assert status == 403 and body["error"]["type"] == "admin_only"
+    assert roles.member_may("GET", "/auth/session", lambda p: False) and not roles.member_may("GET", "/auth/keys", lambda p: False)
 
 
 def test_a_members_status_is_narrowed_and_says_so(lb):
@@ -237,7 +250,7 @@ def test_the_lb_lets_a_member_reach_only_the_listed_routes_and_static_files(meth
 @pytest.mark.parametrize("method,path", [
     ("GET", "/benchmarks"), ("GET", "/sessions"), ("GET", "/benchmarks.html"), ("GET", "/sessions.html"),
     ("GET", "/nope.js"), ("GET", "/lb/bench"), ("GET", "/lb/perf"), ("GET", "/lb/hardware/a/recorder"),
-    ("POST", "/v1/embeddings"), ("POST", "/v1/models"), ("POST", "/lb/cluster"), ("DELETE", "/lb/status"),
+    ("POST", "/v1/embeddings"), ("POST", "/v1/models"), ("POST", "/lb/servers/mine"), ("DELETE", "/lb/status"),
     ("GET", "/lb/%73tatus"), ("GET", "/x/../lb/bench"), ("GET", "//lb/status"), ("GET", "/./gateway.js"),
     ("GET", "/%2e%2e/lb/bench"), ("POST", "/v1//messages"), ("GET", "/lb/status/"),
 ])
@@ -246,10 +259,12 @@ def test_everything_else_is_refused_to_a_member_raw_spellings_included(method, p
 
 
 #: every key a member's /lb/status may carry -- an ALLOWLIST: a key /lb/status gains tomorrow is the admin's
-MEMBER_KEYS = {"now", "uptime_s", "role", "granted_models", "backends", "clusters", "cluster", "hardware",
+MEMBER_KEYS = {"now", "uptime_s", "role", "granted_models", "backends", "servers", "server", "retired_keys", "hardware",
                "hardware_state", "models", "leases", "declared", "swarm", "queue", "db_ok",
                # the two periods the page draws time with: no deployment detail
-               "config"}
+               "config",
+               # the boxes of the servers they are shown (the machine cards): never the whole fleet's list
+               "boxes"}
 
 
 def test_a_members_status_carries_only_the_allowed_keys():
@@ -269,10 +284,10 @@ def test_a_members_status_carries_only_the_allowed_keys():
 #: what /lb/status holds that names the fleet's insides: engine addresses, ssh errors, the applier's log
 INSIDES = {
     **STATUS,
-    "backends": [{"url": "http://10.0.0.7:8000", "host_label": "box-a-gpu", "box": "box-a", "cluster": "mine",
+    "backends": [{"url": "http://10.0.0.7:8000", "host_label": "box-a-gpu", "box": "box-a", "server": "mine",
                   "served_models": ["a/m"], "live": True, "history": [1, 2],
                   "last_error": "connect to 10.0.0.7:8000 refused"}],
-    "clusters": {"mine": {"serves": None, "state": "running", "url": "http://10.0.0.7:8000",
+    "servers": {"mine": {"serves": None, "state": "running", "url": "http://10.0.0.7:8000",
                           "detail": "cannot observe box-a (ssh: connect to host 10.0.0.8 port 22)",
                           "catalog_error": "/srv/models/x: missing", "store_error": "/srv/state: read-only",
                           "applier": {"host": "box-a", "log_tail": ["/srv/run.sh: 10.0.0.8"], "listening": True},
@@ -280,7 +295,7 @@ INSIDES = {
                                               "error": "status: ssh: connect to host 10.0.0.8 port 22"}}}},
     "models": {"cluster": [{"served_name": "a/m"}], "classic": [], "error": "/srv/models: permission denied"},
 }
-INSIDES["cluster"] = INSIDES["clusters"]["mine"]
+INSIDES["server"] = INSIDES["servers"]["mine"]
 
 
 def test_a_members_status_names_no_address_error_text_or_log_of_the_fleets_insides():
@@ -290,12 +305,12 @@ def test_a_members_status_names_no_address_error_text_or_log_of_the_fleets_insid
         assert inside not in text, inside
     b, = view["backends"]
     assert (b["box"], b["served_models"], b["live"], b["history"]) == ("box-a", ["a/m"], True, [1, 2])
-    c = view["clusters"]["mine"]
+    c = view["servers"]["mine"]
     assert c["state"] == "running" and c["boxes"]["box-a"]["mem_total_gib"] == 128
     # a failure is still SAID, without its text (the reason is an admin's): never a box that looks healthy
     assert c["boxes"]["box-a"]["error"] == roles.WITHHELD and c["detail"] == roles.WITHHELD
     assert view["models"]["error"] == roles.WITHHELD
-    assert view["cluster"]["boxes"]["box-a"]["error"] == roles.WITHHELD
+    assert view["server"]["boxes"]["box-a"]["error"] == roles.WITHHELD
     assert roles.member_status(STATUS, M, fleet())["models"]["error"] is None
 
 
@@ -306,7 +321,7 @@ REAL_VIEW = {
     "hardware": "GPU X", "topology": {"tp": 1, "boxes": ["box-a"]}, "held": False, "freeing": None, "max_depth": 6,
     "tiles": ["generated"], "serves": {"served_name": "a/m"}, "loaded_model": None, "loading": {},
     "desired": {"max_model_len": 4096}, "effective": None, "default": True,
-    "url": "http://10.0.0.7:8000", "applier": {"host": "host-a", "log_tail": ["x"]}, "switch": "/lb/clusters/mine",
+    "url": "http://10.0.0.7:8000", "applier": {"host": "host-a", "log_tail": ["x"]}, "switch": "/lb/servers/mine",
     "models": [{"id": "a", "served_name": "a/m"}, {"id": "b", "served_name": "b/m"}],
     "setups": {"b": {"x": 1}}, "kv_cache_dtypes": {"b": []}, "offers": ["b@x"], "setup_targets": {"b": {}},
     "recommended": {"x": 1}, "defaults": {"x": 1}, "limits": {"x": [1, 2]}, "clamp": "", "declared": None,
@@ -321,13 +336,13 @@ REAL_VIEW = {
 
 
 def test_a_members_server_view_is_built_from_an_allowlist_and_their_catalog_rows_only():
-    status = {**STATUS, "clusters": {"mine": REAL_VIEW}, "cluster": REAL_VIEW,
+    status = {**STATUS, "servers": {"mine": REAL_VIEW}, "server": REAL_VIEW,
               "hardware": {"box-a": {"host": "host-a", "cpu_percent": 1, "memory": "unified"}}}
     view = roles.member_status(status, M, fleet(), cluster_name="mine")
     text = json.dumps(view)
-    for inside in ("10.0.0.", "://", "/srv/", "host-a", "ssh", "b/m", '"b"', "/lb/clusters"):
+    for inside in ("10.0.0.", "://", "/srv/", "host-a", "ssh", "b/m", '"b"', "/lb/servers"):
         assert inside not in text, inside
-    c = view["clusters"]["mine"]
+    c = view["servers"]["mine"]
     assert set(c) <= roles.MEMBER_SERVER_KEYS, set(c) - roles.MEMBER_SERVER_KEYS
     assert c["models"] == [{"id": "a", "served_name": "a/m"}] and c["desired"] == {"max_model_len": 4096}
     box = c["boxes"]["box-a"]
@@ -335,10 +350,10 @@ def test_a_members_server_view_is_built_from_an_allowlist_and_their_catalog_rows
     assert box["error"] == roles.WITHHELD and box["availability"] == roles.WITHHELD
     # a reservation is its status only; a park says the box is held, not by whom
     assert box["reservation"] == {"status": "running"} and box["park"] == roles.PARKED
-    bare = roles.member_status({**status, "clusters": {"mine": {**REAL_VIEW, "boxes": {"box-a": {"park": None,
+    bare = roles.member_status({**status, "servers": {"mine": {**REAL_VIEW, "boxes": {"box-a": {"park": None,
                                 "reservation": None}}}}}, M, fleet())
-    assert bare["clusters"]["mine"]["boxes"]["box-a"] == {"park": None, "reservation": None}
-    assert view["cluster"] == c
+    assert bare["servers"]["mine"]["boxes"]["box-a"] == {"park": None, "reservation": None}
+    assert view["server"] == c
     assert view["hardware"] == {"box-a": {"cpu_percent": 1, "memory": "unified"}}
 
 
@@ -349,3 +364,73 @@ def test_a_member_gets_a_static_file_and_not_the_benchmarks_page_through_the_pro
     assert status == 403 and body["error"]["type"] == "admin_only"
     status, body = call(proxy.port, "GET", "/lb/%73tatus", headers=MEMBER)
     assert status == 403 and body["error"]["type"] == "admin_only"
+
+
+# ── a grant names a model: it covers the names of exactly those weights ──────────────────────────────
+
+#: A catalog as `router.weights_of` reads it: `row` has a twin and both share the served name `Org/Row`; `solo` has none.
+WEIGHTS = {"row": {"row"}, "row@uncensored": {"row@uncensored"}, "Org/Row": {"row", "row@uncensored"},
+           "solo": {"solo"}, "Org/Solo": {"solo"}}
+
+
+def _covered(*granted, names=()):
+    return roles.coverage(roles.Member(frozenset(granted)), names, lambda n: frozenset(WEIGHTS.get(n, ())))
+
+
+@pytest.mark.parametrize("granted, asked, covered", [
+    (("row",), "row", True), (("row",), "row@uncensored", False), (("row@uncensored",), "row", False),
+    (("row",), "Org/Row", False),                       # the served name is the twin's too: one variant is not both
+    (("row", "row@uncensored"), "Org/Row", True),
+    (("Org/Row",), "row", True), (("Org/Row",), "row@uncensored", True), (("Org/Row",), "Org/Row", True),
+    (("solo",), "Org/Solo", True), (("Org/Solo",), "solo", True), (("solo",), "row", False),
+    (("row",), "a-name-nothing-knows", False), (("a-name-nothing-knows",), "a-name-nothing-knows", True),
+])
+def test_with_nothing_running_a_grant_covers_the_catalogs_names_of_the_weights_it_names(granted, asked, covered):
+    assert _covered(*granted)(asked) is covered
+
+
+def test_a_running_server_says_which_weights_a_shared_served_name_is():
+    """`Org/Row` is the base's and the twin's name: a server RUNNING the base makes it the base grant's — and a
+    server running the twin does not."""
+    assert _covered("row", names=[frozenset({"Org/Row", "row"})])("Org/Row") is True
+    assert _covered("row", names=[frozenset({"Org/Row", "row@uncensored"})])("Org/Row") is False
+
+
+def test_the_403_for_a_shared_served_name_names_the_grant_and_the_variant_it_lacks():
+    member = roles.Member(frozenset({"row"}))
+    status, body = roles.turn_refusal(member, "Org/Row", False, _covered("row"),
+                                      lambda n: frozenset(WEIGHTS.get(n, ())))
+    said = body["error"]["message"]
+    assert status == 403 and body["error"]["type"] == "model_not_granted", body
+    assert "Org/Row names row and row@uncensored" in said and "your grant (row) covers only row" in said, said
+    status, body = roles.turn_refusal(member, "solo", False, _covered("row"), lambda n: frozenset(WEIGHTS.get(n, ())))
+    assert status == 403 and "your grant (row)" in body["error"]["message"], body
+    assert roles.turn_refusal(roles.Member(frozenset({"row", "row@uncensored"})), "Org/Row", False,
+                              _covered("row", "row@uncensored"))[0] == 503, "covered, and not loaded"
+
+
+def test_a_members_status_is_narrowed_by_the_same_coverage_as_their_turns():
+    """Granted the REF `solo` (served as `a/m` by the server running it): the member sees that server, its box and
+    its model rows, as one granted `a/m` does — and nothing of the other."""
+    names = [frozenset({"a/m", "solo"}), frozenset({"b/m"})]
+    member = roles.Member(frozenset({"solo"}))
+    view = roles.member_status(STATUS, member, fleet(), cluster_name="theirs",
+                               covered=roles.coverage(member, names, lambda n: frozenset()))
+    assert [b["box"] for b in view["backends"]] == ["box-a"] and list(view["servers"]) == ["mine"]
+    assert list(view["hardware"]) == ["box-a"] and view["models"]["cluster"] == [{"served_name": "a/m"}]
+    status = {**STATUS, "servers": {"loose": {"serves": {"served_name": "a/m"}}}}
+    assert list(roles.member_status(status, member, SimpleNamespace(servers={}),
+                                    covered=roles.coverage(member, names, lambda n: frozenset()))["servers"]) == ["loose"]
+
+
+def test_a_members_backend_row_names_a_server_they_are_shown_and_never_a_label_or_address():
+    """A backend's `server` is its fleet name — but a classic server the fleet does not name goes by its host label,
+    or its URL (router.server_name): the two things a member's row leaves out. So a member reads `server` only where
+    it is a server they are shown (a key of their `servers`), null otherwise."""
+    classic = {"url": "http://10.0.0.9:8000", "host_label": "box-c-gpu", "box": "box-a", "served_models": ["a/m"],
+               "live": True}
+    status = {**INSIDES, "backends": [*INSIDES["backends"], {**classic, "server": "box-c-gpu"},
+                                      {**classic, "server": "http://10.0.0.9:8000"}]}
+    view = roles.member_status(status, M, fleet(), cluster_name="mine")
+    assert [b["server"] for b in view["backends"]] == ["mine", None, None]
+    assert "box-c-gpu" not in json.dumps(view) and "10.0.0.9" not in json.dumps(view)

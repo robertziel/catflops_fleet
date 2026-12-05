@@ -123,9 +123,9 @@ def test_a_surprise_shape_is_counted_never_raised(tmp_path):
 
 
 def test_from_config_follows_the_perf_switch_and_directory(tmp_path):
-    cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", "http://127.0.0.1:9"),), perf_dir=str(tmp_path))
+    cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", "http://127.0.0.1:9"),), perf_dir=str(tmp_path))
     assert BootRecorder.from_config(cfg).dir == str(tmp_path)
-    assert BootRecorder.from_config(Config(vllm_boxes=cfg.vllm_boxes, perf_enabled=False)) is None
+    assert BootRecorder.from_config(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", vllm_boxes=cfg.vllm_boxes, perf_enabled=False)) is None
 
 
 def boot_at(t_start, total=430.0, gen=1):
@@ -171,7 +171,7 @@ def served(tmp_path):
     started = []
 
     def make():
-        cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", "http://127.0.0.1:9"),),
+        cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", "http://127.0.0.1:9"),),
                      listen_host="127.0.0.1", listen_port=0, bench_dir=str(tmp_path / "bench"),
                      perf_dir=str(tmp_path / "perf"))
         proxy = Proxy(cfg, Hub(cfg), perf_recorder=None)

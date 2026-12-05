@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
+from fleet_telemetry.signing import sign
 from fleet_telemetry import figures as F
 from fleet_telemetry.model import Sample
 from fleet_telemetry.readers.base import Reader
@@ -109,7 +110,9 @@ class Sampler:
             why["throttle"] = ("no card reports a throttle-reason mask (an NVIDIA/NVML reading; amdgpu exposes none)")
 
 
-def envelope(sample: Sample, *, host: str, now: float) -> str:
-    """The datagram: when, from where, and the sample. `host` is the name the gateway maps to a box."""
-    return json.dumps({F.SAMPLED_AT: datetime.fromtimestamp(now, timezone.utc).isoformat(), F.HOST: host,
-                       **sample.wire()}, separators=(",", ":"))
+def envelope(sample: Sample, *, host: str, now: float, secret: str) -> str:
+    """The datagram: when, from where, and the sample — SIGNED with the senders' shared secret (`secret`,
+    HW_SENDER_SECRET; signing.py: the gateway drops a datagram whose HMAC does not verify). `host` is the name the
+    gateway maps to a box."""
+    return json.dumps(sign({F.SAMPLED_AT: datetime.fromtimestamp(now, timezone.utc).isoformat(), F.HOST: host,
+                            **sample.wire()}, secret), separators=(",", ":"))

@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="800" viewBox="0 0 1500 800" role="img" aria-label="Networks and ports, example addresses: the gateway host runs the gateway on 127.0.0.1:8010 with SearXNG on :8811, the auth gate on :8017, power on :8016 and the download dir; it dials each box&#x27;s api_address over the LAN for inference (the head rank on the group&#x27;s api_port 8100, recipe nodes on node_ports 8200-8209, classic lanes on 8000) and reaches each box over ssh for tp-rank, the applier pass, staging and image sends; power wakes and shuts each box; each box&#x27;s telemetry sender broadcasts UDP to LB_HW_PORT; the two boxes are joined by a RoCE link on the group&#x27;s iface between their interconnect addresses, and box-b mounts box-a&#x27;s models and images store">
+  <!-- The gateway's palette (lb/vllm_lb/static/gateway.css): page #0d1117, panels #161b22, the mark's silver, cyan and green. -->
+  <defs>
+    <style>
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+      .cap { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; letter-spacing: 1.6px; fill: #8b949e; }
+      .card { fill: #161b22; stroke: #30363d; stroke-width: 1.5; }
+      .opt { fill: #161b22; stroke: #4d5866; stroke-width: 1.5; stroke-dasharray: 6 5; }
+      .group { fill: none; stroke: #4d5866; stroke-width: 1.5; stroke-dasharray: 6 5; }
+      .title { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 19px; fill: #e6edf3; }
+      .ctitle { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 18px; fill: #e6edf3; }
+      .sub { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 15px; fill: #8b949e; }
+      .note { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; fill: #8b949e; }
+      .port { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; fill: #64EBDB; }
+      .route { fill: #1b2129; }
+      .rtext { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; fill: #B1B8C0; }
+      .verb { fill: #7BEE98; }
+      .edge { fill: none; stroke: #5a6572; stroke-width: 1.6; }
+      .hot { fill: none; stroke: #64EBDB; stroke-width: 2; }
+      .ctl { fill: none; stroke: #7BEE98; stroke-width: 1.6; stroke-dasharray: 7 5; }
+      .dash { fill: none; stroke: #5a6572; stroke-width: 1.5; stroke-dasharray: 6 5; }
+      .elabel { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; fill: #8b949e; }
+    </style>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#5a6572"/></marker>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#64EBDB"/></marker>
+    <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#7BEE98"/></marker>
+  </defs>
+
+  <rect width="1500" height="800" rx="16" fill="#0d1117"/>
+
+  <!-- EDGE -->
+  <rect x="40" y="120" width="200" height="110" rx="6" class="opt"/>
+  <text x="58" y="150" class="title">your edge</text>
+  <text x="58" y="176" class="sub">nginx · optional</text>
+
+  <!-- THE GATEWAY HOST -->
+  <text x="320" y="70" class="cap">GATEWAY-HOST · 192.0.2.1</text>
+  <rect x="320" y="90" width="500" height="690" fill="#10161e"/>
+  <path d="M320 116V90H346M794 90H820V116M820 754V780H794M346 780H320V754" fill="none" stroke="#7BEE98" stroke-width="2.5"/>
+  <rect x="340" y="120" width="200" height="110" rx="6" class="card"/>
+  <text x="358" y="150" class="title">auth gate</text>
+  <text x="522" y="150" class="port" text-anchor="end">:8017</text>
+  <text x="358" y="176" class="sub">127.0.0.1</text>
+  <text x="358" y="198" class="note">sign-in</text>
+  <rect x="340" y="290" width="200" height="100" rx="6" class="card"/>
+  <text x="358" y="320" class="title">download</text>
+  <text x="358" y="346" class="sub">MODELS_DIR</text>
+  <rect x="340" y="650" width="200" height="90" rx="6" class="card"/>
+  <text x="358" y="680" class="title">power</text>
+  <text x="522" y="680" class="port" text-anchor="end">:8016</text>
+  <text x="358" y="706" class="sub">127.0.0.1</text>
+  <rect x="560" y="110" width="240" height="630" rx="6" class="card"/>
+  <text x="578" y="140" class="title">gateway</text>
+  <text x="782" y="140" class="port" text-anchor="end">:8010</text>
+  <text x="578" y="166" class="sub">127.0.0.1</text>
+  <text x="578" y="188" class="note">SearXNG :8811</text>
+  <text x="578" y="207" class="note"></text>
+  <text x="578" y="226" class="note">http → api_address</text>
+  <text x="578" y="245" class="note">ssh → each box</text>
+  <text x="578" y="264" class="note">UDP ← LB_HW_PORT</text>
+  <path d="M240 150H340" class="dash" marker-end="url(#a)"/>
+  <text x="246" y="140" class="elabel">auth_request</text>
+  <path d="M150 230V260H560" class="edge" marker-end="url(#a)"/>
+  <text x="160" y="252" class="elabel">panel</text>
+  <g transform="translate(340 450)">
+    <path d="M0 8H40" class="hot"/><text x="52" y="13" class="note">inference, RoCE</text>
+    <path d="M0 38H40" class="ctl"/><text x="52" y="43" class="note">ssh, power</text>
+    <path d="M0 68H40" class="dash"/><text x="52" y="73" class="note">telemetry, mount</text>
+  </g>
+
+  <!-- BOX-A -->
+  <text x="900" y="70" class="cap">BOX-A · 192.0.2.10</text>
+  <rect x="900" y="90" width="560" height="280" rx="8" class="group"/>
+  <rect x="920" y="110" width="320" height="150" rx="6" class="card"/>
+  <text x="938" y="140" class="ctitle">ports</text>
+  <text x="938" y="166" class="note">:8100 head rank · api_port</text>
+  <text x="938" y="185" class="note">:8200-8209 node_ports</text>
+  <text x="938" y="204" class="note">:8000 classic lane</text>
+  <rect x="920" y="280" width="320" height="70" rx="6" class="card"/>
+  <text x="938" y="310" class="ctitle">telemetry sender</text>
+  <rect x="1260" y="110" width="180" height="240" rx="6" class="card"/>
+  <text x="1278" y="140" class="ctitle">storage</text>
+  <text x="1278" y="166" class="note">models</text>
+  <text x="1278" y="185" class="note">images</text>
+
+  <!-- BOX-B -->
+  <text x="900" y="450" class="cap">BOX-B · 192.0.2.11</text>
+  <rect x="900" y="470" width="560" height="280" rx="8" class="group"/>
+  <rect x="920" y="490" width="320" height="150" rx="6" class="card"/>
+  <text x="938" y="520" class="ctitle">ports</text>
+  <text x="938" y="546" class="note">rank 1: no API</text>
+  <text x="938" y="565" class="note">:8000 classic lane</text>
+  <rect x="920" y="660" width="320" height="70" rx="6" class="card"/>
+  <text x="938" y="690" class="ctitle">telemetry sender</text>
+  <rect x="1260" y="490" width="180" height="240" rx="6" class="card"/>
+  <text x="1278" y="520" class="ctitle">storage</text>
+  <text x="1278" y="546" class="note">box-a&#x27;s store,</text>
+  <text x="1278" y="565" class="note">mounted:</text>
+  <text x="1278" y="584" class="note">one copy</text>
+
+  <!-- links -->
+  <path d="M800 150H920" class="hot" marker-end="url(#ah)"/>
+  <text x="812" y="140" class="elabel">http</text>
+  <path d="M800 200H920" class="ctl" marker-end="url(#ag)"/>
+  <text x="812" y="190" class="elabel" fill="#7BEE98">ssh</text>
+  <path d="M920 315H800" class="dash" marker-end="url(#a)"/>
+  <text x="812" y="305" class="elabel">UDP</text>
+  <path d="M800 530H920" class="hot" marker-end="url(#ah)"/>
+  <text x="812" y="520" class="elabel">http</text>
+  <path d="M800 580H920" class="ctl" marker-end="url(#ag)"/>
+  <text x="812" y="570" class="elabel" fill="#7BEE98">ssh</text>
+  <path d="M920 695H800" class="dash" marker-end="url(#a)"/>
+  <text x="812" y="685" class="elabel">UDP</text>
+  <path d="M440 740V762H860V620H920" class="ctl" marker-end="url(#ag)"/>
+  <path d="M860 620V240H920" class="ctl" marker-end="url(#ag)"/>
+  <text x="868" y="610" class="elabel" fill="#7BEE98">WoL</text>
+  <text x="868" y="230" class="elabel" fill="#7BEE98">WoL</text>
+  <path d="M1080 370V470" class="hot" marker-end="url(#ah)" marker-start="url(#ah)"/>
+  <text x="1090" y="405" class="elabel">RoCE · group iface</text>
+  <text x="1090" y="423" class="elabel">198.51.100.1 ↔ .2</text>
+  <path d="M1400 490V350" class="dash" marker-end="url(#a)"/>
+  <text x="1392" y="425" class="elabel" text-anchor="end">mount</text>
+</svg>

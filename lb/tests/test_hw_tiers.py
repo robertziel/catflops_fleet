@@ -24,6 +24,7 @@ from vllm_lb.config import Config
 from vllm_lb.fleet import parse_fleet
 from vllm_lb.hw import HwCollector
 from vllm_lb.hw_tiers import METRICS, TIERS, HwTiers
+from tests.wiring import WIRING
 
 FLEET = parse_fleet(PAIR, "fleet.yml")
 T0 = 1_795_176_000.0          # a whole minute and a whole 15 minutes
@@ -151,7 +152,7 @@ def test_unknown_box_metric_or_tier():
 
 def test_the_collector_feeds_temp_power_util_mem_and_net_rates(tmp_path):
     tiers = HwTiers(str(tmp_path / "t.json"))
-    hw = HwCollector(Config(hw_hosts=dict(FLEET.hw_hosts), fleet=FLEET), tiers=tiers)
+    hw = HwCollector(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", hw_hosts=dict(FLEET.hw_hosts), fleet=FLEET), tiers=tiers)
     hw.ingest(json.dumps(sample(temp=50, rx=1_000_000, stamp="a")), now=T0 + 1)
     hw.ingest(json.dumps(sample(temp=70, rx=2_000_000, stamp="b")), now=T0 + 2)
     hw.ingest(json.dumps(sample(temp=99, rx=2_000_000, stamp="b")), now=T0 + 3)   # a duplicate: one sample
@@ -177,7 +178,7 @@ def test_the_endpoint(tmp_path):
     import time
     from vllm_lb.hub import Hub
     from vllm_lb.proxy import Proxy
-    cfg = Config(hw_hosts=dict(FLEET.hw_hosts), fleet=FLEET, listen_host="127.0.0.1", listen_port=0)
+    cfg = Config(endpoint_bind="", hw_hosts=dict(FLEET.hw_hosts), fleet=FLEET, listen_host="127.0.0.1", listen_port=0)
     tiers = HwTiers(str(tmp_path / "t.json"))
     tiers.load()
     hw = HwCollector(cfg, tiers=tiers)
@@ -203,7 +204,7 @@ def test_the_endpoint(tmp_path):
 def test_the_endpoint_without_tiers_is_a_503_naming_why():
     from vllm_lb.hub import Hub
     from vllm_lb.proxy import Proxy
-    cfg = Config(hw_hosts=dict(FLEET.hw_hosts), fleet=FLEET, listen_host="127.0.0.1", listen_port=0)
+    cfg = Config(endpoint_bind="", hw_hosts=dict(FLEET.hw_hosts), fleet=FLEET, listen_host="127.0.0.1", listen_port=0)
     p = Proxy(cfg, Hub(cfg), hw=HwCollector(cfg))
     p.start()
     try:
@@ -214,7 +215,7 @@ def test_the_endpoint_without_tiers_is_a_503_naming_why():
 
 
 def test_the_file_setting():
-    env = {"LB_ALLOWED_HOSTS": "loopback"}
+    env = {"LB_ALLOWED_HOSTS": "loopback", "LB_HW_SECRET": "s" * 40, **WIRING}
     assert Config.from_env(env).hw_tiers_file == "/data/hw-tiers.json"
     assert Config.from_env({**env, "LB_HW_TIERS_FILE": ""}).hw_tiers_file == ""
     assert os.path.basename(Config.from_env({**env, "LB_HW_TIERS_FILE": "/x/y.json"}).hw_tiers_file) == "y.json"

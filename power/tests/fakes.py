@@ -17,16 +17,16 @@ USER = "operator"
 #: host with no Wake-on-LAN path); its VALUES are documentation addresses (RFC 5737) and locally
 #: administered MACs, because the real ones live only in the operator's power/.env.
 TEST_INVENTORY = """[
- {"name": "box-a", "ssh_host": "192.0.2.2", "in_cluster": true, "gpu_clock": true,
+ {"name": "box-a", "ssh_host": "192.0.2.2", "ssh_port": 22, "ssh_user": "fleet-power", "in_cluster": true, "gpu_clock": true,
   "default_gpu_clock_mhz": 2200,
   "wol": {"mac": "02:00:00:00:00:02", "iface": "eth-box-a", "broadcast": "192.0.2.3"},
   "power_on_note": "Wake-on-LAN from the host over the direct cable. Untested until the first real power-off.",
-  "consequence": "The model cluster goes down. After power-on it needs Start in the panel."},
- {"name": "box-b", "ssh_host": "198.51.100.2", "in_cluster": true, "gpu_clock": true,
+  "consequence": "The server goes down. After power-on it needs Start in the panel."},
+ {"name": "box-b", "ssh_host": "198.51.100.2", "ssh_port": 22, "ssh_user": "fleet-power", "in_cluster": true, "gpu_clock": true,
   "wol": {"mac": "02:00:00:00:00:03", "iface": "eth-box-b", "broadcast": "198.51.100.3"},
   "power_on_note": "Wake-on-LAN from the host over the direct cable. Untested until the first real power-off.",
-  "consequence": "The model cluster goes down. After power-on it needs Start in the panel."},
- {"name": "box-c", "ssh_host": "127.0.0.1",
+  "consequence": "The server goes down. After power-on it needs Start in the panel."},
+ {"name": "box-c", "ssh_host": "127.0.0.1", "ssh_port": 22, "ssh_user": "fleet-power",
   "power_on_note": "Power it on with its smart plug: this page runs on it.",
   "consequence": "This page and every service on the host go down."}
 ]"""
@@ -90,8 +90,9 @@ def make_app(tmp_path, *, dry_run=False, cluster=None, runner=None, wol=None, pr
         audit_path=str(tmp_path / "audit.jsonl"),
         allowed_hosts=parse_allowed("POWER_ALLOWED_HOSTS", HOST),
     )
-    cluster_state = (lambda: cluster) if cluster is not None else (
-        lambda: {"ok": True, "state": "off", "boxes": ["box-a", "box-b"]})
+    cluster_state = cluster if callable(cluster) else (lambda: cluster) if cluster is not None else (
+        lambda: {"ok": True, "state": "off", "boxes": [],
+                 "servers": [{"name": "pair", "state": "off", "boxes": ["box-a", "box-b"]}]})
     app = PowerApp(settings, suite_boxes(), runner=runner or FakeRunner(),
                    wol=wol or FakeWol(), probe=probe or FakeProbe(),
                    cluster_state=cluster_state, clock=clock or FakeClock(), notify=notify)

@@ -30,7 +30,7 @@ from vllm_lb.proxy import Proxy
 from vllm_lb.state import VLLM
 
 URL = "http://box-a:8000"
-CFG = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", URL),), 
+CFG = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", URL),), 
              hw_hosts={"box-a-host": "box-a"}, listen_host="127.0.0.1", listen_port=0)
 
 

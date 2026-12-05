@@ -138,7 +138,7 @@
   /* ── the label: small capitals, tracked, the dimmest green ─────────────────────────────────────── */
   & :is(.t-label, .fig span, .cpu-label, .gpu-label, .ring-label, .sat-label, .kpi span, .rq-head > span, .rq-title,
         .cluster-head h2, .section > summary h2, .cn-facts dt, .trail-head, .mp-group-name, .rec-h, .rec-fig > span,
-        .rec-plab, .unused-k, .cs-unit, .cl-control, .est-role, #layout-hidden::before) {
+        .rec-plab, .unused-k, .cs-unit, .est-role, #layout-hidden::before) {
     font-family: var(--mono); font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-faint);
   }
   & .section > summary h2 { font-size: .72rem; color: var(--ink-dim); text-shadow: var(--bloom); }
@@ -147,7 +147,7 @@
     font-weight: 700; letter-spacing: 0; text-shadow: var(--bloom);
   }
   & .t-unit { font-weight: 400; color: var(--ink-faint); text-shadow: none; }
-  & :is(.box-name, .cl-head h3, .cn-title, .ly-menu-head b, .cp-title, .model-badge b) { font-weight: 700; letter-spacing: .02em; color: var(--ink); text-shadow: var(--bloom); }
+  & :is(.box-name, .cn-title, .ly-menu-head b, .cp-title, .model-badge b) { font-weight: 700; letter-spacing: .02em; color: var(--ink); text-shadow: var(--bloom); }
   & :is(.box-host, .box-kind) { color: var(--ink-faint); }
   & :is(.t-note, .c-note, .sat-note, .sat-sub) { color: var(--ink-faint); }
   & a { color: var(--accent); text-underline-offset: 2px; }
@@ -198,14 +198,10 @@
   & .mp-option:is(:hover, [aria-selected="true"]) { background: rgba(var(--ok-rgb), .14); }
 
   /* ── panes: a hairline, square, a dim title bar ──────────────────────────────────────────────────── */
-  & :is(.card, .cluster, .cl-card, .cn-box) { border-radius: 0; border: 1px solid var(--line); box-shadow: none; background: var(--panel); }
+  & :is(.card, .cluster, .lch, .cn-box) { border-radius: 0; border: 1px solid var(--line); box-shadow: none; background: var(--panel); }
   & :is(.card, .cluster) > :is(.card-head, .cluster-head):first-child {
     margin: -.65rem -.75rem 0; padding: .3rem .75rem; background: var(--panel-2); border-bottom: 1px solid var(--line);
   }
-  & .cl-card { border-left: 3px solid var(--line-strong); }
-  & .cl-card.ok { border-left-color: var(--ok); }
-  & .cl-card.warn { border-left-color: var(--warn); }
-  & .cl-card.bad { border-left-color: var(--bad); }
   & .machine.selected { border-color: var(--ink); box-shadow: 0 0 0 1px rgba(var(--ok-rgb), .35), 0 0 14px rgba(var(--ok-rgb), .12); }
   & .card.server.down { background: var(--bg); }
   & :is(.tiles3, .tiles4, .tiles5, .tiles6, .ceils) { border-radius: 0; border: 1px solid var(--line); background: var(--panel-2); }

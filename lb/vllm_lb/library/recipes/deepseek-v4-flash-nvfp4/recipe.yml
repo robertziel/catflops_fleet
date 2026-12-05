@@ -1,0 +1,66 @@
+# THE RECIPE for deepseek-v4-flash-nvfp4 (vllm_lb/recipes.py; docs/design/recipes.md). How it is launched, independent of the hardware
+# (`launch`: engine, build, parsers, flags — library/recipes.json's row until 2026-12-03, minus the knobs that moved
+# into its targets), and per hardware shape it runs on (`targets.<boxes>x-<type>`) the stated settings for every knob a
+# Start takes, each with its source. A null knob is one the engine refuses: it is not sent. Every key is required.
+model: deepseek-v4-flash-nvfp4
+name: deepseek-v4-flash
+node_engine: vllm
+node_draft_checkpoint: false
+launch:
+  cluster:
+    build: deepseek-v4-b12x
+    tool_call_parser: deepseek_v4
+    reasoning_parser: deepseek_v4
+    speculative_config:
+      method: dspark
+      num_speculative_tokens: 5
+      draft_sample_method: probabilistic
+      attention_backend: B12X
+    gpu_memory_utilization: 0.85
+    mtp_prefix: ''
+    kv_cache_dtype_refuses:
+      fp8_e4m3: "DeepSeek-V4's sparse MLA backend takes auto, fp8_ds_mla and its alias fp8 only (vllm/models/deepseek_v4/sparse_mla.py:53-57 in this image)"
+    block_size: 256
+    trust_remote_code: true
+    tokenizer_mode: deepseek_v4
+    max_cudagraph_capture_size: 48
+    compilation_config:
+      cudagraph_mode: FULL_AND_PIECEWISE
+      custom_ops:
+      - all
+    reasoning_config:
+      reasoning_parser: deepseek_v4
+      reasoning_start_str: ''
+      reasoning_end_str: ''
+    default_chat_template_kwargs:
+      thinking: true
+      reasoning_effort: high
+overrides:
+  nvidia-sm121:
+    moe_backend: b12x
+    load_format: b12x
+    linear_backend: b12x
+    attention_backend: B12X
+targets:
+  2x-gb10:
+    type: gb10
+    boxes: 2
+    cards_per_box: 1
+    link:
+    - roce
+    variant: null
+    settings:
+      max_num_seqs: 8
+      max_model_len: 131072
+      max_num_batched_tokens: 8192
+      num_speculative_tokens: 0
+      kv_cache_dtype: fp8
+      kv_cache_memory: 10000000000
+      ple_replicate: null
+      kv_offload_gib: 0
+      long_prefill_token_threshold: 0
+    source:
+      "max_num_seqs, max_model_len, max_num_batched_tokens, num_speculative_tokens": "DEPTH 0 IS NOT A TUNING RESULT: nvidia's NVFP4 build stores the DSpark drafter's experts as MXFP4 (mtp.*.ffn.experts.*.scale F8_E8M0 [2048, 128], per 32) while this vLLM gives every RoutedExperts layer, mtp included, ModelOptNvFp4FusedMoE (models/deepseek_v4/quant_config.py get_quant_method: NVFP4 scales F8_E4M3 per 16), so the drafter cannot load (generation 233: b12x 'strided dtype conversion: mtp.0.ffn.experts.0.w1.scale'); nvidia's card did not validate speculative decoding on this build. The profile keeps its dspark speculative_config because the drafter is in the checkpoint; restore the depth (eugr's recipe: 5 = dspark_block_size) when it loads. MEASURED 2026-10-24, generation 235: 28.8 gen tok/s at 1 stream with thinking off (1,107 tokens in 38.5 s). Seats 8 and budget 8,192 are eugr/spark-vllm-docker @0bdc9c94 recipes/deepseek-v4-flash-0731.yaml's, not swept here; at a 10e9 pin the pool backs 181,777 tokens, so 8 seats share it. CONTEXT 131,072: the operator's cap (2026-10-13)."
+      "kv_cache_dtype, kv_cache_memory": "the recipe row's own (library/recipes.json launch.cluster until 2026-12-03, moved here unchanged)"
+      "kv_offload_gib, long_prefill_token_threshold": "off: what a Start that named none resolved to (cluster_exec.resolved_launch: None and 0 are both off, the launch with no flag) — the row stated none until 2026-12-03"
+    estimated: false

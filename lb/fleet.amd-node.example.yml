@@ -1,14 +1,14 @@
 # THE FLEET FILE, the pair + AMD iGPU nodes (worklog/parallel-clusters.md, "The gui node"): three clusters under one
 # LB — the TP=2 pair the LB drives over SSH, the DEFAULT (a request naming no model goes to it alone), run at boot;
 # a one-host node on an AMD APU box (a Radeon 8060S, ROCm, its GPU pool carved from the box's own RAM) serving a small
-# vision model, declared but NOT run at boot — the panel's + tab activates it for one run; and a SPEECH-TO-TEXT node on
-# the same box (`stt`, run at boot) — the two share it at once, their memory within the box's gpu_ram_max_gib: its models' task is transcription, so POST /v1/audio/transcriptions goes to it
+# vision model, declared, off until its switch is turned on (the panel, POST /lb/servers/<name>); and a SPEECH-TO-TEXT node on
+# the same box (`stt`, run at boot) — the two share it at once, their memory within the box's pool (its ram_gib less memory_free): its models' task is transcription, so POST /v1/audio/transcriptions goes to it
 # alone, whatever model the client names, and no chat request ever does. Its choices run on two engines — vLLM and
 # faster-whisper (each choice's catalog `node_engine`) — so its `image` names one per engine. Every key is
 # explained in lb/fleet.example.yml and lb/fleet.one-host.example.yml; vllm_lb/fleet.py validates it and refuses the
 # start, naming the value. Addresses are documentation ranges (RFC 5737 / 3849); names are placeholders.
 #
-# Each node's box needs its host's applier, one per cluster (`deploy/standalone/install-node-applier.sh --cluster gui`,
+# Each node's box needs its host's applier, one per cluster (`deploy/standalone/install-node-applier.sh --cluster gui --recipes-root <dir>`,
 # `--cluster stt`, each with its own server file: its EDGE_NODE_PROJECT, EDGE_NODE_NAME and EDGE_NODE_PUBLISH) and the
 # standalone node compose with the ROCm override (deploy/standalone/node-gpu.rocm.yml: EDGE_NODE_VIDEO_GID and
 # EDGE_NODE_RENDER_GID, the host's numeric groups). With the broker on, the box is reserved in broker_parrot first,
@@ -26,6 +26,8 @@ boxes:
     ssh: operator@192.0.2.10
     cards:
       - {index: 0, type: gb10, serves: true}
+    interconnect: 198.51.100.1
+    api_address: 192.0.2.10
   box-b:
     hostname: box-b-host
     label: box-b-gpu
@@ -33,38 +35,48 @@ boxes:
     ssh: operator@192.0.2.11
     cards:
       - {index: 0, type: gb10, serves: true}
+    interconnect: 198.51.100.2
   apu-box:                            # the AMD APU: its GPU's pool IS this box's RAM (unified memory)
     hostname: apu-box-host
     label: apu-box-gpu
     platform: linux/amd64
-    node_limits: {memory_gib: 24, cpus: 16, pids: 4096, nice: 10}   # the node container's bounds on this shared box (no defaults)
+    node_limits: {memory_gib: 24, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}   # the node container's bounds on this shared box (no defaults)
     # The most GiB of THIS box's RAM its nodes' GPU pools may take — the operator's bound (no default). vLLM's own start
     # check reads the pool's free figure, which on an APU overstates the box's free RAM, so the fit bounds the pool by
     # this: gpu_memory_utilization × the type's visible_gib must be within it. It is ONE pool the box's clusters share:
     # gui (12.4) and stt (6.2 on vLLM, 2.59 on faster-whisper) run at once while their sum is within it; a Start past
     # it is refused naming the box, its holders and the GiB.
-    gpu_ram_max_gib: 32
+    ram_gib: 37
     cards:
       - {index: 0, type: radeon8060s, serves: true}
 
-clusters:
+gateway: {box: apu-box}                # the box the load balancers run on (its group is the root cluster)
+memory_free: {ram_gib: 5, vram_gib: 0.5}
+box_groups:
   pair:
-    control: ssh
-    iface: bond0                     # the NIC the ranks talk over (NCCL_SOCKET_IFNAME); its address is each rank's interconnect
-    link: roce                       # how the ranks' GPUs are joined: roce (NCCL over RDMA) or ethernet (NCCL sockets) — tp-rank opens
-                                     # /dev/infiniband only for roce
-    run_at_boot: true
-    default: true                     # a chat request naming no model, or a name no cluster serves, goes here alone
-    url: http://192.0.2.10:8100
+    boxes: [box-a, box-b]
+    link: roce   # how the ranks' GPUs are joined: roce (NCCL over RDMA) or ethernet (NCCL sockets) — tp-rank opens /dev/infiniband only for roce
+    iface: bond0   # the NIC the ranks talk over (NCCL_SOCKET_IFNAME); its address is each rank's interconnect
     ram_usable_fraction: 0.98   # what a start may take of each box's MemTotal; the rest is the one reserve
+    api_port: 8100
+    roce: {hcas: [mlx5_0, mlx5_1], gid_index: 3}   # NCCL_IB_HCA's RDMA devices, their RoCE v2 GID index (show_gids)
+  apu-box: {boxes: [apu-box]}
+
+load_balancers:                       # the gateway's routes (lb/fleet.example.yml documents every key)
+  chat: {port: none, task: chat, default: true, names: [], loose: [pair]}
+  transcription: {port: none, task: transcription, default: true, names: [], loose: [stt]}
+
+servers:
+  pair:
+    load_balancer: chat
+    control: ssh
     max_num_batched_tokens: 8192
-    ranks:
-      - {box: box-a, interconnect: 198.51.100.1}
-      - {box: box-b, interconnect: 198.51.100.2}
+    boxes: [box-a, box-b]
   gui:
+    load_balancer: chat
     control: local
-    run_at_boot: false                # declared; the + tab activates it for one run
-    model: mai-ui-2b                  # a model only a fleet launches (its recipe has no launch mode: library/recipes.json)
+    protocols: [anthropic_messages, openai_chat]   # the API families its server answers (see fleet.one-host.example.yml)
+    model: mai-ui-2b                  # a model only a fleet launches (its recipe has no launch mode: library/recipes/mai-ui-2b.yml)
     # The node's OpenAI API as the LB dials it. A node on the LB's OWN box is reached by its container name on the
     # node's network (EDGE_NODE_NAME / EDGE_NODE_NETWORK of its server file; lb/docker-compose.node.yml joins the LB
     # to it): http://<EDGE_NODE_NAME>:8000. A node on another box: that box's address and published port.
@@ -73,15 +85,15 @@ clusters:
       image: rocm/vllm@sha256:0000000000000000000000000000000000000000000000000000000000000000   # a ROCm vLLM build for the card's arch, pinned
       max_model_len: 32768
       max_num_seqs: 4
-      gpu_memory_utilization: 0.10    # 0.10 × 124.0 GiB = 12.4 GiB of the box's RAM, within gpu_ram_max_gib
+      gpu_memory_utilization: 0.10    # 0.10 × 124.0 GiB = 12.4 GiB of the box's RAM, within its pool (ram_gib less memory_free)
       tool_call_parser: hermes
       # reasoning_parser: left out — the model has no thinking format; absent passes no flag
       choices: [mai-ui-2b]
-    ranks:
-      - {box: apu-box}
+    boxes: [apu-box]
   stt:
+    load_balancer: transcription
     control: local
-    run_at_boot: true                 # always on: the speech-to-text API clients call through the LB
+    protocols: [openai_transcriptions]
     model: whisper-large-v3-turbo     # the boot default: vLLM's (catalog node_engine vllm)
     url: http://192.0.2.12:8001       # its OWN node: another container name / port than the gui node's
     launch:
@@ -99,10 +111,7 @@ clusters:
       # compute_type (CTranslate2's: float16, bfloat16, int8_float16, int8_bfloat16, int8; absent = the image's own)
       # no tool_call_parser: a transcription node serves no tools (the fleet refuses one)
       choices: [whisper-large-v3-turbo, faster-whisper-large-v3-turbo, faster-whisper-large-v3]
-    ranks:
-      - {box: apu-box}
-
-backends: {}
+    boxes: [apu-box]
 
 # WHERE EACH MODEL'S FILES SIT, relative to the models roots (lb/.env MODELS_SEARCH_DIRS; a standalone node's
 # EDGE_MODELS_DIR) — the deployment's, never the model library's (lb/fleet.example.yml says more). A model not

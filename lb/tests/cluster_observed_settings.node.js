@@ -53,7 +53,7 @@ const node = { kind: 'cluster', url: 'http://node-a:8000', live: true, running: 
   depth_known: true, served_models: ['model-a'], max_model_len: 131072, history: {},
   throughput: { source: 'metrics', generated: { tok_s: 0 }, prompt: {}, engine_totals: {},
     kv_pool: { tokens: 168937, bytes: null, blocks: 116, block_tokens: 1568 } } };
-const s = { now: 1791742000, cluster, backends: [node], leases: [], hardware: {}, broker: { enabled: false },
+const s = { now: 1791742000, server: cluster, backends: [node], leases: [], hardware: {}, broker: { enabled: false },
   config: {}, models: { cluster: [], classic: [] } };
 let checks = 0;
 

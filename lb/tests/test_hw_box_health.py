@@ -21,8 +21,8 @@ from vllm_lb.config import Config
 from vllm_lb.fleet import parse_fleet
 from vllm_lb.hw import HwCollector
 
-FLEET = parse_fleet("panel: {style: vibe}\nboxes:\n  box: {hostname: 'box-h', platform: linux/arm64, cards: "
-                    "[{index: 0, type: gb10, serves: false}]}\nclusters: {}\nbackends: {}\n", "fleet.yml")
+FLEET = parse_fleet("panel: {style: vibe}\ngateway: {box: box}\nmemory_free: {ram_gib: 5, vram_gib: 0.5}\nbox_groups: {box: {boxes: [box]}}\nboxes:\n  box: {hostname: 'box-h', platform: linux/arm64, cards: "
+                    "[{index: 0, type: gb10, serves: false}]}\nservers: {}\nload_balancers: {}\n", "fleet.yml")
 
 
 def port(**counters):
@@ -37,7 +37,7 @@ def sample(at: str, ports=None, **extra):
 
 
 def collector(checkpoints=None):
-    return HwCollector(Config(hw_hosts=dict(FLEET.hw_hosts), fleet=FLEET, hw_max_age_s=30),
+    return HwCollector(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", hw_hosts=dict(FLEET.hw_hosts), fleet=FLEET, hw_max_age_s=30),
                        checkpoints=checkpoints or ({}, None))
 
 

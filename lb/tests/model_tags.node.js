@@ -73,7 +73,7 @@ const statusOf = (over) => {
     desired: { mode: 'cluster', generation: 186, model_choice: FLASH_SGLANG, max_num_seqs: 16, max_model_len: 262144, uncensored: true },
     effective: { ...GEN }, loaded_model: null, loading: { phase: 'API server up', steps: [] },
     boxes: { 'box-a': {}, 'box-b': {} }, ...(over || {}) };
-  return { now: 0, cluster: c, models: { cluster: MODELS, classic: [] }, backends: [] };
+  return { now: 0, server: c, models: { cluster: MODELS, classic: [] }, backends: [] };
 };
 /* Every tag in an html string: "kind words:text" — the class after `tag `, then the text. */
 const tags = (html) => [...String(html).matchAll(/<span class="tag ([^"]*)">([^<]*)<\/span>/g)].map((m) => `${m[1]}:${m[2]}`);
@@ -83,7 +83,7 @@ let checks = 0;
 { // THE CLUSTER CARD'S MODEL LINE, generation 186 starting: engine, UNCENSORED, drafter, the figures — as tags.
   const { api, byId } = load();
   const s = statusOf();
-  api.renderClusterModel(s.cluster, s);
+  api.renderClusterModel(s.server, s);
   const html = byId['cluster-model-line'].innerHTML;
   assert.strictEqual(byId['cluster-model-line'].hidden, false);
   const got = tags(html);
@@ -108,7 +108,7 @@ let checks = 0;
   const line = (over) => {
     const { api, byId } = load();
     const s = statusOf(over);
-    api.renderClusterModel(s.cluster, s);
+    api.renderClusterModel(s.server, s);
     return tags(byId['cluster-model-line'].innerHTML);
   };
   assert.ok(!line({ effective: { ...GEN, uncensored: false } }).includes('twin:uncensored'), 'the original: no tag');
@@ -156,7 +156,7 @@ let checks = 0;
   const setups = { [SGLANG]: { max_num_seqs: 32, max_model_len: 262144, max_num_batched_tokens: 2048, num_speculative_tokens: 4,
     kv_cache_memory: 73435823273 }, [`${SGLANG}@uncensored`]: { max_num_seqs: 32, max_model_len: 262144, max_num_batched_tokens: 2048,
     num_speculative_tokens: 0, kv_cache_memory: 73435823273 } };
-  const c = { ...statusOf().cluster, state: 'off', desired: { mode: 'classic', model_choice: SGLANG, uncensored: true }, effective: null, setups,
+  const c = { ...statusOf().server, state: 'off', desired: { mode: 'classic', model_choice: SGLANG, uncensored: true }, effective: null, setups,
     boxes: { 'box-a': {}, 'box-b': { availability: { [`${FLASH}@uncensored`]: { present: false } } } } };
   api.renderModelChoice(c, { setup_targets: { [SGLANG]: { gen_tok_s: 177, basis: 'setup', windows: 2134 },
     [`${SGLANG}@uncensored`]: { gen_tok_s: 149.6, basis: 'model', windows: 843 } } }, true);

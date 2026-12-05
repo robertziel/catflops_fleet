@@ -1,0 +1,51 @@
+# THE RECIPE for qwen3.8-flash-next-hibrid48 (vllm_lb/recipes.py; docs/design/recipes.md). How it is launched, independent of the hardware
+# (`launch`: engine, build, parsers, flags — library/recipes.json's row until 2026-12-03, minus the knobs that moved
+# into its targets), and per hardware shape it runs on (`targets.<boxes>x-<type>`) the stated settings for every knob a
+# Start takes, each with its source. A null knob is one the engine refuses: it is not sent. Every key is required.
+model: qwen3.8-flash-next-hibrid48
+name: flash-next-vllm
+node_engine: vllm
+node_draft_checkpoint: false
+launch:
+  cluster:
+    default: true
+    build: fleet
+    kv_cache_dtype_backend:
+      name: QWEN4_EXP_QSA_TRITON
+      reads:
+      - bfloat16
+      - fp8
+      - fp8_e4m3
+      - nvfp4
+      source: "models/qwen4_exp/nvidia/qsa.py in myllmbox/qwen38-flash-next-cluster-vllm:v5 (read on box-a 2026-10-26, no engine started): Qwen4ExpQSAFlashAttentionBackend (get_name QWEN4_EXP_QSA_TRITON) supported_kv_cache_dtypes auto, bfloat16, fp8, fp8_e4m3, nvfp4; supports_kv_cache_dtype: 'The QSA main cache is only read by the Triton kernel in ops/qsa.py, which dequantizes in registers, so the FlashAttention capability is irrelevant here' - nvfp4 has its own page geometry, writer and read kernel there; the MTP drafter's attentions are QSA too (mtp.py _iter_qsa_attentions). Anything else raises 'Qwen4Exp QSA requires a BF16, FP8-E4M3 or NVFP4 main KV cache' (qsa.py:437; generations 262/265 at int4_per_token_head). NVFP4 NOT MEASURED on this fleet"
+    tool_call_parser: qwen3_xml
+    reasoning_parser: qwen3
+    speculative_config:
+      method: mtp
+      num_speculative_tokens: 4
+    gpu_memory_utilization: 0.7
+    mtp_prefix: mtp.
+overrides: {}
+targets:
+  2x-gb10:
+    type: gb10
+    boxes: 2
+    cards_per_box: 1
+    link:
+    - roce
+    variant: null
+    settings:
+      max_num_seqs: 6
+      max_model_len: 262144
+      max_num_batched_tokens: 4096
+      num_speculative_tokens: 4
+      kv_cache_dtype: fp8_e4m3
+      kv_cache_memory: 28000000000
+      ple_replicate: false
+      kv_offload_gib: 0
+      long_prefill_token_threshold: 0
+    source:
+      "max_num_seqs, max_model_len, max_num_batched_tokens, num_speculative_tokens": "OPERATOR'S CHOICE 2026-10-05, from the Flash-Next sweep. BUDGET 4,096: generation 99 ran it at 135.6 gen tok/s over 889 requests against generation 97's 112.0 at 8,192 and generations 101-102's 51.4 and 117.0 at 2,048 (lb/state/perf/perf-2026-10-01.jsonl, perf-2026-10-02.jsonl). DEPTH 4: the winner of the one claude-bench set where depths are comparable, P1-s16-b8k-sp4 at 145.2 gen tok/s against sp2's 119.0 (worklog/bench/claude/P1-*-summary.json, real Claude Code sessions). SEATS 6: what the 28 GB pin itself holds at 262,144 - vLLM's own 'Maximum concurrency 6.52x' line (cluster_defaults.py) - chosen over the 147.5 tok/s measured at 24 seats (P2-s24-b8k-sp3; perf generation 90's 147.4) because 24 seats REST at 1.7 GiB free with no traffic (generation 90), inside the 0.8-4.2 GiB band that hung both GB10 boxes, which is why worklog/bench/claude/queue.txt deferred every seqs-24 row. The throughput at 6 seats is not measured on this workload: it is the memory-safe seat count, and the operator's call."
+      "kv_cache_dtype, kv_cache_memory, ple_replicate": "the recipe row's own (library/recipes.json launch.cluster until 2026-12-03, moved here unchanged)"
+      "kv_offload_gib, long_prefill_token_threshold": "off: what a Start that named none resolved to (cluster_exec.resolved_launch: None and 0 are both off, the launch with no flag) — the row stated none until 2026-12-03"
+    estimated: false

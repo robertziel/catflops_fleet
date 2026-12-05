@@ -12,7 +12,7 @@ from vllm_lb.scaler import Create, Release, plan_actions
 from vllm_lb.state import (LEASE_QUEUED, LEASE_RUNNING, VLLM, Backend, Lease, Snapshot)
 
 NOW = 10_000.0
-CFG = Config(idle_release_s=600.0, max_leases=2)
+CFG = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", idle_release_s=600.0, max_leases=2)
 
 
 def box(label, *, inflight=0, last_used=None):

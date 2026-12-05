@@ -24,7 +24,8 @@ def live_src(request) -> Sources:
         pytest.skip("set USAGE_MCP_LIVE_LB to run against the live LB")
     src = Sources(lb_url=url, timeout_s=10.0,
                   state_dir=request.getfixturevalue("state_dir"),
-                  catalog=request.getfixturevalue("catalog_path"))
+                  catalog=request.getfixturevalue("catalog_path"),
+                  recipes=request.getfixturevalue("catalog_path") / "recipes")
     try:
         lb_get("/lb/status", src)
     except SourceUnavailable as exc:
@@ -62,9 +63,9 @@ def test_every_tool_answers_against_the_live_lb(live_src: Sources):
 
 
 def test_a_control_path_is_still_refused_against_the_live_lb(live_src: Sources):
-    """The LB really would act on POST /lb/cluster. Nothing here can reach it."""
+    """The LB really would act on POST /lb/servers. Nothing here can reach it."""
     from usage_mcp.readonly import ReadOnlyViolation
-    for path in ("/lb/cluster", "/lb/power"):
+    for path in ("/lb/servers", "/lb/power"):
         with pytest.raises(ReadOnlyViolation):
             lb_get(path, live_src)
 

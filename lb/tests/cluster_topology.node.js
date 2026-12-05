@@ -1,6 +1,6 @@
 /* THE CLUSTER CARD NAMES WHAT THE CLUSTER IS — checked where the page builds it, under node.
  *
- * `/lb/status.cluster.topology` (vllm_lb/topology.py): the TP, the boxes, the control channel and the start steps
+ * `/lb/status.server.topology` (vllm_lb/topology.py): the TP, the boxes, the control channel and the start steps
  * that apply. Until it existed the page named every cluster after one deployment's pair, `TP=2`, and drew six start steps,
  * whatever it was — so a standalone server's one-GPU node could not be shown as the cluster at all
  * (worklog/standalone-cluster-panel.md). Now:
@@ -53,7 +53,7 @@ const pairCluster = (topo) => Object.assign({ configured: true, state: 'running'
 const head = { kind: 'cluster', url: 'http://192.0.2.10:8100', live: true, running: 0, waiting: 0, inflight: 0,
   depth_known: true, served_models: ['m'], max_model_len: 262144, history: {},
   throughput: { source: 'metrics', generated: { tok_s: 0 }, prompt: {}, engine_totals: {} } };
-const status = (cluster, extra) => Object.assign({ now: NOW, cluster, backends: [head], leases: [], hardware: {},
+const status = (cluster, extra) => Object.assign({ now: NOW, server: cluster, backends: [head], leases: [], hardware: {},
   broker: { enabled: true }, config: {}, models: { cluster: [], classic: [] } }, extra || {});
 let checks = 0;
 
@@ -66,9 +66,9 @@ let checks = 0;
   const card = api.serverCard(withTopo, head);
   assert.ok(card.includes('pair-a + pair-b') && /&middot; TP=2</.test(card), `the pair's card: ${card.slice(0, 400)}`);
   assert.strictEqual(card, api.serverCard(before, head), 'the pair renders identically with and without `topology`');
-  const labels = api.clusterTrack(withTopo.cluster).steps.map((s) => s.label);
+  const labels = api.clusterTrack(withTopo.server).steps.map((s) => s.label);
   assert.deepStrictEqual(labels, ['free', 'reserve', 'drain', 'load', 'warm up', 'serve']);
-  assert.deepStrictEqual(api.clusterTrack(before.cluster).steps.map((s) => s.label), labels);
+  assert.deepStrictEqual(api.clusterTrack(before.server).steps.map((s) => s.label), labels);
   assert.strictEqual(api.ranksOf(withTopo), 2);
   checks += 7;
 }
@@ -87,7 +87,7 @@ const node = Object.assign({}, head, { url: 'http://node-a:8000', served_models:
   assert.ok(/class="box-name">node-a <span class="box-kind">&middot; TP=1<\/span>/.test(card),
     `named by its box, TP=1: ${card.slice(0, 400)}`);
   assert.ok(!card.includes('TP=2'), 'no pair TP on a node');
-  const track = api.clusterTrack(s.cluster);
+  const track = api.clusterTrack(s.server);
   assert.deepStrictEqual(track.steps.map((x) => [x.label, x.status]),
     [['load', 'done'], ['warm up', 'done'], ['serve', 'done']]);
   assert.strictEqual(api.clusterTrack(nodeCluster('unknown')), null, 'no strip while it does not answer');
@@ -101,7 +101,7 @@ const node = Object.assign({}, head, { url: 'http://node-a:8000', served_models:
   checks += 7;
 
   // Its Start/Stop is not offered — the one sentence why is.
-  api.renderPrimary(s.cluster);
+  api.renderPrimary(s.server);
   assert.strictEqual(byId('cluster-toggle').hidden, true, 'no Start/Stop for a node this LB cannot drive');
   assert.strictEqual(byId('cluster-caption').textContent, NODE_TOPO.why);
   assert.strictEqual(byId('cluster-caption').hidden, false);
@@ -111,14 +111,14 @@ const node = Object.assign({}, head, { url: 'http://node-a:8000', served_models:
 // 4. TWO CLUSTERS (worklog/parallel-clusters.md): a cluster backend is named and held by ITS OWN view, by the name it
 //    carries — never by the one-cluster alias, which names none of several.
 {
-  const second = { kind: 'cluster', url: 'http://198.51.100.20:8000', live: true, cluster: 'gui', running: 0, waiting: 0,
+  const second = { kind: 'cluster', url: 'http://198.51.100.20:8000', live: true, server: 'gui', running: 0, waiting: 0,
     inflight: 0, depth_known: true, served_models: ['g'], max_model_len: 32768, history: {},
     throughput: { source: 'metrics', generated: { tok_s: 0 }, prompt: {}, engine_totals: {} } };
   const gui = { configured: true, name: 'gui', state: 'running', held: true, desired: { mode: 'cluster' },
     topology: { tp: 1, boxes: ['node-c'], control: 'local', why: '', steps: ['load', 'warm up', 'serve'] }, boxes: {} };
-  const s = status({ configured: false, clusters: ['pair', 'gui'] }, {
-    backends: [Object.assign({}, head, { cluster: 'pair' }), second],
-    clusters: { pair: Object.assign(pairCluster(PAIR_TOPO), { name: 'pair' }), gui } });
+  const s = status({ configured: false, servers: ['pair', 'gui'] }, {
+    backends: [Object.assign({}, head, { server: 'pair' }), second],
+    servers: { pair: Object.assign(pairCluster(PAIR_TOPO), { name: 'pair' }), gui } });
   assert.strictEqual(api.clusterName(s, s.backends[0]), 'pair-a + pair-b', 'the pair is named by its own view');
   assert.strictEqual(api.clusterName(s, second), 'node-c', 'the node by its own');
   const html = api.serverCard(s, second, 'cluster');

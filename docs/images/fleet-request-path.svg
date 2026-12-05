@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="560" viewBox="0 0 1500 560" role="img" aria-label="catflops_fleet request path: a client reaches the gateway on one port, directly or through your optional edge; the request&#x27;s path picks the task, the task&#x27;s load balancers pick a server, the server is a URL on a box">
+  <!-- The gateway's palette (lb/vllm_lb/static/gateway.css): page #0d1117, panels #161b22, the mark's silver, cyan and green. -->
+  <defs>
+    <style>
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+      .cap { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; letter-spacing: 1.6px; fill: #8b949e; }
+      .card { fill: #161b22; stroke: #30363d; stroke-width: 1.5; }
+      .opt { fill: #161b22; stroke: #4d5866; stroke-width: 1.5; stroke-dasharray: 6 5; }
+      .group { fill: none; stroke: #4d5866; stroke-width: 1.5; stroke-dasharray: 6 5; }
+      .title { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 19px; fill: #e6edf3; }
+      .ctitle { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 18px; fill: #e6edf3; }
+      .sub { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 15px; fill: #8b949e; }
+      .note { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; fill: #8b949e; }
+      .port { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; fill: #64EBDB; }
+      .route { fill: #1b2129; }
+      .rtext { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; fill: #B1B8C0; }
+      .verb { fill: #7BEE98; }
+      .edge { fill: none; stroke: #5a6572; stroke-width: 1.6; }
+      .hot { fill: none; stroke: #64EBDB; stroke-width: 2; }
+      .ctl { fill: none; stroke: #7BEE98; stroke-width: 1.6; stroke-dasharray: 7 5; }
+      .dash { fill: none; stroke: #5a6572; stroke-width: 1.5; stroke-dasharray: 6 5; }
+      .elabel { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; fill: #8b949e; }
+    </style>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#5a6572"/></marker>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#64EBDB"/></marker>
+    <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#7BEE98"/></marker>
+  </defs>
+
+  <rect width="1500" height="560" rx="16" fill="#0d1117"/>
+
+  <!-- CLIENTS -->
+  <text x="40" y="110" class="cap">CLIENTS</text>
+  <rect x="40" y="135" width="240" height="80" rx="6" class="card"/>
+  <text x="58" y="165" class="ctitle">API client</text>
+  <text x="58" y="191" class="note">SDKs · Claude Code · curl</text>
+  <rect x="40" y="330" width="240" height="80" rx="6" class="card"/>
+  <text x="58" y="360" class="ctitle">your browser</text>
+  <text x="58" y="386" class="note">the panel</text>
+
+  <!-- EDGE (optional) -->
+  <rect x="330" y="290" width="240" height="170" rx="6" class="opt"/>
+  <text x="348" y="320" class="title">your edge</text>
+  <text x="348" y="346" class="sub">TLS + sign-in</text>
+  <text x="348" y="368" class="note">nginx · auth gate :8017</text>
+  <text x="348" y="387" class="note">optional</text>
+  <text x="348" y="406" class="note">example edge: the panel,</text>
+  <text x="348" y="425" class="note">not /v1/</text>
+
+  <!-- THE GATEWAY HOST -->
+  <text x="820" y="70" class="cap" text-anchor="middle">GATEWAY HOST · 127.0.0.1</text>
+  <rect x="630" y="90" width="380" height="430" fill="#10161e"/>
+  <path d="M630 116V90H656M984 90H1010V116M1010 494V520H984M656 520H630V494" fill="none" stroke="#7BEE98" stroke-width="2.5"/>
+  <rect x="655" y="115" width="330" height="330" rx="6" class="card"/>
+  <text x="673" y="145" class="title">gateway</text>
+  <text x="967" y="145" class="port" text-anchor="end">:8010</text>
+  <text x="673" y="171" class="sub">one port · path → task</text>
+  <rect x="670" y="190" width="300" height="34" rx="3" class="route"/>
+  <text x="682" y="212" class="rtext"><tspan class="verb">POST</tspan> /v1/messages</text>
+  <rect x="670" y="230" width="300" height="34" rx="3" class="route"/>
+  <text x="682" y="252" class="rtext"><tspan class="verb">POST</tspan> /v1/chat/completions</text>
+  <rect x="670" y="270" width="300" height="34" rx="3" class="route"/>
+  <text x="682" y="292" class="rtext"><tspan class="verb">POST</tspan> /v1/audio/transcriptions</text>
+  <rect x="670" y="340" width="300" height="34" rx="3" class="route"/>
+  <text x="682" y="362" class="rtext"><tspan class="verb">GET </tspan> /  the panel</text>
+  <text x="670" y="410" class="note">model rewritten to what</text>
+  <text x="670" y="429" class="note">the chosen backend serves</text>
+
+  <!-- LOAD BALANCERS AND SERVERS -->
+  <text x="1050" y="110" class="cap">LOAD BALANCERS</text>
+  <rect x="1050" y="135" width="190" height="130" rx="6" class="card"/>
+  <text x="1068" y="165" class="ctitle">chat</text>
+  <text x="1068" y="191" class="note">task: chat</text>
+  <text x="1068" y="210" class="note">names · default</text>
+  <text x="1068" y="229" class="note">loose list</text>
+  <rect x="1050" y="290" width="190" height="110" rx="6" class="card"/>
+  <text x="1068" y="320" class="ctitle">transcription</text>
+  <text x="1068" y="346" class="note">task: transcription</text>
+  <text x="1280" y="110" class="cap">SERVERS</text>
+  <rect x="1280" y="135" width="180" height="130" rx="6" class="card"/>
+  <text x="1298" y="165" class="ctitle">server</text>
+  <text x="1298" y="191" class="note">a URL on a box:</text>
+  <text x="1298" y="210" class="note">api_address:port</text>
+  <rect x="1280" y="290" width="180" height="110" rx="6" class="card"/>
+  <text x="1298" y="320" class="ctitle">server</text>
+  <text x="1298" y="346" class="note">a URL on a box</text>
+
+  <!-- edges -->
+  <path d="M280 175H655" class="hot" marker-end="url(#ah)"/>
+  <text x="300" y="165" class="elabel">loopback / docker network, or your edge</text>
+  <path d="M280 370H330" class="edge" marker-end="url(#a)"/>
+  <path d="M570 357H670" class="edge" marker-end="url(#a)"/>
+  <text x="580" y="347" class="elabel">panel</text>
+  <path d="M970 207H1050" class="hot" marker-end="url(#ah)"/>
+  <path d="M970 247H1010V230H1050" class="hot" marker-end="url(#ah)"/>
+  <path d="M970 287H1010V330H1050" class="hot" marker-end="url(#ah)"/>
+  <path d="M1240 200H1280" class="hot" marker-end="url(#ah)"/>
+  <path d="M1240 345H1280" class="hot" marker-end="url(#ah)"/>
+  <g transform="translate(1050 450)">
+    <path d="M0 8H40" class="hot"/><text x="52" y="13" class="note">inference traffic</text>
+    <path d="M0 38H40" class="edge"/><text x="52" y="43" class="note">browser, panel</text>
+  </g>
+</svg>

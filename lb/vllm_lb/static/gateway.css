@@ -68,6 +68,13 @@
   --tag-sglang: 188, 140, 255;
   --tag-tensorfold: 236, 132, 199;   /* TensorFold (2026-10-29): pink, used by nothing else; AA as the other two */
   --tag-drafter: 57, 197, 187;
+  /* THE LOAD BALANCERS' HUES (the Fleet board, fleet_board.css): one per load balancer, by its order — its pill's
+     outline, its wire, its rails. The panel's own violet / teal / pink / ochre, read from the tags above, so every
+     style that re-values a tag re-values these: no style has to name them. */
+  --lb-0: rgb(var(--tag-sglang));
+  --lb-1: rgb(var(--tag-drafter));
+  --lb-2: rgb(var(--tag-tensorfold));
+  --lb-3: rgb(var(--step-current-rgb));
   /* A CPU's cores (gateway.js `cpuChip`): multiplying, waiting on memory, other work; an idle core's RGB (gateway.js
      `coreColour` draws it at alpha .35 → .60 across 0–10 %). */
   --core-mul: var(--ok-hi);
@@ -774,6 +781,15 @@ body {
 
 .card.machine .card-head { align-items: center; min-height: 1.6rem; }
 .card.machine .box-id { align-items: baseline; gap: .1rem .6rem; }
+/* A BOX'S NAME IS ONE WORD (or words): it wraps at a space, never inside one — at phone width `anywhere` broke it
+   mid-word beside the pills. */
+.card.machine .box-name { overflow-wrap: normal; word-break: normal; }
+@media (max-width: 640px) {
+  /* THE HEAD WRAPS: the name's block takes the first line; the pills (check / history, the power control the power
+     service adds) take the line under it instead of running off the card's edge. */
+  .card.machine .card-head { flex-wrap: wrap; row-gap: .35rem; }
+  .card.machine .box-id { flex: 1 1 100%; }
+}
 .card.machine .stale { font-size: var(--small); }
 .machine-body { display: grid; gap: .5rem; min-width: 0; }
 .machine-none { margin: 0; font-size: var(--fs-80); color: var(--ink-faint); }
@@ -1467,11 +1483,6 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; b
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); }
 .sat-col { display: grid; gap: .5rem; min-width: 0; align-content: start; }
 .sat-name { margin: 0; font-size: var(--fs-86); color: var(--muted); }
-.server-states { list-style: none; margin: 0 0 .6rem; padding: 0; display: grid; gap: .3rem; }
-.server-states[hidden] { display: none; }
-.server-states li { display: flex; align-items: center; gap: .5rem; min-width: 0; font-size: var(--fs-84); }
-.server-states progress { flex: 1 1 4rem; min-width: 0; height: .4rem; }
-.server-states .ss-state, .server-states .ss-said { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rq-top { align-items: baseline; flex-wrap: wrap; }
 .rq-title { margin: 0; font-size: var(--small); font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--ink-dim); }
 .rq-counts { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .4rem; font-size: var(--fs-76); color: var(--ink-faint); min-width: 0; }
@@ -1675,9 +1686,10 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; b
   .trail-again { padding: 0 .25rem; }
 }
 
-/* ── THE SERVER TABS and the + tab's cards (clusters.js; worklog/parallel-clusters.md, "Servers, not clusters") ── */
-.tabs { padding: 0 var(--gutter); border-bottom: var(--rule); }
-#tablist { display: flex; flex-wrap: wrap; gap: .25rem; }
+/* ── THE SERVER TABS (clusters.js; worklog/parallel-clusters.md, "Servers, not clusters") ── */
+.tabs { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; padding: 0 var(--gutter); border-bottom: var(--rule); }
+#tablist { display: flex; flex-wrap: wrap; gap: .25rem; min-width: 0; }
+#tablist:empty { display: none; }
 #tablist [role="tab"] {
   display: inline-flex; align-items: center; gap: .4rem;
   font: inherit; font-size: var(--fs-84); font-weight: 600; color: var(--ink-dim); background: none; border: 0; cursor: pointer;
@@ -1686,24 +1698,9 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; b
 #tablist [role="tab"][aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
 #tablist [role="tab"]:hover { color: var(--ink); }
 #tablist [role="tab"]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius-chip); }
-/* A server tab is the page itself; the + tab hides every other tile (layout.css, `body[data-tab="add"]`). */
+/* A server tab is the page itself; servers are started from the Fleet board (fleet_board.css). */
 .tabpanel { padding: var(--gap) var(--gutter) 0; }
 .tab-empty { margin: 0; font-size: var(--fs-84); color: var(--ink-dim); }
-/* auto-FIT: two cards share the row instead of leaving its right half to empty tracks (AUDIT-01/02 P2). */
-.clusters { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
-.cl-card {
-  display: grid; gap: .4rem; min-width: 0; padding: .65rem .8rem; align-content: start;
-  background: var(--panel); border: var(--rule); border-left: 3px solid var(--line); border-radius: var(--radius-band);
-}
-.cl-card.ok   { border-left-color: var(--ok); }
-.cl-card.warn { border-left-color: var(--warn); }
-.cl-card.bad  { border-left-color: var(--bad); }
-.cl-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .5rem; min-width: 0; }
-.cl-head h3 { margin: 0; font-size: var(--fs-100); font-weight: 700; overflow-wrap: anywhere; }
-.cl-control { font-family: var(--mono); font-size: var(--small); color: var(--ink-dim); text-transform: uppercase; letter-spacing: .06em; }
-.cl-topo, .cl-boot { font-size: var(--small); color: var(--ink-faint); }
-.cl-model { font-size: var(--fs-84); color: var(--ink); overflow-wrap: anywhere; }
-.cl-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; min-height: 1.4rem; }
 .cl-act {
   --tint: var(--accent-rgb);
   font: inherit; font-size: var(--fs-90); font-weight: 600; min-height: 40px; padding: .3rem .9rem; cursor: pointer; color: var(--ink);
@@ -1714,11 +1711,8 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; b
 .cl-act:hover:not(:disabled) { background: rgba(var(--tint), .24); }
 .cl-act:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .cl-act:disabled { opacity: .55; cursor: default; }
-.cl-blocked, .cl-run { font-size: var(--small); color: var(--ink-dim); overflow-wrap: anywhere; }
-.cl-blocked { color: var(--warn); }
-.cl-error { margin: 0; font-size: var(--small); color: var(--bad); overflow-wrap: anywhere; }
 .tag.box-cluster { margin-left: .35rem; }
-/* The Cluster section: the selected server's boxes are marked. */
+/* The Fleet section: the selected server's boxes are marked. */
 .machine.selected { border-color: var(--accent); }
 /* A section inside a layout tile keeps no gutter of its own (layout.css `.ly-slot > .section`). */
 .cl-default { font-size: var(--small); font-weight: 600; color: var(--accent); border: 1px solid var(--accent);
@@ -1728,10 +1722,11 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; b
 /* The server's own pages, in its card's head: performance · sessions (`?server=`) · connect (its served model). */
 .cl-links { margin-left: auto; font-size: var(--small); color: var(--ink-faint); display: flex; align-items: center; gap: .3rem; }
 .cl-links a { color: var(--ink-dim); }
-.cl-links .cn-open:disabled { opacity: .5; cursor: not-allowed; }
+/* disabled: still readable (≥3:1, design 2026-12-04) — a dimmer TEXT token, not half opacity */
+.cl-links .cn-open:disabled { color: var(--ink-dim); cursor: not-allowed; }
 @media (max-width: 600px) {
   /* 44 px touch targets (WCAG 2.5.5) at phone width: the tabs measured ~34 px (AUDIT-02 P2). */
-  #tablist [role="tab"], .cl-act, .cl-links .cn-open { min-height: 44px; }
+  #tablist [role="tab"], .cl-act, .cl-links .cn-open { min-height: 44px; min-width: 44px; }
 }
 
 /* ── WHO IS WHAT (access.js): the admin's Access dialog — the Connect dialog's box, head and close (.cn-*),

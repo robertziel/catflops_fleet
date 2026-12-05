@@ -35,13 +35,13 @@ V = Backend(kind=VLLM, url="http://box-a:8000", host_label="box-a-gpu", box="box
 
 def test_claude_codes_default_effort_does_not_trigger_maximal_reasoning():
     body = {"output_config": {"effort": "high"}}
-    assert rewrite_effort(body, V, Config())["output_config"]["effort"] == "medium"
+    assert rewrite_effort(body, V, Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind=""))["output_config"]["effort"] == "medium"
 
 
 def test_max_still_reaches_the_models_top_tier():
     body = {"output_config": {"effort": "max"}}
-    assert rewrite_effort(body, V, Config())["output_config"]["effort"] == "xhigh"
+    assert rewrite_effort(body, V, Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind=""))["output_config"]["effort"] == "xhigh"
 
 
 def test_the_depth_threshold_matches_the_measured_knee():
-    assert Config().vllm_max_depth == 2, "linear scaling held to conc=3 on a 3-slot server"
+    assert Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="").vllm_max_depth == 2, "linear scaling held to conc=3 on a 3-slot server"

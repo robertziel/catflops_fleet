@@ -8,13 +8,19 @@ registering it are the operator's to run (below).
 
 ```sh
 REPO=/path/to/catflops_fleet               # this checkout
+RECIPES=$REPO/lb/vllm_lb/library/recipes   # the recipes root the gateway reads (its LB_RECIPES_ROOT), as this host sees it
 docker compose build                       # in usage-mcp/ — builds vllm-usage-mcp:latest, starts nothing
 
 claude mcp add fleet-usage -- docker run --rm -i --network host \
   -v $REPO/lb/state:/data:ro \
   -v $REPO/lb/vllm_lb/library:/library:ro \
+  -v $RECIPES:/recipes:ro -e USAGE_MCP_RECIPES=/recipes \
   -v /etc/localtime:/etc/localtime:ro vllm-usage-mcp:latest
 ```
+
+`USAGE_MCP_RECIPES` is required: without it the server refuses to start, naming it (exit 78). Through compose it is
+set for you and the host path comes from `USAGE_MCP_RECIPES_ROOT` in `usage-mcp/.env` (`.env.example`), so a recipes
+repository mounted into the gateway is the one read here too.
 
 That is the whole registration. `claude mcp remove fleet-usage` undoes it.
 
@@ -61,7 +67,7 @@ at Anthropic list prices for traffic the GB10 boxes served (`costBasis: "unknown
 
 1. **One outbound function.** `readonly.lb_get` issues the literal verb `"GET"` against a frozen
    three-path allowlist (`/lb/status`, `/lb/perf`, `/lb/bench`). No function in the package takes a
-   method, body or payload argument, so there is no code path to `POST /lb/cluster`.
+   method, body or payload argument, so there is no code path to `POST /lb/servers`.
 2. **One file function.** `readonly.read_text` opens the literal mode `"r"` after resolving the
    path inside a frozen root. Nothing imports `subprocess`, `shutil`, `urllib.request` or a DB
    driver; nothing calls `.write()`.
@@ -84,6 +90,7 @@ docker run --rm -v "$PWD":/app -w /app \
   -v $REPO/lb/state:/data:ro \
   -v $REPO/lb/vllm_lb/library:/library:ro \
   -v /etc/localtime:/etc/localtime:ro vllm-usage-mcp:latest python -m pytest
+# (the tests read the library's recipes/ as the recipes root; the server itself needs USAGE_MCP_RECIPES)
 ```
 
 They run against the fleet's **real** recorded data — `lb/state/perf/*.jsonl`, the boot logs, the

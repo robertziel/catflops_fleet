@@ -8,15 +8,17 @@ import fnmatch
 from pathlib import Path
 
 LB = Path(__file__).resolve().parent.parent
-#: `fleet.yml` is this deployment's fleet file (vllm_lb/fleet.py): its boxes' hostnames, SSH targets and addresses.
-#: Mounted read-only at LB_FLEET like .env is read; never a layer. The committed `*.example.yml` are generic.
+#: `fleet/fleet.yml` is this deployment's fleet file (vllm_lb/fleet.py): its boxes' hostnames, SSH targets and
+#: addresses, with its dated backups beside it (fleet_store.py). Its directory is mounted at run time; never a layer.
+#: `fleet.yml`: the pre-2026-12-03 place. The committed `*.example.yml` are generic.
 SECRETS = (".env", "cluster-ssh/id_ed25519", "cluster-ssh/known_hosts", "state/cluster.json",
-           "state/env.before-cluster-rebuild", "fleet.yml")
+           "state/env.before-cluster-rebuild", "fleet/fleet.yml", "fleet/backups/fleet.20261203T120000.000000Z.yml",
+           "fleet.yml")
 RUNTIME = ("vllm_lb/__main__.py", "vllm_lb/static/index.html",
            # the recorder's figure table is fleet_telemetry's (one definition, vllm_lb/recorder.py imports it)
            "fleet_telemetry/figures.py",
            "vllm_lb/static/benchmarks.html", "vllm_lb/static/benchmarks.js",
-           "vllm_lb/static/benchmarks.css", "cluster/tp-rank")
+           "vllm_lb/static/benchmarks.css", "cluster/tp-rank", "cluster/box-setup")
 
 
 def patterns() -> list[str]:

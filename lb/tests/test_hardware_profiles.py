@@ -22,6 +22,7 @@ The expectations below are the SOURCES' own figures, typed from them, not from t
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -33,7 +34,7 @@ from vllm_lb.hardware import (DISCRETE, TYPES_DIR, UNIFIED, DiscreteProfile, Fac
 
 def _facts(p: HardwareProfile):
     yield from (p.arch, p.memory_gb, p.cuda_cores, p.peak_gbps, p.bandwidth_counter, p.host_platform, p.visible_gib,
-                p.free_at_start_gib)
+                p.free_at_start_gib, p.links)
     yield from p.peak_tflops.values()
 
 
@@ -119,6 +120,24 @@ def test_a_peak_is_dense_never_the_sparsity_figure():
                 assert "dense" in fact.source, (key, precision)
 
 
+# ── how its boxes may be joined ─────────────────────────────────────────────────────────────────────
+
+def test_the_gb10_states_roce_as_the_link_between_its_boxes_with_its_source():
+    """The pair's ranks talk NCCL over the two RoCE ports (worklog/tensorfold-spike.md: NET/IB rocep1s0f0/1/RoCE)."""
+    links = profile("gb10").links
+    assert links.value == ("roce",) and "RoCE" in links.source
+
+
+@pytest.mark.parametrize("key", ["rtx5090", "rtx3090", "radeon8060s"])
+def test_a_card_never_joined_across_hosts_here_states_no_link_and_says_why(key):
+    links = profile(key).links
+    assert links.value is None and len(links.source) >= 20
+
+
+def test_the_view_carries_the_links():
+    assert profile("gb10").view()["links"]["value"] == ["roce"]
+
+
 # ── no number without its source ────────────────────────────────────────────────────────────────────
 
 def test_every_fact_of_every_shipped_type_names_its_source():
@@ -156,6 +175,9 @@ def _library(tmp_path: Path, text: str, name: str = "card.yml") -> Path:
     (GOOD.replace("{value: 21760,", "{value: true,"), "cuda_cores"),                     # a boolean is no count
     (GOOD.replace("controls: [local]", "controls: local"), "controls"),                         # not a list
     (GOOD + "name: again\n", "name"),                                                    # a key twice in YAML
+    (re.sub(r"\n  links: .*", "", GOOD), "links"),                                     # links unstated
+    (re.sub(r"(\n  links: \{value: [^,]*), source: ", r"\1, origin: ", GOOD), "source"),    # links without a source
+    (re.sub(r"\n  links: \{value: [^,]*,", "\n  links: {value: [infiniband],", GOOD), "links"),  # no such link
     ("- just\n- a list\n", "mapping"),
 ])
 def test_a_broken_type_file_is_refused_naming_file_and_value(tmp_path, broken, says):

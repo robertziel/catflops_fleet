@@ -64,7 +64,7 @@ class StatusStub:
     """`/lb/status` with a chosen stored model_choice, so `--start-matrix` never asks the live LB."""
 
     def __init__(self, model_choice: str | None, generation: int = 90) -> None:
-        body = {"cluster": {"state": "off", "loaded_model": None,
+        body = {"server": {"state": "off", "loaded_model": None,
                             "desired": {"model_choice": model_choice, "generation": generation}}}
         self.asked: list[str] = []
         stub = self

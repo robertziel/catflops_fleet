@@ -2,7 +2,7 @@
 locked on the page — never accepted and silently dropped.
 
 THE FAILURE, OBSERVED 2026-10-03. At 07:12:30 the operator restarted the SGLang pair with prefill budget 2048
-(POST /lb/cluster `max_num_batched_tokens: 2048`; the LB logged "prefill budget 2048" and `cluster.effective` said
+(POST /lb/servers/pair `max_num_batched_tokens: 2048`; the LB logged "prefill budget 2048" and `cluster.effective` said
 2048), but the engine's own server_args said `chunked_prefill_size 8192 / max_prefill_tokens 16384`, and every
 `Prefill batch` line was `#new-token: 8192`: the catalog's `engine_args.chunked_prefill_size` won over the operator's
 budget in tp-rank's `sglang_cmd`. The same audit found the pool knobs dropped the same way: tp-rank's SGLang command
@@ -126,7 +126,13 @@ def test_what_the_lb_says_was_launched_is_what_sglang_was_given():
     """`resolved_launch` is the launch record, `cluster.effective`, the boot log's config and the start gate's
     budget: the operator's budget, else the MODEL's measured one (`catalog.TunedSetup`) — and the box's only
     for a model that has none, which is every model that was never A/B'd."""
-    spec, untuned = shipped().get(SGLANG), shipped().get(DENSE)
+    spec = shipped().get(SGLANG)
+    # A row with no budget of its own: since the recipe targets (2026-12-03) every shipped vLLM row states one, so the
+    # box's path is pinned on the dense row with its stated budget taken out.
+    doc = document()
+    cluster = next(m for m in doc["models"] if m["id"] == DENSE)["launch"]["cluster"]
+    cluster["tuned"] = {k: v for k, v in cluster["tuned"].items() if k != "max_num_batched_tokens"}
+    untuned = ModelCatalog.from_dict(doc).get(DENSE)
     box = {"CLUSTER_MAX_NUM_BATCHED_TOKENS": "4096"}
     knobs = dict(max_num_seqs=32, max_model_len=262144)
     assert resolved_launch(spec, box, **knobs)["max_num_batched_tokens"] == 2048, "generation 137's"
@@ -221,7 +227,7 @@ def world(broker_db, writes, tmp_path):  # noqa: F811
 
 
 def test_the_start_gate_weighs_the_budget_sglang_is_given(world):
-    world.executor.env = {"CLUSTER_MAX_NUM_BATCHED_TOKENS": "4096"}
+    world.executor.env = {**world.executor.env, "CLUSTER_MAX_NUM_BATCHED_TOKENS": "4096"}
     world.store.set(enabled=False, model_choice=SGLANG, max_num_seqs=32)
     v = world.tick()
     assert v["boxes"]["box-a"]["memory"]["max_num_batched_tokens"] == 2048, \
@@ -283,7 +289,7 @@ def test_a_pin_the_launch_cannot_build_is_one_refusal_for_the_executor_and_the_l
 
 def test_the_api_accepts_sglangs_real_kv_control_and_refuses_the_others(served):  # noqa: F811
     cfg, proxy = served()
-    status, reply = call(proxy, "POST", "/lb/cluster", {"enabled": True, "model_choice": SGLANG, "max_num_seqs": 32,
+    status, reply = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "model_choice": SGLANG, "max_num_seqs": 32,
                                                         "max_num_batched_tokens": 2048,
                                                         "kv_cache_memory": 40_000_000_000})
     assert status == 202 and reply["desired"]["kv_cache_memory"] == 40_000_000_000, reply

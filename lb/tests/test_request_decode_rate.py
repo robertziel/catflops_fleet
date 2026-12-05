@@ -78,7 +78,7 @@ def test_an_openai_streams_role_and_usage_chunks_are_not_content_events():
 # ── the engine's window: the probe instant it ended at, on the relay's monotonic clock ────────────────
 
 def test_the_hub_says_the_generated_rate_and_the_window_it_was_taken_over():
-    cfg = Config(probe_interval_s=5.0, vllm_boxes=(VllmBox("g", "box-a", URL),), listen_host="127.0.0.1", listen_port=0)
+    cfg = Config(endpoint_bind="", probe_interval_s=5.0, vllm_boxes=(VllmBox("g", "box-a", URL),), listen_host="127.0.0.1", listen_port=0)
     hub = Hub(cfg)
 
     def probe(at: float, gen: int) -> None:
@@ -243,10 +243,15 @@ def test_a_turn_that_ended_inside_the_window_keeps_its_share(stack):
                            depth_known=True, waiting=0, running=0, served_models=tuple(v.served), scrape=scrape)
 
     probe(0)
+    opened = _time.monotonic()
     out: dict = {}
     in_thread(proxy.port, claude_body("gone"), out)
+    # The turn's END as the proxy records it — its `recent` row, written in the relay's `finally`, after the client
+    # already holds the body — then the closing probe. The window is timed from the probe that opened it, never as a
+    # fixed pause after the end: at least 0.6 s (rates.py rule 4 drops a pair under half an interval apart), and no
+    # wider than the turn itself made it, however late that `finally` ran.
     wait(lambda: "r" in out and proxy.queue_view()["recent"])
-    _time.sleep(0.6)
+    _time.sleep(max(0.0, opened + 0.6 - _time.monotonic()))
     probe(17)
     q = proxy.queue_view()
     per = q["decode"]["backends"][v.url]

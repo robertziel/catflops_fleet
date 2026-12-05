@@ -27,7 +27,7 @@ import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from fleet_power.app import CLOCK_RECONCILE_S, MAX_BODY, PowerApp, Settings
+from fleet_power.app import CLOCK_RECONCILE_S, MAX_BODY, SERVER_OFF, PowerApp, Settings
 from fleet_power.boxes import load_boxes
 from fleet_power.host_guard import parse_allowed
 from fleet_power.lb_events import LbNotifier, lb_events_url_from_env
@@ -48,13 +48,66 @@ def probe(box) -> bool:
         return False
 
 
+def servers_of(status: dict) -> dict:
+    """What the gateway's /lb/status says of its servers, as the app reads it — three places, each a way a model can
+    be on a box:
+
+      `servers`    every server of THIS RUN by name, with its state and the boxes it runs on (its `boxes`, a node's
+                   `topology.boxes`) — never the one-server view, which names nobody once the fleet runs several and
+                   then read as "off" under a running model. It carries the gateway's own words on it (`detail`).
+      `declared`   every server the fleet declares. One that is NOT in this run but holds its boxes (`holding`: its
+                   stored switch is on — the gateway keeps its boxes for it) is read as `holding`, on its `boxes`.
+      `backends`   every CLASSIC server (one engine on one box: a row that is no server view's, naming its `server`
+                   and the `box` of its fleet entry): `running` while the gateway reads it live; `off` only when the
+                   gateway STATES it off (`parked`, switched off by the operator); otherwise unknown — `live: false`
+                   is one probe that went unanswered, not a statement, and unknown counts as running.
+
+    `state` is the one server's, or each by name; `boxes`, those a server that is not off uses. A document without
+    `servers` or without `declared` is not "off": it raises, and an unreadable state counts as running (app.py
+    `_cluster`)."""
+    views, declared = status.get("servers"), status.get("declared")
+    if not isinstance(views, dict):
+        raise ValueError("the gateway's /lb/status has no `servers`: the servers' state is unknown")
+    if not isinstance(declared, list):
+        raise ValueError("the gateway's /lb/status has no `declared`: which servers hold their boxes is unknown")
+    servers = []
+    for name, v in views.items():
+        v = v if isinstance(v, dict) else {}
+        boxes = (v.get("boxes") or {}).keys() or (v.get("topology") or {}).get("boxes") or ()
+        server = {"name": str(name), "state": v.get("state"), "boxes": sorted(str(b) for b in boxes)}
+        if isinstance(v.get("detail"), str) and v["detail"].strip():
+            server["detail"] = v["detail"].strip()
+        servers.append(server)
+
+    def known(name) -> bool:
+        return any(s["name"] == name for s in servers)
+    for d in declared:
+        if not isinstance(d, dict) or not isinstance(d.get("name"), str) or known(d["name"]):
+            continue
+        if d.get("holding") is not False:        # anything but a plain "does not hold" holds
+            boxes = d.get("boxes") if isinstance(d.get("boxes"), list) else []
+            servers.append({"name": d["name"], "state": "holding", "boxes": sorted(str(b) for b in boxes),
+                            "declared": True})
+    backends = status.get("backends")
+    for b in backends if isinstance(backends, list) else ():
+        if not isinstance(b, dict) or b.get("kind") == "cluster" or not isinstance(b.get("server"), str):
+            continue
+        if known(b["server"]):
+            continue
+        state = "running" if b.get("live") is True else "off" if b.get("parked") is True else None
+        servers.append({"name": b["server"], "state": state,
+                        "boxes": [str(b["box"])] if b.get("box") else [], "classic": True})
+    state = ("off" if not servers else servers[0]["state"] if len(servers) == 1
+             else " · ".join(f"{s['name']} {s['state'] or 'unknown'}" for s in servers))
+    return {"ok": True, "state": state, "servers": servers,
+            "boxes": sorted({b for s in servers if s["state"] not in SERVER_OFF for b in s["boxes"]})}
+
+
 def cluster_reader(url: str):
     def read():
         with urllib.request.urlopen(url, timeout=3) as r:
             s = json.load(r)
-        c = s.get("cluster") or {}
-        return {"ok": True, "state": c.get("state") if c.get("configured") else "off",
-                "boxes": sorted((c.get("boxes") or {}).keys())}
+        return servers_of(s)
     return read
 
 

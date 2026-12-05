@@ -19,9 +19,9 @@ services:
       - /dev/kfd
       - /dev/dri
     group_add:
-      - "${EDGE_NODE_VIDEO_GID:?set in deploy/standalone/.env: the host's numeric video gid (getent group video)}"
-      - "${EDGE_NODE_RENDER_GID:?set in deploy/standalone/.env: the host's numeric render gid (getent group render)}"
+      - "${EDGE_NODE_VIDEO_GID:?set EDGE_NODE_VIDEO_GID in the node's env file (an --env-file of this compose): the host's numeric video gid (getent group video)}"
+      - "${EDGE_NODE_RENDER_GID:?set EDGE_NODE_RENDER_GID in the node's env file (an --env-file of this compose): the host's numeric render gid (getent group render)}"
     security_opt:
       - seccomp=unconfined
     environment:
-      ROCR_VISIBLE_DEVICES: "${EDGE_NODE_GPU:?set in deploy/standalone/.env}"
+      ROCR_VISIBLE_DEVICES: "${EDGE_NODE_GPU:?set EDGE_NODE_GPU in the node's env file (an --env-file of this compose)}"

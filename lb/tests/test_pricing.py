@@ -158,7 +158,7 @@ def served(tmp_path):
         window(gen=1, model=SGLANG, start=T0, prompt=1_000_000.0, hits=900_000.0, gen_tokens=100_000.0)) + "\n")
     (d / "boots-2026-09-30.jsonl").write_text(json.dumps(boot(gen=1, model=SGLANG, start=T0 - 130)) + "\n")
     b = FakeBackend()
-    cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", b.url),), 
+    cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", b.url),), 
                  listen_host="127.0.0.1", listen_port=0, perf_dir=str(d))
     p = Proxy(cfg, Hub(cfg))
     p.start()

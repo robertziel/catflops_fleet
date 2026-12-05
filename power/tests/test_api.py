@@ -226,7 +226,118 @@ def test_a_token_is_bound_to_the_user_who_asked_for_it(tmp_path):
 
 # ── the cluster ─────────────────────────────────────────────────────────────────────────────
 
-RUNNING = {"ok": True, "state": "running", "boxes": ["box-a", "box-b"]}
+RUNNING = {"ok": True, "state": "running", "boxes": ["box-a", "box-b"],
+           "servers": [{"name": "pair", "state": "running", "boxes": ["box-a", "box-b"]}]}
+
+
+def several(**states):
+    """The gateway's servers as the reader gives them: pair on box-a + box-b, gui on box-c, each in its state."""
+    boxes = {"pair": ["box-a", "box-b"], "gui": ["box-c"], "elsewhere": ["node-9"], "unplaced": []}
+    servers = [{"name": n, "state": s, "boxes": boxes[n]} for n, s in states.items()]
+    return {"ok": True, "state": " · ".join(f"{n} {s}" for n, s in states.items()),
+            "boxes": sorted({b for s in servers if s["state"] != "off" for b in s["boxes"]}), "servers": servers}
+
+
+def needs_ack(tmp_path, cluster, box):
+    return confirm(make_app(tmp_path, runner=FakeRunner(), cluster=cluster), box=box)[1]["needs_cluster_ack"]
+
+
+def test_a_box_any_running_server_uses_needs_the_ack_whichever_server_it_is(tmp_path):
+    """Several servers: the pair is off, a node runs on box-c — a box the inventory does not mark `in_cluster`.
+    Powering box-c off drops that node's model: it needs the tick. The pair's boxes, whose server is off, do not."""
+    cluster = several(pair="off", gui="running")
+    assert needs_ack(tmp_path, cluster, "box-c") is True
+    assert needs_ack(tmp_path, cluster, "box-a") is False
+    runner = FakeRunner()
+    app = make_app(tmp_path, runner=runner, cluster=cluster)
+    token = confirm(app, box="box-c")[1]["token"]
+    status, out = execute(app, token)
+    assert status == 409 and out["error"]["type"] == "server_running" and runner.calls == []
+    assert execute(app, token, ack_cluster=True)[0] == 200
+
+
+def test_every_server_off_asks_for_no_ack(tmp_path):
+    cluster = several(pair="off", gui="stopped")
+    assert [needs_ack(tmp_path, cluster, b) for b in ("box-a", "box-b", "box-c")] == [False, False, False]
+
+
+def test_a_server_that_is_coming_up_or_failing_to_stop_counts_as_running(tmp_path):
+    for state in ("starting", "stopping", "unknown", None):
+        assert needs_ack(tmp_path, several(pair=state, gui="off"), "box-b") is True, state
+
+
+def test_a_running_server_whose_boxes_this_panel_cannot_place_holds_every_cluster_box(tmp_path):
+    """A running server that states no box, or only boxes this inventory does not name, may be on any `in_cluster`
+    box: those need the tick. A box not marked `in_cluster` does not."""
+    for cluster in (several(unplaced="running"), several(elsewhere="running")):
+        assert needs_ack(tmp_path, cluster, "box-a") is True
+        assert needs_ack(tmp_path, cluster, "box-c") is False
+
+
+def test_a_running_server_only_partly_on_known_boxes_cannot_be_placed_and_holds_every_cluster_box(tmp_path):
+    """The gateway names a box this inventory does not (a renamed box: the server says box-a + box-z, the panel
+    knows box-a + box-b). The server is NOT placed by the one name that matches: its other rank may be the box the
+    panel calls box-b, so every `in_cluster` box is held — as each was before servers were read by name."""
+    cluster = {"ok": True, "state": "running", "boxes": ["box-a", "box-z"],
+               "servers": [{"name": "pair", "state": "running", "boxes": ["box-a", "box-z"]}]}
+    assert needs_ack(tmp_path, cluster, "box-a") is True
+    assert needs_ack(tmp_path, cluster, "box-b") is True
+    assert needs_ack(tmp_path, cluster, "box-c") is False
+
+
+def test_a_classic_server_that_is_up_holds_its_box_and_an_unplaceable_one_every_cluster_box(tmp_path):
+    def classic(state, *boxes):
+        return {"ok": True, "state": state, "boxes": list(boxes),
+                "servers": [{"name": "classic-c", "state": state, "boxes": list(boxes), "classic": True}]}
+    assert needs_ack(tmp_path, classic("running", "box-c"), "box-c") is True
+    assert needs_ack(tmp_path, classic("running", "box-c"), "box-a") is False
+    assert needs_ack(tmp_path, classic("off", "box-c"), "box-c") is False
+    assert needs_ack(tmp_path, classic("running"), "box-a") is True          # up, on no stated box
+    assert needs_ack(tmp_path, classic("running"), "box-c") is False
+
+
+def lines(tmp_path, cluster, box="box-a"):
+    return confirm(make_app(tmp_path, runner=FakeRunner(), cluster=cluster), box=box)[1]["server_lines"]
+
+
+def test_the_dialog_gets_one_short_line_per_server_and_the_gateways_words_apart(tmp_path):
+    """The gateway's `detail` is whatever it could say — several lines of an ssh client's stderr, once. The line is
+    the server, its state and its boxes; the detail travels beside it for a disclosure, cut to a bound."""
+    raw = "cannot observe box-a (status: exit 255: Warning: Identity file not accessible. ssh: connect to host) " * 30
+    cluster = {"ok": True, "state": "pair unknown · gui off", "boxes": ["box-a", "box-b"], "servers": [
+        {"name": "pair", "state": "unknown", "boxes": ["box-a", "box-b"], "detail": raw},
+        {"name": "gui", "state": "off", "boxes": ["box-c"]},
+        {"name": "node", "state": None, "boxes": ["box-c"]}]}
+    got = lines(tmp_path, cluster)
+    assert [x["text"] for x in got] == ["pair unknown — on box-a, box-b", "gui off", "node unknown — on box-c"]
+    assert got[0]["detail"].startswith("cannot observe box-a") and len(got[0]["detail"]) <= 600
+    assert got[0]["detail"].endswith("…") and got[1]["detail"] == ""
+    assert all("\n" not in x["text"] and len(x["text"]) < 120 for x in got)
+
+
+def test_the_dialog_says_a_server_it_cannot_place(tmp_path):
+    cluster = {"ok": True, "state": "x", "boxes": [], "servers": [
+        {"name": "pair", "state": "running", "boxes": ["box-a", "box-z"]},
+        {"name": "classic-d", "state": "running", "boxes": [], "classic": True}]}
+    assert [x["text"] for x in lines(tmp_path, cluster)] == [
+        "pair running — cannot be placed: box-z is no box of this panel, so every cluster box is held",
+        "classic-d running — cannot be placed: the gateway names no box for it, so every cluster box is held"]
+
+
+def test_the_dialog_says_an_unread_gateway_and_a_fleet_of_no_server(tmp_path):
+    def unreadable():
+        raise ValueError("the gateway's /lb/status has no `servers`: the servers' state is unknown")
+    got = lines(tmp_path, unreadable)
+    assert [x["text"] for x in got] == ["unknown — the gateway's status could not be read, so every cluster box is held"]
+    assert "no `servers`" in got[0]["detail"]
+    assert lines(tmp_path, {"ok": True, "state": "off", "boxes": [], "servers": []}) == [
+        {"text": "not configured", "detail": ""}]
+
+
+def test_the_refusal_to_drop_a_running_server_is_typed_server_running(tmp_path):
+    app = make_app(tmp_path, runner=FakeRunner(), cluster=RUNNING)
+    status, out = execute(app, confirm(app)[1]["token"])
+    assert status == 409 and out["error"]["type"] == "server_running"
 
 
 def test_powering_off_a_gpu_box_under_a_running_cluster_needs_the_explicit_ack(tmp_path):
@@ -235,7 +346,7 @@ def test_powering_off_a_gpu_box_under_a_running_cluster_needs_the_explicit_ack(t
     status, body = confirm(app)
     assert status == 200 and body["cluster"]["state"] == "running" and body["needs_cluster_ack"]
     status, out = execute(app, body["token"])
-    assert status == 409 and out["error"]["type"] == "cluster_running"
+    assert status == 409 and out["error"]["type"] == "server_running"
     assert runner.calls == []
     assert execute(app, body["token"], ack_cluster=True)[0] == 200
     assert len(runner.calls) == 1
@@ -243,7 +354,7 @@ def test_powering_off_a_gpu_box_under_a_running_cluster_needs_the_explicit_ack(t
 
 def test_an_unknown_cluster_state_counts_as_running(tmp_path):
     runner = FakeRunner()
-    app = make_app(tmp_path, runner=runner, cluster={"ok": False, "state": None, "boxes": []})
+    app = make_app(tmp_path, runner=runner, cluster={"ok": False, "state": None, "boxes": [], "servers": []})
     token = confirm(app)[1]["token"]
     assert execute(app, token)[0] == 409
     assert runner.calls == []
@@ -272,6 +383,7 @@ def test_poweroff_is_ssh_with_the_dedicated_key_and_pinned_host_keys(tmp_path):
                 "ForwardAgent=no", "ClearAllForwardings=yes"):
         assert opt in argv, opt
     assert argv[-2] == "fleet-power@198.51.100.2"
+    assert argv[-3] == "--", "options end before the target: nothing after them is read as one"
     # The target runs its forced command whatever we send; we send nothing a shell could use.
     assert argv[-1] == "poweroff"
 
@@ -657,3 +769,87 @@ def test_nothing_sets_a_clock_at_boot(tmp_path):
         body = code(f.read_text())
         assert "systemctl enable" not in body, f   # no install script may create a boot job
         assert "ExecStart" not in body and "[Unit]" not in body, f
+
+
+def test_a_classic_server_holds_its_box_unless_the_gateway_states_it_off(tmp_path):
+    """The reader and the hold rule together: a `backends[]` row with no `live`, a null or a false holds its box;
+    only one the gateway states off (`parked`) does not."""
+    from fleet_power.__main__ import servers_of
+    base = {"kind": "vllm", "server": "classic-c", "box": "box-c"}
+    for row in (base, {**base, "live": None}, {**base, "live": False}):
+        cluster = servers_of({"servers": {}, "declared": [], "backends": [row]})
+        assert needs_ack(tmp_path, cluster, "box-c") is True, row
+    off = servers_of({"servers": {}, "declared": [], "backends": [{**base, "live": False, "parked": True}]})
+    assert needs_ack(tmp_path, off, "box-c") is False
+
+
+def test_a_declared_server_outside_the_run_that_holds_its_boxes_needs_the_ack(tmp_path):
+    from fleet_power.__main__ import servers_of
+
+    def status(*declared):
+        return servers_of({"servers": {"pair": {"state": "off", "boxes": {"box-a": {}, "box-b": {}}}},
+                           "declared": list(declared)})
+    held = status({"name": "gui", "active": False, "holding": True, "boxes": ["box-c"]})
+    assert needs_ack(tmp_path, held, "box-c") is True and needs_ack(tmp_path, held, "box-a") is False
+    assert [x["text"] for x in lines(tmp_path, held, "box-c")] == ["pair off", "gui holding — on box-c"]
+    free = status({"name": "gui", "active": False, "holding": False, "boxes": ["box-c"]})
+    assert needs_ack(tmp_path, free, "box-c") is False
+    # the same every-box-known rule: a holding server on a box this panel does not know holds every cluster box
+    stray = status({"name": "gui", "active": False, "holding": True, "boxes": ["box-c", "box-z"]})
+    assert needs_ack(tmp_path, stray, "box-a") is True and needs_ack(tmp_path, stray, "box-b") is True
+
+
+def test_what_the_service_hands_a_client_of_the_gateways_words_is_cut(tmp_path):
+    """`cluster` travels in /confirm and in the 409: the reader's error (it may name the gateway's address) and each
+    server's `detail` (whatever the gateway could say) are cut to DETAIL_MAX where the state is read — not only in
+    the dialog's lines."""
+    from fleet_power.app import DETAIL_MAX
+    long = "cannot observe box-a: " + "ssh stderr " * 200
+    cluster = {"ok": True, "state": "unknown", "boxes": ["box-a", "box-b"],
+               "servers": [{"name": "pair", "state": "unknown", "boxes": ["box-a", "box-b"], "detail": long}]}
+    app = make_app(tmp_path, runner=FakeRunner(), cluster=cluster)
+    status, body = confirm(app)
+    sent = body["cluster"]["servers"][0]["detail"]
+    assert len(sent) <= DETAIL_MAX and sent.endswith("…") and sent.startswith("cannot observe box-a")
+    status, out = execute(app, body["token"])
+    assert status == 409 and len(out["cluster"]["servers"][0]["detail"]) <= DETAIL_MAX
+    assert len(json.dumps(out)) < 3 * DETAIL_MAX
+
+    def unreadable():
+        raise OSError("<urlopen error [Errno 111] Connection refused> " + "http://gateway.internal:8010/lb/status " * 60)
+    body = confirm(make_app(tmp_path, runner=FakeRunner(), cluster=unreadable))[1]
+    assert len(body["cluster"]["error"]) <= DETAIL_MAX and body["cluster"]["error"].endswith("…")
+
+
+def test_the_dialog_is_told_which_servers_to_stop_first_by_name(tmp_path):
+    """`stop_first`: the servers that hold THIS box (not off, on it — or unplaceable, for a cluster box), by name, so
+    the dialog can say where the Stop is: in that server's ⋮ menu. None when nothing holds the box."""
+    def stop_first(cluster, box):
+        return confirm(make_app(tmp_path, runner=FakeRunner(), cluster=cluster), box=box)[1]["stop_first"]
+    cluster = several(pair="running", gui="starting")
+    assert stop_first(cluster, "box-a") == ["pair"] and stop_first(cluster, "box-c") == ["gui"]
+    assert stop_first(several(pair="off", gui="off"), "box-a") == []
+    assert stop_first(several(pair="off", unplaced="running"), "box-a") == ["unplaced"]
+    assert stop_first(several(pair="off", unplaced="running"), "box-c") == []
+    assert stop_first(RUNNING, "box-b") == ["pair"]
+
+
+def test_the_refusal_says_server_and_where_the_stop_is(tmp_path):
+    app = make_app(tmp_path, runner=FakeRunner(), cluster=RUNNING)
+    status, out = execute(app, confirm(app)[1]["token"])
+    assert status == 409 and out["error"]["message"] == (
+        "server pair is running on this box (or its state is unknown): stop it first with Stop in its ⋮ menu in "
+        "the panel, or confirm again acknowledging it will drop")
+    unread = make_app(tmp_path, runner=FakeRunner(), cluster=lambda: (_ for _ in ()).throw(OSError("down")))
+    status, out = execute(unread, confirm(unread)[1]["token"])
+    assert status == 409 and out["error"]["message"].startswith("the servers' state is unknown: ")
+    assert "model server" not in json.dumps(out)
+
+
+def test_the_refusal_names_every_server_holding_the_box(tmp_path):
+    """Several servers hold the box: the 409 names each, in the plural — "servers pair, unplaced are running …"."""
+    app = make_app(tmp_path, runner=FakeRunner(), cluster=several(pair="running", unplaced="running"))
+    status, out = execute(app, confirm(app, box="box-a")[1]["token"])
+    assert status == 409 and out["error"]["message"] == (
+        "servers pair, unplaced are running on this box (or their state is unknown): stop them first with Stop in "
+        "each one's ⋮ menu in the panel, or confirm again acknowledging it will drop")

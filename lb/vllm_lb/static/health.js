@@ -46,7 +46,7 @@ const BAND_PHONE_MQ = '(max-width: 600px)';
 const FLASH_MS = 1600;
 /** The kind chips: one per family of the feed's kinds (events.py KINDS). */
 const EVENT_GROUPS = [
-  ['cluster', ['cluster.state']],
+  ['server', ['cluster.state']],
   ['kill', ['request.killed']],
   ['kv', ['kv.cleared']],
   ['finding', ['finding.firing', 'finding.cleared']],
@@ -157,7 +157,7 @@ function bandCut(tops, rows) {
   return tops.length;
 }
 
-/** A chip's tap: the box's machine card (its Cluster section opened) outlined for FLASH_MS, and for a kind the flight
+/** A chip's tap: the box's machine card (its Fleet section opened) outlined for FLASH_MS, and for a kind the flight
  *  recorder details, its strip opened through `rec` = {open: recOpen, whyNot: recWhyNot} (recorder.js; null where
  *  that file is not loaded). ONE SCROLL: recOpen's when the strip opens (it centres the strip's line, the flashed card
  *  just above it) — two smooth scrolls cancel, and the card's own block:'center' left a tall card's flash above the
@@ -210,6 +210,11 @@ function eventTime(t, today) {
     && d.getDate() === today.getDate();
   return sameDay ? hms : `${d.toLocaleString('en-US', { month: 'short' })} ${d.getDate()} ${hms.slice(0, 5)}`;
 }
+
+/** A kind as a row's tag WRITES it: the feed stores a server's state changes as `cluster.state` (the record keeps
+ *  its name), and the panel calls that unit a server — as the chip that filters these rows does. */
+const KIND_SAID = { 'cluster.state': 'server.state' };
+const kindSaid = (kind) => KIND_SAID[kind] || kind;
 
 /** The tone of an event's kind tag. */
 function eventTone(e) {
@@ -280,7 +285,7 @@ function eventRowHtml(e, today) {
   const marks = (e.alerts || []).map((a) => `<span class="ev-al ev-${a.ok ? 'ok' : 'warn'}" title="${hEsc(`${a.channel} ${a.ok ? 'sent' : 'failed'}${a.why ? ` · ${a.why}` : ''}`)}">`
     + `${a.ok ? '✓' : '✗'} ${hEsc(a.channel)}</span>`).join('');
   return `<li class="ev-row"><time class="ev-t" datetime="${hEsc(new Date(e.t * 1000).toISOString())}">${hEsc(eventTime(e.t, today))}</time>`
-    + `<span class="ev-k${tone ? ` ev-${tone}` : ''}">${hEsc(e.kind)}</span>`
+    + `<span class="ev-k${tone ? ` ev-${tone}` : ''}">${hEsc(kindSaid(e.kind))}</span>`
     + `<span class="ev-s">${hEsc(e.subject || '—')}</span>`
     + `<span class="ev-m"><span title="${hEsc(e.summary)}">${hEsc(e.summary)}</span>${marks}</span></li>`;
 }
@@ -551,6 +556,6 @@ function renderHealth(s) {
 
 if (typeof module !== 'undefined') {
   module.exports = { healthAge, findingFigure, findingValue, healthChips, firingByBox, bandCut, jumpToBox, chipSays,
-                     bandSay, renderHealthBand, healthSummary, eventTime, eventTone, eventRowHtml, foldAlerts,
+                     bandSay, renderHealthBand, healthSummary, eventTime, eventTone, kindSaid, eventRowHtml, foldAlerts,
                      activityView, activityCount, actOpenGet, actOpenSet, selectedKinds, EVENT_GROUPS, REC_KINDS };
 }

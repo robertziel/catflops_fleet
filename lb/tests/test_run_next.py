@@ -19,7 +19,7 @@ from vllm_lb.config import Config
 from vllm_lb.leases import BrokerLeases
 from vllm_lb.state import LEASE_QUEUED
 
-CFG = Config(lease_max_hold_s=1234, lease_workflow="vllm_lb_lease",
+CFG = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", lease_max_hold_s=1234, lease_workflow="vllm_lb_lease",
              lease_node_module="system.vllm_lease")
 
 

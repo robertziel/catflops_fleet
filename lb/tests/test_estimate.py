@@ -113,7 +113,7 @@ def test_the_view_labels_the_sizing():
 def test_the_api_takes_estimated_as_a_bool_only(served):
     from tests.test_cluster_api import call
     _, proxy = served()
-    status, body = call(proxy, "POST", "/lb/cluster", {"enabled": True, "estimated": "yes"})
+    status, body = call(proxy, "POST", "/lb/servers/pair", {"enabled": True, "estimated": "yes"})
     assert status == 400 and "estimated" in body["error"]["message"]
 
 

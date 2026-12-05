@@ -31,19 +31,23 @@ GIB = 2**30
 def fleet(image: str, choices=f"[{NVFP4}@uncensored, {INK}]", model=f"{NVFP4}@uncensored"):
     return f"""panel:
   style: vibe
+gateway: {{box: box-a}}
+memory_free: {{ram_gib: 5, vram_gib: 0.5}}
+box_groups:
+  box-a: {{boxes: [box-a]}}
 boxes:
   box-a:
     hostname: box-a-host
     label: box-a-gpu
     platform: linux/arm64
-    gpu_ram_max_gib: 110
-    node_limits: {{memory_gib: 110, cpus: 16, pids: 4096, nice: 10}}
+    node_limits: {{memory_gib: 110, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}}
     cards:
       - {{index: 0, type: gb10, serves: true}}
-clusters:
-  tf-a:
+servers:
+  node-a:
+    load_balancer: chat
     control: local
-    run_at_boot: true
+    protocols: [anthropic_messages, openai_chat]
     model: {model}
     url: http://box-a:8000
     launch:
@@ -54,9 +58,9 @@ clusters:
       kv_cache_memory: {60 * GIB}
       tool_call_parser: unused
       choices: {choices}
-    ranks:
-      - {{box: box-a}}
-backends: {{}}
+    boxes: [box-a]
+load_balancers:
+  chat: {{port: none, task: chat, default: true, names: [], loose: [node-a]}}
 """
 
 
@@ -79,7 +83,7 @@ def parsed(image=PER_MODEL, measured=(NVFP4, INK), **kw):
 
 
 def env(f, overrides=None):
-    return dict(line.split("=", 1) for line in node_env(f, "tf-a", overrides))
+    return dict(line.split("=", 1) for line in node_env(f, "node-a", overrides))
 
 
 # ── an image per model ──────────────────────────────────────────────────────────────────────────────────
@@ -88,7 +92,7 @@ def test_each_choice_runs_the_image_the_fleet_names_for_its_model():
     f = parsed()
     assert env(f)["EDGE_NODE_IMAGE"] == NV_IMAGE, "the boot default runs the 27B's image"
     assert env(f, {"model": INK})["EDGE_NODE_IMAGE"] == INK_IMAGE, "a Start of Inkling runs Inkling's image"
-    assert dict(f.clusters["tf-a"].images) == {NVFP4: NV_IMAGE, INK: INK_IMAGE}
+    assert dict(f.servers["node-a"].images) == {NVFP4: NV_IMAGE, INK: INK_IMAGE}
 
 
 def test_a_boot_default_that_is_not_the_first_model_runs_its_own_image():
@@ -100,23 +104,23 @@ def test_a_boot_default_that_is_not_the_first_model_runs_its_own_image():
 
 
 def two_servers():
-    """The operator's shape: the 27B on one box each (tf-a, tf-b) behind one gateway, Inkling a second model of
+    """The operator's shape: the 27B on one box each (node-a, node-b) behind one gateway, Inkling a second model of
     both, each model on its own TensorFold image."""
     one = fleet(PER_MODEL)
-    box_b = one.split("boxes:\n", 1)[1].split("clusters:\n", 1)[0].replace("box-a", "box-b")
-    tf_b = one.split("clusters:\n", 1)[1].split("backends:", 1)[0].replace("tf-a", "tf-b").replace("box-a", "box-b")
-    one = one.replace("    run_at_boot: true\n", "    run_at_boot: true\n    default: true\n", 1)    # tf-a takes unnamed chat
-    return one.replace("clusters:\n", box_b + "clusters:\n", 1).replace("backends:", tf_b + "backends:", 1)
+    box_b = one.split("boxes:\n", 1)[1].split("servers:\n", 1)[0].replace("box-a", "box-b")
+    tf_b = one.split("servers:\n", 1)[1].split("load_balancers:", 1)[0].replace("node-a", "node-b").replace("box-a", "box-b")
+    one = one.replace("  box-a: {boxes: [box-a]}\n", "  box-a: {boxes: [box-a]}\n  box-b: {boxes: [box-b]}\n", 1)
+    return one.replace("servers:\n", box_b + "servers:\n", 1).replace("load_balancers:", tf_b + "load_balancers:", 1)
 
 
 def test_inkling_runs_its_own_image_on_both_one_box_servers():
     f = parse_fleet(two_servers(), "fleet.yml", catalog=catalog())
-    for name in ("tf-a", "tf-b"):
+    for name in ("node-a", "node-b"):
         got = dict(line.split("=", 1) for line in node_env(f, name, {"model": INK}))
         assert got["EDGE_NODE_IMAGE"] == INK_IMAGE, name
         got = dict(line.split("=", 1) for line in node_env(f, name))
         assert got["EDGE_NODE_IMAGE"] == NV_IMAGE, name
-    assert [r.box for r in f.clusters["tf-b"].ranks] == ["box-b"]
+    assert [r.box for r in f.servers["node-b"].ranks] == ["box-b"]
 
 
 def test_one_image_per_engine_still_serves_every_model_on_it():
@@ -152,14 +156,14 @@ def test_a_per_model_image_is_pinned_like_any_other(bad):
 
 def test_the_node_applied_is_recorded_with_its_own_models_image():
     """What the host ran is the intent's model on THAT model's image, never the boot default's."""
-    c = parsed().clusters["tf-a"]
+    c = parsed().servers["node-a"]
     assert topology.applied_launch(c, {"model": INK}).image == INK_IMAGE
     assert topology.applied_launch(c, {}).image == NV_IMAGE
 
 
 def test_each_choices_kv_dtypes_are_read_off_its_own_image(monkeypatch):
     from vllm_lb import kv_dtype
-    seen, real, c = [], kv_dtype.library(), parsed().clusters["tf-a"]
+    seen, real, c = [], kv_dtype.library(), parsed().servers["node-a"]
 
     class Spy:
         def choices(self, image, archs):
@@ -171,14 +175,14 @@ def test_each_choices_kv_dtypes_are_read_off_its_own_image(monkeypatch):
 
 
 def test_the_engines_a_node_declares_are_still_its_choices_engines():
-    assert list(engine_block(parsed().clusters["tf-a"], None)["engines"]) == ["tensorfold"]
+    assert list(engine_block(parsed().servers["node-a"], None)["engines"]) == ["tensorfold"]
 
 
 # ── a choice refused alone ──────────────────────────────────────────────────────────────────────────────
 
 def test_a_choice_with_no_measured_memory_is_refused_at_its_start_and_the_node_still_launches():
     f = parsed(measured=(NVFP4,))
-    c = f.clusters["tf-a"]
+    c = f.servers["node-a"]
     assert c.unlaunchable == "", "the boot default fits: the node launches"
     assert "states no engine_memory" in c.refused[INK]
     assert NVFP4 + "@uncensored" not in c.refused
@@ -188,13 +192,13 @@ def test_a_choice_with_no_measured_memory_is_refused_at_its_start_and_the_node_s
 
 
 def test_the_panel_lists_the_refused_choice_with_its_reason():
-    cfg = SimpleNamespace(fleet=parsed(measured=(NVFP4,)), cluster_name="tf-a")
+    cfg = SimpleNamespace(fleet=parsed(measured=(NVFP4,)), cluster_name="node-a")
     by = {c["ref"]: c for c in topology.local_choices(cfg)}
     assert "states no engine_memory" in by[INK]["refused"]
     assert by[NVFP4 + "@uncensored"]["refused"] == ""
 
 
-def test_a_boot_default_with_no_measured_memory_still_refuses_the_file():
-    """The node's boot launch is what runs it: with no figure, nothing it starts could be checked."""
-    with pytest.raises(ValueError, match="states no engine_memory"):
-        parsed(measured=(NVFP4,), model=INK)
+def test_a_boot_default_with_no_measured_memory_makes_the_server_declared_not_run():
+    """The node's boot launch is what runs it: with no figure, nothing it starts could be checked — the server is
+    declared, not run (`unlaunchable`, cluster_run.py), never the whole file refused (2026-12-03)."""
+    assert "states no engine_memory" in parsed(measured=(NVFP4,), model=INK).servers["node-a"].unlaunchable

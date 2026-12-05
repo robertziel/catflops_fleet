@@ -13,6 +13,7 @@ each box's authorized_keys entry pins `from=` to the host's end of its own cable
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from collections.abc import Mapping
 
@@ -28,8 +29,8 @@ class Wol:
 class Box:
     name: str
     ssh_host: str
-    ssh_port: int = 22
-    ssh_user: str = "fleet-power"
+    ssh_port: int                       # stated per box: no default port
+    ssh_user: str                       # stated per box: no default login user
     in_cluster: bool = False            # powering it off drops a cluster (a TP group) it belongs to
     wol: Wol | None = None              # None = this service cannot power it on
     power_on_note: str = ""
@@ -72,6 +73,20 @@ def _default_clock(raw: dict, where: str) -> int | None:
     return mhz
 
 
+#: The first character of an ssh user or host: never `-` (ssh would read the argument as an option) nor anything else
+#: that is no name's start. app.ssh_argv also ends ssh's options with `--` before the target.
+_SSH_NAME_START = re.compile(r"[A-Za-z0-9_]")
+
+
+def _ssh_name(value, key: str, where: str) -> str:
+    """`value` as POWER_BOXES `where`.`key` (ssh_host / ssh_user) — refused, naming the key and never the value, unless
+    a string that begins with a letter, a digit or `_`."""
+    if not isinstance(value, str) or not _SSH_NAME_START.match(value):
+        raise ValueError(f"POWER_BOXES {where}.{key} must be a string that begins with a letter, a digit or '_' "
+                         f"(never '-': ssh would read it as an option)")
+    return value
+
+
 def boxes_from_json(text: str) -> dict[str, Box]:
     """POWER_BOXES text → the allowlist, keyed by name. Blank → {} (no box may be acted on)."""
     if not text.strip():
@@ -93,14 +108,20 @@ def boxes_from_json(text: str) -> dict[str, Box]:
         for required in ("name", "ssh_host"):
             if not isinstance(raw.get(required), str) or not raw[required].strip():
                 raise ValueError(f"POWER_BOXES {where} needs a non-empty string {required!r}")
+        for required in ("ssh_port", "ssh_user"):
+            if required not in raw:
+                raise ValueError(f"POWER_BOXES {where} needs {required!r} (no default: state it for every box)")
+        port = raw["ssh_port"]
+        if type(port) is not int or not 1 <= port <= 65535:       # type(): a JSON true is not port 1
+            raise ValueError(f"POWER_BOXES {where}.ssh_port must be an integer port number, 1-65535")
         name = raw["name"].strip()
         if name in out:
             raise ValueError(f"POWER_BOXES names box {name!r} twice")
         out[name] = Box(
             name=name,
-            ssh_host=raw["ssh_host"].strip(),
-            ssh_port=int(raw.get("ssh_port", 22)),
-            ssh_user=str(raw.get("ssh_user", "fleet-power")),
+            ssh_host=_ssh_name(raw["ssh_host"].strip(), "ssh_host", where),
+            ssh_port=port,
+            ssh_user=_ssh_name(raw["ssh_user"], "ssh_user", where),
             in_cluster=bool(raw.get("in_cluster", False)),
             wol=_wol(raw.get("wol"), where),
             power_on_note=str(raw.get("power_on_note", "")),

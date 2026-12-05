@@ -86,6 +86,25 @@ def _num(value: Any) -> float | int | None:
     return value
 
 
+def _stamp(value: Any):
+    """A sample's `sampled_at` (ISO 8601, the sender's clock) as a datetime, or None."""
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
+def _ram(sample: dict) -> tuple[float | int | None, float | int | None]:
+    """`(ram_used_mb, ram_total_mb)` when both are REAL figures — finite, not negative, used within total — else
+    `(None, None)`: the start gate reads MemAvailable as total − used, and a NaN, an infinity, a negative or a used past
+    the total would read as room (the security review of 2026-12-04)."""
+    used, total = _finite(sample.get("ram_used_mb")), _finite(sample.get("ram_total_mb"))
+    if used is None or total is None or used < 0 or total <= 0 or used > total:
+        return None, None
+    return used, total
+
+
 def _cores(value: Any) -> list[float | int] | None:
     """`cpu_per_core` as sent (one % per logical CPU, psutil order), or None. All or nothing:
     one non-number and the list is withheld, because dropping it would shift every later core
@@ -180,6 +199,7 @@ class HwCollector:
         self.clock = clock
         self._lock = threading.Lock()
         self._boxes: dict[str, _Box] = {}
+
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -188,6 +208,11 @@ class HwCollector:
         self.dropped = 0            # undecodable / not ours
         self.ignored = 0            # decoded fine, but the host maps to no box
         self.duplicates = 0         # a repeat of the box's last sample (the sender sends each to two broadcasts)
+        self.rejected = 0           # no valid HMAC under LB_HW_SECRET: unsigned, another key, or changed after signing
+        self.replayed = 0           # signed, but stale on the gateway's clock or older than its box's last kept
+        #: box → its last datagram dropped for its TIME ({sampled_at, at, skew_s}): a clock off the gateway's, or no
+        #: time sent — what `dropped_why` says instead of "not reporting". Cleared by the box's next kept sample.
+        self._dropped: dict[str, dict] = {}
         self.state = "not started"
         #: The per-box FLIGHT RECORDER (recorder.py): the last hour of every recorder figure a box sends. Fed by
         #: `ingest` with every sample that maps to a box; read by `snapshot` (the summary) and the
@@ -197,15 +222,60 @@ class HwCollector:
         #: `ingest` beside the recorder; None = none kept (LB_HW_TIERS_FILE empty, or a test).
         self.tiers = tiers
 
+    def follow(self, cfg: Config) -> None:
+        """THE LIVE FLEET SWAP (proxy.py `fleet_followers`): datagrams are labelled by the swapped fleet's hostnames
+        (`hw_hosts`) and each box's memory model read off its cards there from the next one on. The model folders
+        (`checkpoints`) are the catalog's deployment, which only a restart changes (proxy.py `_restart_bound`)."""
+        with self._lock:
+            self._cfg = cfg
+
     # ── intake ─────────────────────────────────────────────────────────────
 
-    def ingest(self, payload: bytes | str, *, now: float | None = None) -> str | None:
-        """Decode one datagram. Returns the box it belongs to, or None. Never raises."""
+    def receive(self, payload: bytes | str, *, now: float | None = None) -> str | None:
+        """THE NETWORK'S ONLY WAY IN (the listener's `_loop` calls nothing else): one datagram, kept only when its
+        HMAC verifies under LB_HW_SECRET (fleet_telemetry/signing.py) — else dropped and counted `rejected` — and
+        when its signed `sampled_at` is readable, within the freshness limit (LB_HW_MAX_AGE_S) on the gateway's clock
+        and not older than its box's last kept sample — else dropped and counted `replayed`: an old "empty box" a LAN
+        host recorded cannot be played back, held sample or none. Then `ingest`. Never raises."""
+        from fleet_telemetry.signing import SIG, verified
+        try:
+            data = json.loads(bytes(payload).decode("utf-8") if isinstance(payload, (bytes, bytearray)) else payload)
+            ok = isinstance(data, dict) and verified(data, self._cfg.hw_secret)
+        except Exception:
+            ok = False
+        if not ok:
+            self.rejected += 1
+            return None
+        now = self.clock() if now is None else now
+        stamp, host = _stamp(data.get("sampled_at")), data.get("host")
+        box = self._cfg.hw_hosts.get(host) if isinstance(host, str) else None
+        with self._lock:
+            last = _stamp(self._boxes[box].sample.get("sampled_at")) if box in self._boxes else None
+        # A REPLAY: no readable signed time, older than the freshness limit on the gateway's clock (so nothing held is
+        # needed — after a restart, or with the box's sender down, an old recording is still old), or older than the
+        # box's last kept sample.
+        if stamp is None or now - stamp.timestamp() > self._cfg.hw_max_age_s or (last is not None and stamp < last):
+            self.replayed += 1
+            if box and (stamp is None or now - stamp.timestamp() > self._cfg.hw_max_age_s):
+                # SAID AS WHAT IT IS : a sender whose every datagram is dropped for its time is a
+                # clock off the gateway's (or a sender sending no time) — never "not reporting".
+                with self._lock:
+                    self._dropped[box] = {"sampled_at": data.get("sampled_at"), "at": now,
+                                          "skew_s": round(now - stamp.timestamp()) if stamp is not None else None}
+            return None
+        if box:
+            with self._lock:
+                self._dropped.pop(box, None)
+        return self.ingest({k: v for k, v in data.items() if k != SIG}, now=now)
+
+    def ingest(self, payload: bytes | str | dict, *, now: float | None = None) -> str | None:
+        """Decode one sample — AUTHENTICATED already (`receive` is the network's intake; a dict is a decoded one).
+        Returns the box it belongs to, or None. Never raises."""
         now = self.clock() if now is None else now
         try:
             if isinstance(payload, (bytes, bytearray)):
                 payload = bytes(payload).decode("utf-8")
-            data = json.loads(payload)
+            data = payload if isinstance(payload, dict) else json.loads(payload)
             host = data.get("host") if isinstance(data, dict) else None
             if not isinstance(host, str) or not host:
                 raise ValueError("no host in sample")
@@ -297,9 +367,8 @@ class HwCollector:
                     "cpu_percent": _num(s.get("cpu_percent")),
                     # Current value only — no ring: 32 cores × 60 samples is a page, not a tile.
                     "cpu_per_core": _cores(s.get("cpu_per_core")),
-                    "ram_percent": _num(s.get("ram_percent")),
-                    "ram_used_mb": _num(s.get("ram_used_mb")),
-                    "ram_total_mb": _num(s.get("ram_total_mb")),
+                    "ram_percent": _finite(s.get("ram_percent")),
+                    **dict(zip(("ram_used_mb", "ram_total_mb"), _ram(s))),
                     "swap_used_mb": _num(s.get("swap_used_mb")),
                     "gpu_pct": _gpu_percent(gpus),
                     "gpu_count": len(gpus),
@@ -372,7 +441,24 @@ class HwCollector:
     def status(self) -> dict:
         return {"state": self.state, "port": self._cfg.hw_port, "received": self.received,
                 "dropped": self.dropped, "ignored": self.ignored, "duplicates": self.duplicates,
+                "rejected": self.rejected, "replayed": self.replayed, "dropped_boxes": self._dropped_view(),
                 "hosts": dict(self._cfg.hw_hosts)}
+
+    def _dropped_view(self) -> dict:
+        with self._lock:
+            return {box: dict(d, why=self._why(box, d)) for box, d in self._dropped.items()}
+
+    def _why(self, box: str, d: dict) -> str:
+        if d.get("skew_s") is None:
+            return f"box {box}'s reports are dropped: they carry no readable signed sampled_at"
+        return (f"box {box}'s reports are dropped: its clock is {d['skew_s']} s off the gateway's "
+                f"(limit LB_HW_MAX_AGE_S {self._cfg.hw_max_age_s:g} s)")
+
+    def dropped_why(self, box: str) -> str:
+        """Why `box`'s datagrams are dropped for their time ("" when the last one was kept, or none was dropped so)."""
+        with self._lock:
+            d = self._dropped.get(box)
+        return self._why(box, d) if d is not None else ""
 
     # ── lifecycle ──────────────────────────────────────────────────────────
 
@@ -409,8 +495,8 @@ class HwCollector:
                 time.sleep(0.5)             # a transient socket error is not a reason to exit
                 continue
             try:
-                self.ingest(payload)
-            except Exception:               # ingest swallows its own; this is the last net
+                self.receive(payload)
+            except Exception:               # receive swallows its own; this is the last net
                 log.exception("[hw] ingest failed")
 
     def stop(self) -> None:

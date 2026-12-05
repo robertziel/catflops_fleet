@@ -168,8 +168,8 @@ def test_an_accelerator_that_states_no_quant_formats_refuses_every_one_with_its_
 def test_a_box_whose_platform_its_cards_accelerator_never_comes_in_is_refused():
     """The fleet file: a box's CPU must be one its cards' accelerator comes in — no image is built for any other."""
     from vllm_lb.fleet import parse_fleet
-    text = ("panel: {style: vibe}\nboxes:\n  solo:\n    hostname: solo-host\n    platform: linux/arm64\n    cards:\n"
-            "      - {index: 0, type: rtx3090, serves: false}\nclusters: {}\nbackends: {}\n")
+    text = ("panel: {style: vibe}\ngateway: {box: solo}\nmemory_free: {ram_gib: 5, vram_gib: 0.5}\nbox_groups: {solo: {boxes: [solo]}}\nboxes:\n  solo:\n    hostname: solo-host\n    platform: linux/arm64\n    cards:\n"
+            "      - {index: 0, type: rtx3090, serves: false}\nservers: {}\nload_balancers: {}\n")
     with pytest.raises(ValueError) as e:
         parse_fleet(text, "fleet.yml")
     said = str(e.value)

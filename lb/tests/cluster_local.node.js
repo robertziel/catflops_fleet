@@ -65,7 +65,7 @@ const DESIRED = { mode: 'cluster', id: 3, force: false, model: TWIN, model_choic
   max_model_len: 131072, max_num_seqs: 4, gpu_memory_utilization: 0.9, max_num_batched_tokens: null,
   kv_cache_memory: null, kv_offload_ram_gib: null };
 const TOPO = { tp: 1, boxes: ['node-a'], control: 'local', why: '', steps: ['load', 'warm up', 'serve'] };
-const clusterOf = (over) => Object.assign({ configured: true, topology: TOPO, state: 'running', held: true,
+const clusterOf = (over) => Object.assign({ name: 'node', configured: true, switch: '/lb/servers/node', topology: TOPO, state: 'running', held: true,
   detail: 'TP=1 up on node-a (intent #3 (up))', desired: DESIRED, effective: { model_choice: ORIGINAL, uncensored: true,
     max_num_seqs: 4, max_model_len: 131072, num_speculative_tokens: 0, engine: 'vllm', served_name: 'Qwen/Qwen3.8-27B',
     gpu_memory_utilization: 0.9, kv_cache_dtype: 'fp8_e4m3', prefix_caching: true },
@@ -78,7 +78,7 @@ const node = { kind: 'cluster', url: 'http://node-a:8000', live: true, running: 
   depth_known: true, served_models: ['Qwen/Qwen3.8-27B'], max_model_len: 131072, history: {},
   throughput: { source: 'metrics', generated: { tok_s: 0 }, prompt: {}, engine_totals: {},
     kv_pool: { tokens: 168937, bytes: null, blocks: 116, block_tokens: 1568 } } };
-const statusOf = (cluster) => ({ now: 1791742000, cluster, backends: [node], leases: [], hardware: {},
+const statusOf = (cluster) => ({ now: 1791742000, server: cluster, backends: [node], leases: [], hardware: {},
   broker: { enabled: false }, config: {}, models: { cluster: [ROW], classic: [] } });
 const html = (id) => byId(id).innerHTML;
 const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -90,7 +90,7 @@ let checks = 0;
   const s = statusOf(clusterOf());
   api.renderCluster(s);
   assert.strictEqual(byId('cluster-toggle').hidden, false);
-  assert.strictEqual(byId('cluster-toggle').dataset.label, 'Stop server');
+  assert.strictEqual(byId('cluster-toggle').dataset.label, 'Stop node');
   assert.strictEqual(byId('cluster-toggle').disabled, false);
   assert.strictEqual(byId('cluster-settings').hidden, false);
   for (const id of ['cluster-seqs', 'cluster-context', 'cluster-util', 'cluster-batched']) {
@@ -136,13 +136,13 @@ let checks = 0;
 
 // 3. A refusal of the selection, verbatim and red; Apply and Start held back.
 {
-  const words = 'the intent for clusters.node.launch: qwen3.8-27b-nvidia-nvfp4@uncensored: 20.4 GiB of weights > 0.50 × 32 GiB on rtx5090';
+  const words = 'the intent for servers.node.launch: qwen3.8-27b-nvidia-nvfp4@uncensored: 20.4 GiB of weights > 0.50 × 32 GiB on rtx5090';
   const c = clusterOf({ desired: Object.assign({}, DESIRED, { mode: 'off' }), state: 'off', held: false,
     fit: { fit: { weights_gib: 20.4, overhead_gib: 3.4, kv_gib: 4.3, why: 'm', budget_gib: 16 }, refused: words } });
   api.renderCluster(statusOf(c));
   assert.strictEqual(byId('cluster-fit').textContent, words);
   assert.ok(byId('cluster-fit').classList.contains('bad'));
-  assert.strictEqual(byId('cluster-toggle').dataset.label, 'Start server');
+  assert.strictEqual(byId('cluster-toggle').dataset.label, 'Start node');
   assert.strictEqual(byId('cluster-toggle').disabled, true, 'Start is held back');
   assert.strictEqual(byId('cluster-caption').textContent, words);
   checks += 5;
@@ -247,7 +247,7 @@ let checks = 0;
   const PAIR = { tp: 2, boxes: ['pair-a', 'pair-b'], control: 'ssh', why: '', steps: ['free', 'load', 'warm up', 'serve'] };
   const rank = { present: true, running: true, gen: 189 };
   const pairBox = (label) => ({ label, reservation: null, running_jobs: 0, rank, mem_available_gib: 20, hold: { blockers: [] } });
-  api.renderCluster(statusOf({ configured: true, topology: PAIR, state: 'running', held: true, detail: 'serving',
+  api.renderCluster(statusOf({ name: 'pair', configured: true, topology: PAIR, state: 'running', held: true, detail: 'serving',
     desired: { mode: 'cluster', model_choice: ORIGINAL, max_num_seqs: 8 },
     effective: { generation: 189, model_choice: ORIGINAL, max_num_seqs: 8, max_model_len: 262144 },
     defaults: {}, setups: {}, boxes: { 'pair-a': pairBox('a'), 'pair-b': pairBox('b') }, loaded_model: null,
@@ -255,7 +255,7 @@ let checks = 0;
   for (const id of ['cluster-util-row', 'cluster-fit', 'cluster-applier', 'cluster-force']) {
     assert.strictEqual(byId(id).hidden, true, `${id} is a local node's only`);
   }
-  assert.strictEqual(byId('cluster-toggle').dataset.label, 'Stop server');
+  assert.strictEqual(byId('cluster-toggle').dataset.label, 'Stop pair');
   checks += 5;
 }
 
@@ -406,14 +406,14 @@ let checks = 0;
     assert.ok(rowOf(ORIGINAL).includes('no starts in 7 d'), `a choice never launched says so: ${rowOf(ORIGINAL)}`);
     checks += 3;
   }
-  // 3b. Declared `run_at_boot: false` and never started (live 2026-10-17, the box-c gui): the view's desired mode is
-  //     the fleet's run_at_boot — off (topology.local_desired; tests/test_cluster_local.py) — so the button is Start and
-  //     holding it POSTS a start, never a Stop of a node that is not running.
+  // 3b. Never started (live 2026-10-17, the box-c gui): with no stored wish the view's desired mode is off
+  //     (topology.local_desired; tests/test_cluster_local.py) — so the button is Start and holding it POSTS a start,
+  //     never a Stop of a node that is not running.
   {
     const c = clusterOf({ desired: Object.assign({}, DESIRED, { mode: 'off', id: null }), state: 'off', held: false,
       effective: null, loaded_model: null, detail: '' });
     api.renderCluster(statusOf(c));
-    assert.strictEqual(byId('cluster-toggle').dataset.label, 'Start server');
+    assert.strictEqual(byId('cluster-toggle').dataset.label, 'Start node');
     assert.strictEqual(byId('cluster-toggle').dataset.kind, 'start');
     const posted = [];
     // the POST is recorded; the re-poll after it is never answered (only what was posted is checked)

@@ -26,11 +26,12 @@ import time
 
 import pytest
 
-from tests.fakes import FakeBackend
+from tests.fakes import HUNG_S, FakeBackend
 from vllm_lb.cluster import DesiredStore, parse_hosts
 from vllm_lb.config import Config
 from vllm_lb.hub import Hub
 from vllm_lb.proxy import Proxy
+from tests.wiring import WIRING
 
 HOSTS = "box-a-gpu=box-a=user@10.0.0.1=10.9.200.1,box-b-gpu=box-b=user@10.0.0.2=10.9.200.2"
 SERVED = "Qwen/Qwen3.8-Flash-Next"
@@ -52,7 +53,7 @@ def cluster(tmp_path):
 
     def make(state: str | None = "starting", *, switch: bool = False, **over):
         head = FakeBackend(served=(SERVED,))
-        cfg = Config(vllm_boxes=(), listen_host="127.0.0.1", listen_port=0,
+        cfg = Config(endpoint_bind="", vllm_boxes=(), listen_host="127.0.0.1", listen_port=0,
                      connect_timeout_s=2.0, first_byte_timeout_s=30.0,
                      cluster_name="pair", cluster_hosts=parse_hosts(HOSTS), cluster_url=head.url,
                      cluster_state_path=str(tmp_path / "cluster.json"), **over)
@@ -189,14 +190,14 @@ def test_held_turns_are_capped_and_the_one_past_the_cap_is_refused_at_once(clust
     assert LAST["x-should-retry"] is None
     assert time.monotonic() - t0 < 1.0
     pair_up(hub, head)
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + HUNG_S
     while not first and time.monotonic() < deadline:
         time.sleep(0.02)
     assert first and first[0][0] == 200, "the held one is still served when the pair comes"
 
 
 def test_a_published_change_wakes_a_waiter_without_a_poll():
-    hub = Hub(Config(vllm_boxes=()))
+    hub = Hub(Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", vllm_boxes=()))
     seen = hub.change_version()
     threading.Timer(0.3, hub.set_cluster, args=({"configured": False}, "pair")).start()
     t0 = time.monotonic()
@@ -205,9 +206,9 @@ def test_a_published_change_wakes_a_waiter_without_a_poll():
 
 
 def test_the_hold_comes_from_the_environment():
-    cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_CLUSTER_HOLD_S": "300", "LB_HOLD_MAX": "4", "LB_RETRY_AFTER_S": "12"})
+    cfg = Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_SERVER_HOLD_S": "300", "LB_HOLD_MAX": "4", "LB_RETRY_AFTER_S": "12"})
     assert (cfg.cluster_hold_s, cfg.hold_max, cfg.retry_after_s) == (300.0, 4, 12.0)
-    d = Config()
+    d = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="")
     assert (d.cluster_hold_s, d.hold_max, d.retry_after_s) == (900.0, 64, 30.0)
 
 

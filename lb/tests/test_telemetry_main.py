@@ -20,7 +20,7 @@ import pytest
 
 from fleet_telemetry.__main__ import EX_CONFIG, EX_UNAVAILABLE, Refused, Settings, preflight, run
 from fleet_telemetry.broadcast import LanBroadcaster, discover_targets
-from tests.test_telemetry_sample import Fixed, apu_sampler, collector
+from tests.test_telemetry_sample import SECRET, Fixed, apu_sampler, collector
 
 LB = Path(__file__).resolve().parents[1]
 LIVE_PORT = 48291
@@ -29,7 +29,7 @@ LIVE_PORT = 48291
 # ── settings ──────────────────────────────────────────────────────────────────
 
 GOOD = {"HW_SENDER_GPU": "amd", "HW_SENDER_NETWORK": "host", "HW_SENDER_PORT": "47999",
-        "HW_SENDER_DISKS": "/:/mnt/models", "HW_SENDER_MODELS_DIRS": "/mnt/models"}
+        "HW_SENDER_DISKS": "/:/mnt/models", "HW_SENDER_MODELS_DIRS": "/mnt/models", "HW_SENDER_SECRET": "s" * 40}
 
 
 def test_settings_from_the_environment():
@@ -97,7 +97,8 @@ def test_the_loop_broadcasts_samples_the_gateway_takes(tmp_path):
     rx.settimeout(10)
     caster = LanBroadcaster(port=port, targets=("127.0.0.1",))
     t = threading.Thread(target=run, args=(apu_sampler(tmp_path), caster), kwargs=dict(interval_s=0.01, samples=2,
-                                                                                         host="box-c-host"))
+                                                                                         host="box-c-host",
+                                                                                         secret=SECRET))
     t.start()
     try:
         payloads = [rx.recvfrom(65535)[0], rx.recvfrom(65535)[0]]
@@ -106,8 +107,8 @@ def test_the_loop_broadcasts_samples_the_gateway_takes(tmp_path):
         rx.close()
     c = collector("box-c-host", ("radeon8060s",), "linux/amd64")
     for p in payloads:
-        c.ingest(p)
-    assert c.received == 2 and c.dropped == c.ignored == 0
+        assert c.receive(p) == "box", "signed with the shared secret: received over the authenticated intake"
+    assert c.received == 2 and c.dropped == c.ignored == c.rejected == 0
     assert json.loads(payloads[0])["deep"]["gpu"][0]["temp_c"] == 48.0
 
 

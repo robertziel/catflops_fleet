@@ -115,7 +115,7 @@ def test_scan_of_no_log_says_so(tmp_path):
 # ── the endpoint ───────────────────────────────────────────────────────────────────────────────
 
 def _proxy(tmp_path):
-    cfg = Config(vllm_boxes=(VllmBox("box-a-gpu", "box-a", "http://127.0.0.1:9"),), listen_host="127.0.0.1",
+    cfg = Config(endpoint_bind="", vllm_boxes=(VllmBox("box-a-gpu", "box-a", "http://127.0.0.1:9"),), listen_host="127.0.0.1",
                  listen_port=0, perf_dir=str(tmp_path))
     p = Proxy(cfg, Hub(cfg))
     p.start()

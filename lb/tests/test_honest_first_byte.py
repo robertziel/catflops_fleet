@@ -68,14 +68,14 @@ def test_one_of_our_own_requests_does_not_demote_an_idle_two_slot_vllm():
     """vLLM's `running` ALREADY counts the request we sent; adding `inflight` counted it twice
     and capped effective concurrency at 1 per box — worse than before depth routing existed.
     (Counted twice, box-a would be as deep as the demoted box-b and lose the tie on `inflight`.)"""
-    c = Config(vllm_max_depth=1)
+    c = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", vllm_max_depth=1)
     assert choose(snap([v(BOX_A, running=1, inflight=1), deep()]), c).url == BOX_A
     # and in the stale window, before the probe has caught up, `inflight` still carries it
     assert choose(snap([v(BOX_A, running=0, inflight=1), deep()]), c).url == BOX_A
 
 
 def test_two_of_our_requests_on_a_two_slot_box_DO_demote_it():
-    c = Config(vllm_max_depth=1)
+    c = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", vllm_max_depth=1)
     idle = v(BOX_B, label="box-b-gpu", box="box-b")
     assert choose(snap([v(BOX_A, running=2, inflight=2), idle]), c).url == BOX_B
 
@@ -88,7 +88,7 @@ def stack():
         """`vllm` on box-a; `others` on box-1, box-2 … — every one leased and live."""
         boxes = [VllmBox("box-a-gpu", "box-a", vllm.url)] + [
             VllmBox(f"box-{i}-gpu", f"box-{i}", o.url) for i, o in enumerate(others, 1)]
-        cfg = Config(vllm_boxes=tuple(boxes), listen_host="127.0.0.1", listen_port=0, connect_timeout_s=2.0, **over)
+        cfg = Config(endpoint_bind="", vllm_boxes=tuple(boxes), listen_host="127.0.0.1", listen_port=0, connect_timeout_s=2.0, **over)
         hub = Hub(cfg)
         for b in (vllm, *others):
             back = hub.backend_for(b.url)

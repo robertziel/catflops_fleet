@@ -20,9 +20,10 @@ from __future__ import annotations
 from vllm_lb.config import Config
 from vllm_lb.router import choose
 from vllm_lb.state import LEASE_RUNNING, VLLM, Backend, Lease, Snapshot
+from tests.wiring import WIRING
 
 NOW = 1000.0
-CFG = Config(vllm_max_depth=4)
+CFG = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", vllm_max_depth=4)
 
 
 def v(url, *, waiting=0, running=0, label="box-a-gpu", box="box-a"):
@@ -80,8 +81,8 @@ def test_the_threshold_is_configurable():
     # box-a leased and 5 deep; box-b idle but NOT leased (allowed by use_unleased_vllm: a lower tier). Only the
     # threshold decides whether box-a keeps its tier or drops below box-b.
     s = snap([v("http://box-a:8000", waiting=3, running=2), o()], leased=("box-a-gpu",))
-    assert choose(s, Config(broker_enabled=True, vllm_max_depth=2, use_unleased_vllm=True)).url == IDLE
-    assert choose(s, Config(broker_enabled=True, vllm_max_depth=10, use_unleased_vllm=True)).url == "http://box-a:8000"
+    assert choose(s, Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", broker_enabled=True, vllm_max_depth=2, use_unleased_vllm=True)).url == IDLE
+    assert choose(s, Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", broker_enabled=True, vllm_max_depth=10, use_unleased_vllm=True)).url == "http://box-a:8000"
 
 
 def test_the_shipped_default_matches_the_benchmarked_knee():
@@ -89,11 +90,11 @@ def test_the_shipped_default_matches_the_benchmarked_knee():
     throughput scaled linearly to concurrency 3 (13.0 / 27.0 / 38.9 tok/s) and collapsed past
     it. So every slot is worth filling and the threshold is `max-num-seqs - 1`. The earlier
     value of 1 abandoned a free slot for a fallback measured at 258116 ms vs vLLM's 476 ms."""
-    assert Config().vllm_max_depth == 2
+    assert Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="").vllm_max_depth == 2
 
 
 def test_env_tunes_it_for_a_bigger_max_num_seqs():
-    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_VLLM_MAX_DEPTH": "16"}).vllm_max_depth == 16
+    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_VLLM_MAX_DEPTH": "16"}).vllm_max_depth == 16
 
 
 def test_a_FULL_vllm_is_demoted_even_though_it_reports_no_waiting():
@@ -101,15 +102,15 @@ def test_a_FULL_vllm_is_demoted_even_though_it_reports_no_waiting():
     every slot taken — and a waiting-only test called it idle. The next request queued for
     over five minutes."""
     s = snap([v("http://box-a:8000", waiting=0, running=2), o()])
-    assert choose(s, Config(vllm_max_depth=1)).url == IDLE
+    assert choose(s, Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", vllm_max_depth=1)).url == IDLE
 
 
 def test_a_vllm_with_a_free_slot_is_still_preferred():
     s = snap([v("http://box-a:8000", waiting=0, running=1), o(inflight=1)])
-    assert choose(s, Config(vllm_max_depth=1)).url in ("http://box-a:8000", IDLE), "both have a free slot"
+    assert choose(s, Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", vllm_max_depth=1)).url in ("http://box-a:8000", IDLE), "both have a free slot"
     full = snap([v("http://box-a:8000", waiting=0, running=1), o(inflight=2)])
-    assert choose(full, Config(vllm_max_depth=1)).url == "http://box-a:8000", "the one with a free slot"
+    assert choose(full, Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", vllm_max_depth=1)).url == "http://box-a:8000", "the one with a free slot"
 
 
 def test_the_old_env_name_still_sets_the_knob():
-    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", "LB_VLLM_MAX_WAITING": "5"}).vllm_max_depth == 5
+    assert Config.from_env({"LB_ALLOWED_HOSTS": "loopback", **WIRING, "LB_VLLM_MAX_WAITING": "5"}).vllm_max_depth == 5

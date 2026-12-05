@@ -69,7 +69,7 @@ const node = (offload, hist) => ({
   history: { at: AT, running: [3, 3, 3, 3, 3], depth: [3, 3, 3, 3, 3], gen_tok_s: [60, 61, 62, 61, 62],
              kv_pct: [91, 92, 92, 93, 93], ...(hist || {}) },
 });
-const S = { now: 121, cluster: { configured: true, state: 'running', topology: { tp: 1 } } };
+const S = { now: 121, server: { configured: true, state: 'running', topology: { tp: 1 } } };
 const RINGS = { kv_reload_bytes_s: RELOAD, kv_store_bytes_s: STORE, kv_ram_pct: FILL };
 
 const tileOf = (html, label) => {

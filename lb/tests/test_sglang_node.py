@@ -30,19 +30,25 @@ SGL_IMAGE = "sha256:" + "2" * 64
 NODE = f"""
 panel:
   style: vibe
+gateway: {{box: solo}}
+memory_free: {{ram_gib: 5, vram_gib: 0.5}}
+box_groups:
+  solo: {{boxes: [solo]}}
 boxes:
   solo:
     hostname: solo-host
     label: solo-gpu
     platform: linux/amd64
     kv_offload_ram_max_gib: 32
-    node_limits: {{memory_gib: 64, cpus: 16, pids: 4096, nice: 10}}
+    node_limits: {{memory_gib: 64, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}}
     cards:
       - {{index: 0, type: rtx3090, serves: false}}
       - {{index: 1, type: rtx5090, serves: true}}
-clusters:
+servers:
   node:
+    load_balancer: chat
     control: local
+    protocols: [anthropic_messages, openai_chat]
     model: qwen3.8-27b-nvidia-nvfp4@uncensored
     url: http://vllm-node:8000
     launch:
@@ -55,9 +61,9 @@ clusters:
       reasoning_parser: qwen3
       tool_call_parser: qwen3_coder
       choices: [qwen3.8-27b-nvidia-nvfp4@uncensored, {SGL_REF}]
-    ranks:
-      - {{box: solo}}
-backends: {{}}
+    boxes: [solo]
+load_balancers:
+  chat: {{port: none, task: chat, default: true, names: [], loose: [node]}}
 """
 
 
@@ -88,7 +94,7 @@ def test_an_sglang_choice_with_no_measured_engine_memory_is_refused_never_guesse
     """Refused for that choice: its Start names the missing figure; the vLLM boot default still launches."""
     raw = document()
     next(r for r in raw["models"] if r["id"] == SGLANG_ROW).pop("engine_memory", None)
-    node = parse_fleet(NODE, "fleet.yml", catalog=ModelCatalog.from_dict(raw)).clusters["node"]
+    node = parse_fleet(NODE, "fleet.yml", catalog=ModelCatalog.from_dict(raw)).servers["node"]
     assert "states no engine_memory" in node.refused[SGL_REF] and node.unlaunchable == ""
     with pytest.raises(ValueError, match="states no engine_memory"):
         validate_launch(node, {"model": SGL_REF})
@@ -111,7 +117,7 @@ def test_a_switch_to_sglang_renders_its_own_settings_and_leaves_vllms_behind():
 def test_the_boot_blocks_vllm_settings_stay_with_vllm():
     """The boot launch pins a KV pool and a RAM tier — vLLM's. A switch to SGLang naming neither is SGLang's launch,
     not a refusal of settings it never had; the vLLM boot launch keeps both."""
-    node = _node().clusters["node"]
+    node = _node().servers["node"]
     moved = validate_launch(node, {"model": SGL_REF})
     assert (moved.engine, moved.kv_cache_memory, moved.kv_offload_ram_gib) == ("sglang", None, None)
     boot = validate_launch(node, {})
@@ -123,15 +129,15 @@ def test_the_boot_blocks_vllm_settings_stay_with_vllm():
                                         ("max_num_batched_tokens", 2048)])
 def test_a_vllm_setting_named_on_an_sglang_switch_is_refused(key, value):
     with pytest.raises(ValueError, match=f"runs on sglang, which takes no {key}"):
-        validate_launch(_node().clusters["node"], {"model": SGL_REF, key: value})
+        validate_launch(_node().servers["node"], {"model": SGL_REF, key: value})
 
 
 def test_the_sglang_fit_is_its_measured_engine_memory():
-    node = _node(gib=30.5, seats=16).clusters["node"]
+    node = _node(gib=30.5, seats=16).servers["node"]
     validate_launch(node, {"model": SGL_REF, "max_num_seqs": 16})
     with pytest.raises(ValueError, match="more is not measured"):
         validate_launch(node, {"model": SGL_REF, "max_num_seqs": 17})
-    big = parse_fleet(NODE, "fleet.yml", catalog=_catalog(33.0, 16)).clusters["node"]
+    big = parse_fleet(NODE, "fleet.yml", catalog=_catalog(33.0, 16)).servers["node"]
     assert "GiB measured > 32 GiB on rtx5090" in big.refused[SGL_REF]
     with pytest.raises(ValueError, match="GiB measured > 32 GiB on rtx5090"):
         validate_launch(big, {"model": SGL_REF})

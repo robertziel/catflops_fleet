@@ -41,6 +41,30 @@ READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False,
                             idempotent_hint=True, open_world_hint=False)
 
 
+def _server_summary(shaped: dict[str, Any], rate: dict[str, Any] | None = None) -> str:
+    """One server in a sentence: what it serves and with what, or that nothing is loaded and its state."""
+    model, cfg = shaped.get("model") or {}, shaped.get("configuration") or {}
+    if not shaped["serving"]:
+        state = shaped.get("state", shaped.get("cluster_state"))
+        return f"nothing loaded (state {state!r}: {shaped['detail']})"
+    # A figure the server does not state (an observed server states none) is SAID missing, never printed as None.
+    seats, batched, spec = (cfg.get(k) for k in ("max_num_seqs", "max_num_batched_tokens", "num_speculative_tokens"))
+    generation = model.get("generation")
+    text = (f"serving {model.get('served_name')} ({model.get('engine')}, "
+            f"generation {'not stated' if generation is None else generation}) - "
+            + ("seats not stated" if seats is None else f"{seats} seats") + ", "
+            + ("batched tokens not stated" if batched is None else f"{batched} batched") + ", "
+            + ("speculative tokens not stated" if spec is None else f"spec {spec}"))
+    return text + (f"; recorded {rate.get('gen_tok_s')} gen tok/s over {rate.get('windows')} windows" if rate else "")
+
+
+def status_summary(shaped: dict[str, Any]) -> str:
+    """`fleet_status`'s one line: the one server's, or — several — each server's by name."""
+    servers = shaped.get("servers") or {}
+    if len(servers) > 1:
+        return f"{len(servers)} servers: " + "; ".join(f"{n}: {_server_summary(s)}" for n, s in servers.items())
+    return _server_summary(shaped, shaped.get("rate") or {})
+
 def build(src: Sources | None = None) -> MCPServer:
     sources = src or Sources.from_env()
     server = MCPServer(
@@ -67,18 +91,7 @@ def build(src: Sources | None = None) -> MCPServer:
         except (SourceUnavailable, ReadOnlyViolation) as exc:
             return _unavailable(exc, "the LB at %s did not answer; the cluster's state is unknown "
                                      "(historical tools still work from disk)" % sources.lb_url)
-        model = shaped.get("model") or {}
-        cfg = shaped.get("configuration") or {}
-        rate = shaped.get("rate") or {}
-        if shaped["serving"]:
-            summary = (f"serving {model.get('served_name')} ({model.get('engine')}, generation "
-                       f"{model.get('generation')}) - {cfg.get('max_num_seqs')} seats, "
-                       f"{cfg.get('max_num_batched_tokens')} batched, spec "
-                       f"{cfg.get('num_speculative_tokens')}; recorded {rate.get('gen_tok_s')} "
-                       f"gen tok/s over {rate.get('windows')} windows")
-        else:
-            summary = f"nothing loaded - cluster state {shaped['cluster_state']!r}: {shaped['detail']}"
-        return {"available": True, "summary": summary, **shaped}
+        return {"available": True, "summary": status_summary(shaped), **shaped}
 
     # ── tokens ─────────────────────────────────────────────────────────────────────────────────
     @server.tool(
@@ -233,20 +246,29 @@ def build(src: Sources | None = None) -> MCPServer:
         except (SourceUnavailable, ReadOnlyViolation) as exc:
             return _unavailable(exc, f"the model catalog at {sources.catalog} was not readable")
         entries = catalog_mod.index(doc)
-        live_block = None
+        live_block, live_servers = None, {}
         try:
-            live_block = catalog_mod.shape_live((live.status(sources) or {}).get("cluster"))
+            status_doc = live.status(sources) or {}
+            live_block = catalog_mod.shape_live(status_doc.get("server"))
+            live_servers = catalog_mod.shape_live_servers(status_doc)
         except (SourceUnavailable, ReadOnlyViolation):
             live_block = None
+        # WHAT IS LOADED, on any server: with several the one-server view names nobody (`live` is then its bare
+        # "not configured"), so the loaded choices are read per server.
+        loaded_by_server = {n: b.get("loaded_model_choice") for n, b in live_servers.items()}
+        loaded_choices = sorted({c for c in loaded_by_server.values() if c})
         if model is None:
             rows = [{k: v for k, v in catalog_mod.shape_one(e).items()
                      if k in ("id", "label", "engine", "served_name", "size_gib",
                               "is_cluster_default", "limits")}
                     for e in entries.values()]
             loaded = (live_block or {}).get("loaded_model_choice")
+            now = (", ".join(f"{n}: {c or 'none'}" for n, c in loaded_by_server.items())
+                   if len(loaded_by_server) > 1 else loaded or "none")
             return {"available": True,
-                    "summary": f"{len(rows)} catalog entries; loaded now: {loaded or 'none'}",
+                    "summary": f"{len(rows)} catalog entries; loaded now: {now}",
                     "models": rows, "loaded_model_choice": loaded, "live": live_block,
+                    "live_servers": live_servers, "loaded_by_server": loaded_by_server,
                     "catalog": str(sources.catalog)}
         if model not in entries:
             return {"available": False,
@@ -261,7 +283,9 @@ def build(src: Sources | None = None) -> MCPServer:
                         f"{shaped['memory']['kv_bytes_per_token']} KV bytes/token"),
             "recorded": shaped,
             "live": live_block,
-            "is_loaded": bool(live_block and live_block.get("loaded_model_choice") == model),
+            "live_servers": live_servers,
+            "is_loaded": bool(live_block and live_block.get("loaded_model_choice") == model) or model in loaded_choices,
+            "loaded_on": sorted(n for n, c in loaded_by_server.items() if c == model),
             "caveats": ["The memory figures are calibrated from one named run (see "
                         "recorded.memory.calibration); a different seat count or token budget is "
                         "an extrapolation."],

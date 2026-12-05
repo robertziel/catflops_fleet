@@ -56,7 +56,7 @@ LOAD_S, STORE_S = 10.976185746192936, 4.348286755442622
 def cfg(**over) -> Config:
     """A node this LB only observes (any server's block is built the same way), probed every 5 s."""
     return Config(**{"cluster_name": "node", "cluster_hosts": (HOST,), "cluster_url": HEAD, "cluster_control": "none",
-                     "listen_host": "127.0.0.1", "listen_port": 0, "probe_interval_s": 5, **over})
+                     "listen_host": "127.0.0.1", "listen_port": 0, "endpoint_bind": "", "probe_interval_s": 5, **over})
 
 
 def feed(hub: Hub, text: str | None, at: float) -> None:

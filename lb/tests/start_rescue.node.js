@@ -31,7 +31,7 @@ const api = new Function('document', 'window', 'fetch', 'location', 'setInterval
   document, window, () => new Promise(() => {}), { search: '', href: '' }, () => 0, () => 0,
   () => ({}), undefined, window.localStorage, { userAgent: 'node' });
 
-// /lb/status `cluster` one tick after generation 131's first attempt was torn down and relaunched.
+// /lb/status `server` one tick after generation 131's first attempt was torn down and relaunched.
 const RESCUE = { attempt: 1, retries: 2, phase: 'capturing CUDA graphs', quiet_s: 182.4, limit_s: 180,
   relaunch: true, evidence: 'start-hangs/gen131-attempt1', at: 1791009060.0, generation: 131 };
 const VIEW = { configured: true, state: 'starting', since: 1791009075.0, boxes: {}, loading: {},

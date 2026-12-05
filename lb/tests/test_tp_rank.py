@@ -24,6 +24,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -31,10 +32,15 @@ from unittest import mock
 
 import pytest
 
-from tests.fakes import FakeBackend
+from tests.fakes import HUNG_S, FakeBackend
 
 TP_RANK = Path(__file__).resolve().parents[1] / "cluster" / "tp-rank"
 NAME = "qwen38-cluster-vllm"
+#: The fleet name of the server every call of these tests is for (tp_rank_env's CLUSTER_SERVER): its ranks' label.
+SERVER = "pair"
+#: The gateway's fleet id and this box's id (vllm_lb/box_setup.py): what SshExecutor.up sends and box-a's identity file
+#: (~/.catflops/box.json, written by lb/cluster/box-setup) says — tp-rank labels nothing unless the two agree.
+FLEET_ID, BOX_ID = "0123456789abcdef", "fedcba9876543210"
 MODEL = "Qwen3.8-Flash-Next-hibrid48"
 SPEC = '{"method":"mtp","num_speculative_tokens":4}'
 #: The same drafter, pointed at its view beside the checkpoint.
@@ -48,7 +54,7 @@ BOOTED = 1789452000
 GB10_PAIR_FACTS = {"CLUSTER_TP_SIZE": "2", "CLUSTER_NNODES": "2", "CLUSTER_GPUS": "all", "CLUSTER_LINK": "roce",
                    "CLUSTER_MEMORY": "unified", "CLUSTER_PLATFORM": "linux/arm64"}
 EMPTY_RANK = {"present": False, "running": False, "gen": None, "exit_code": None,
-              "started_at": None, "model_choice": None, "exit_reason": ""}
+              "started_at": None, "model_choice": None, "server": None, "exit_reason": ""}
 #: Pass 4's ModelChoices for the cluster (the model library, vllm_lb/library): today's model, and the dense 27B.
 FLASH, DENSE = "qwen3.8-flash-next-hibrid48", "qwen3.8-27b-nvidia-nvfp4"
 
@@ -127,14 +133,23 @@ Anything tp-rank has no business sending exits 97.
 """
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 STATE, CALLS = ROOT / "docker-state.json", ROOT / "docker-calls.jsonl"
+
+
+def save(state):
+    """The state REPLACED in one rename: another process reading it beside this write never sees it empty."""
+    new = STATE.with_name(f"{STATE.name}.{os.getpid()}.new")
+    new.write_text(json.dumps(state))
+    os.replace(new, STATE)
+
 RANK_FORMAT = ('{{.State.Running}}|{{.State.ExitCode}}|{{.State.StartedAt}}|'
-               '{{index .Config.Labels "lb.cluster.gen"}}|{{index .Config.Labels "lb.cluster.model_choice"}}')
+               '{{index .Config.Labels "lb.cluster.gen"}}|{{index .Config.Labels "lb.cluster.model_choice"}}|'
+               '{{index .Config.Labels "catflops.server"}}')
 # The memory guard's poll: is our rank still running, and which generation is it.
 GUARD_FORMAT = '{{.State.Running}}|{{index .Config.Labels "lb.cluster.gen"}}'
 
@@ -169,7 +184,8 @@ elif len(args) == 4 and args[:2] == ["inspect", "-f"]:
     if fmt == RANK_FORMAT:
         gen = c["labels"].get("lb.cluster.gen", "")
         choice = c["labels"].get("lb.cluster.model_choice", "")
-        print(f"{running}|{c['exit_code']}|{c['started_at']}|{gen}|{choice}")
+        server = c["labels"].get("catflops.server", "")
+        print(f"{running}|{c['exit_code']}|{c['started_at']}|{gen}|{choice}|{server}")
     elif fmt == "{{.State.Running}}":
         print(running)
     elif fmt == GUARD_FORMAT:
@@ -181,11 +197,11 @@ elif len(args) == 4 and args[:3] == ["kill", "-s", "SIGKILL"]:
     if c is None or not c["running"]:
         die(f"Error response from daemon: cannot kill container: {args[3]}: container is not running")
     c["running"], c["exit_code"] = False, 137
-    STATE.write_text(json.dumps(state))
+    save(state)
     print(args[3])
 elif len(args) == 3 and args[:2] == ["rm", "-f"]:
     containers.pop(args[2], None)
-    STATE.write_text(json.dumps(state))
+    save(state)
 elif len(args) == 4 and args[:2] == ["stop", "-t"] and args[2].isdigit():
     c = containers.get(args[3])
     if c is None:
@@ -194,7 +210,7 @@ elif len(args) == 4 and args[:2] == ["stop", "-t"] and args[2].isdigit():
         die(state["stop_error"])
     if c["running"]:                         # SIGTERM, then SIGKILL: the container stays, exited
         c["running"], c["exit_code"] = False, 137
-    STATE.write_text(json.dumps(state))
+    save(state)
     print(args[3])
 elif len(args) > 2 and args[:2] == ["run", "-d"]:
     if state.get("run_error"):
@@ -211,7 +227,7 @@ elif len(args) > 2 and args[:2] == ["run", "-d"]:
             "is already in use.", 125)
     containers[name] = {"running": True, "exit_code": 0, "started_at": "2026-09-15T20:00:00Z",
                         "labels": labels, "logs": []}
-    STATE.write_text(json.dumps(state))
+    save(state)
     print(hashlib.sha256(json.dumps(args).encode()).hexdigest())
 elif args == ["images", "--format", "{{.Repository}}:{{.Tag}}"]:
     for ref in state.get("images", []):
@@ -229,7 +245,7 @@ elif len(args) > 20 and args[:5] == ["run", "--rm", "--privileged", "--pid=host"
             rc = 32
         elif mp not in state.setdefault("mounted", []):
             state["mounted"].append(mp)
-    STATE.write_text(json.dumps(state))
+    save(state)
     sys.exit(rc)
 elif (len(args) == 19 and args[:5] == ["run", "--rm", "--privileged", "--pid=host", "--net=host"]
       and args[6:17] == ["nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--", "sh", "-c"] and args[18] == "sh"):
@@ -280,7 +296,6 @@ FAKE_MOUNTPOINT = r'''#!/usr/bin/env python3
 import json
 import sys
 from pathlib import Path
-from unittest import mock
 
 STATE = Path(__file__).resolve().parent.parent / "docker-state.json"
 state = json.loads(STATE.read_text()) if STATE.exists() else {}
@@ -296,7 +311,6 @@ FAKE_NVIDIA_SMI = r"""#!/usr/bin/env python3
 import json
 import sys
 from pathlib import Path
-from unittest import mock
 
 STATE = Path(__file__).resolve().parent.parent / "docker-state.json"
 state = json.loads(STATE.read_text()) if STATE.exists() else {}
@@ -327,12 +341,20 @@ FAKE_SYSTEMCTL = r'''#!/usr/bin/env python3
 """`systemctl --user` for the worker's backstop: `show -p <LoadState|SubState> --value <unit>` and
 `restart <unit>`, with the units in docker-state.json. Every argv is logged first."""
 import json
+import os
 import sys
 from pathlib import Path
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 STATE, CALLS = ROOT / "docker-state.json", ROOT / "systemctl-calls.jsonl"
+
+
+def save(state):
+    """The state REPLACED in one rename: another process reading it beside this write never sees it empty."""
+    new = STATE.with_name(f"{STATE.name}.{os.getpid()}.new")
+    new.write_text(json.dumps(state))
+    os.replace(new, STATE)
+
 args = sys.argv[1:]
 with CALLS.open("a") as f:
     f.write(json.dumps(args) + "\n")
@@ -351,7 +373,7 @@ elif len(args) == 3 and args[:2] == ["--user", "restart"]:
         sys.stderr.write(state["restart_error"] + "\n")
         sys.exit(1)
     units.setdefault(args[2], {"load": "loaded"})["sub"] = "running"
-    STATE.write_text(json.dumps(state))
+    save(state)
 else:
     sys.stderr.write(f"fake systemctl: unsupported {args!r}\n")
     sys.exit(97)
@@ -364,7 +386,6 @@ is refused the way real curl reports it, `000` and exit 7. Any other shape exits
 import json
 import sys
 from pathlib import Path
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 STATE, CALLS = ROOT / "docker-state.json", ROOT / "curl-calls.jsonl"
@@ -400,7 +421,6 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parent
 cfg = json.loads((ROOT / "ssh.json").read_text())
@@ -454,6 +474,9 @@ class FakeBox:
         self.fstab.write_text(FSTAB)
         self.home = root / "home"
         self.home.mkdir()
+        # The box's identity, as box setup's first contact leaves it (lb/cluster/box-setup `claim`).
+        (self.home / ".catflops").mkdir()
+        (self.home / ".catflops" / "box.json").write_text(f'{{"fleet": "{FLEET_ID}", "box": "{BOX_ID}"}}\n')
         # box-a's own NVMe copy: where the default search path looks first
         self.models = self.place_checkpoint(self.home / "models" / "qwen38-flash-next-cluster")
         self.meminfo = root / "meminfo"
@@ -540,6 +563,10 @@ class FakeBox:
                 # over — set here on the box's side (tp-rank has no default for either), so an executor test can
                 # assert the env IT sends verbatim; a test that means "none sent" passes "".
                 "CLUSTER_MASTER_ADDR": "192.0.2.201", "CLUSTER_IFACE": "bond0",
+                # …and WHICH SERVER the call is for (its fleet name): the label every rank it launches carries.
+                "CLUSTER_SERVER": SERVER,
+                # …and the fleet's id and this box's (box setup's identity), which the rank is labelled with.
+                "CLUSTER_FLEET_ID": FLEET_ID, "CLUSTER_BOX_ID": BOX_ID,
                 # …and the cluster's prefill budget (the fleet file's `max_num_batched_tokens`), likewise.
                 "CLUSTER_MAX_NUM_BATCHED_TOKENS": "8192",
                 # …and THE TOPOLOGY, as facts (vllm_lb/executors.py; tp-rank has no default for any): the GB10 pair's.
@@ -589,14 +616,26 @@ class FakeBox:
         return json.loads(path.read_text()) if path.exists() else {}
 
     def _save(self, state: dict) -> None:
-        (self.root / "docker-state.json").write_text(json.dumps(state))
+        """Replaced in ONE rename, as the fake docker and systemctl write it: a live guard's poll, or a teardown
+        beside a guard's `docker kill`, never reads an empty file (the JSONDecodeError on '' once seen in CI)."""
+        path = self.root / "docker-state.json"
+        new = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.new")
+        new.write_text(json.dumps(state))
+        os.replace(new, path)
 
     def seed(self, name: str = NAME, *, running: bool = True, exit_code: int = 0,
-             gen: int | None = 7, model_choice: str | None = None, logs=()) -> None:
+             gen: int | None = 7, model_choice: str | None = None, server: str | None = None,
+             legacy_server: str | None = None, logs=()) -> None:
+        """A container on the box. `server`: its catflops.server label (every rank launched since the fleet's label
+        set); `legacy_server`: S9's lb.cluster.server, which a rank launched before that carries and nothing reads."""
         state = self._state()
         labels = {} if gen is None else {"lb.cluster.gen": str(gen)}
         if model_choice is not None:
             labels["lb.cluster.model_choice"] = model_choice
+        if server is not None:
+            labels["catflops.server"] = server
+        if legacy_server is not None:
+            labels["lb.cluster.server"] = legacy_server
         state.setdefault("containers", {})[name] = {
             "running": running, "exit_code": exit_code, "started_at": STARTED,
             "labels": labels, "logs": list(logs)}
@@ -707,7 +746,9 @@ def launch_argv(*, rank: int, gen: int, seqs: int, ctx: int, models_dir: Path | 
         "--tmpfs", AUTOTUNE_TMPFS, "-e", f"VLLM_FLASHINFER_AUTOTUNE_CACHE_DIR={AUTOTUNE_DIR}"]
     choice = [] if model_choice is None else ["--label", f"lb.cluster.model_choice={model_choice}"]
     argv = ["run", "-d", "--restart", "no", "--name", NAME,
-            "--label", f"lb.cluster.gen={gen}", "--label", f"lb.cluster.rank={rank}", *choice,
+            "--label", f"lb.cluster.gen={gen}", "--label", f"lb.cluster.rank={rank}",
+            "--label", f"catflops.fleet={FLEET_ID}", "--label", f"catflops.box={BOX_ID}",
+            "--label", "catflops.role=rank", "--label", f"catflops.server={SERVER}", *choice,
             "--gpus", "all", "--ipc=host", "--network", "host", "--cap-add", "SYS_PTRACE",
             "--device", "/dev/infiniband",
             "--cap-add", "IPC_LOCK", "--ulimit", "memlock=-1:-1",
@@ -734,6 +775,24 @@ def launch_argv(*, rank: int, gen: int, seqs: int, ctx: int, models_dir: Path | 
 
 
 # ── the script itself ─────────────────────────────────────────────────────────
+
+#: Modules a fake box tool may import: each fake runs as its own process, many times per tp-rank call.
+FAKE_IMPORTS = {"hashlib", "json", "os", "subprocess", "sys", "time", "pathlib"}
+
+
+def test_every_fake_box_tool_starts_cheap():
+    """The fake docker/mountpoint/systemctl/curl/ssh/nvidia-smi are Python processes tp-rank starts many times per
+    call, each under tp-rank's own probe timeouts (`mounted`: TP_RANK_PROBE_TIMEOUT_S on `mountpoint`). Until
+    2026-12-03 every one of them carried an unused `from unittest import mock` (copied from this module's header):
+    ~160 ms a start instead of ~17 ms. Under a loaded xdist run a `heal` then saw a mounted share's probe time out,
+    called it missing and reported it `remounted` (test_a_mount_that_cannot_come_back_…, flaky). A fake imports only
+    what it uses, from this short list."""
+    for name, source in ((n, v) for n, v in globals().items() if n.startswith("FAKE_") and isinstance(v, str)):
+        if not source.startswith("#!/usr/bin/env python3"):
+            continue
+        imported = set(re.findall(r"^(?:from|import) ([a-z_.]+)", source, re.M))
+        assert {m.split(".")[0] for m in imported} <= FAKE_IMPORTS, (name, imported - FAKE_IMPORTS)
+
 
 def test_tp_rank_is_a_bash_script_that_never_evals_and_acts_only_on_its_last_line():
     text = TP_RANK.read_text()
@@ -839,7 +898,7 @@ def test_status_reports_a_running_rank_with_its_generation_and_no_exit_code(box_
     box_a.seed(gen=7)
     assert reply(box_a.run("status"))["rank"] == {"present": True, "running": True, "gen": 7,
                                                   "exit_code": None, "started_at": STARTED,
-                                                  "model_choice": None, "exit_reason": ""}
+                                                  "model_choice": None, "server": None, "exit_reason": ""}
 
 
 def test_status_reports_an_exited_rank_with_its_exit_code(box_a):
@@ -849,7 +908,7 @@ def test_status_reports_an_exited_rank_with_its_exit_code(box_a):
     # planner's line is the one it has always been.
     assert reply(box_a.run("status"))["rank"] == {"present": True, "running": False, "gen": 7,
                                                   "exit_code": 137, "started_at": STARTED,
-                                                  "model_choice": None, "exit_reason": ""}
+                                                  "model_choice": None, "server": None, "exit_reason": ""}
 
 
 def test_status_reports_the_model_choice_a_rank_was_launched_with(box_a):
@@ -859,6 +918,116 @@ def test_status_reports_the_model_choice_a_rank_was_launched_with(box_a):
     assert reply(box_a.run("status"))["rank"]["model_choice"] == DENSE
     box_a.seed(gen=7, model_choice="Not A Choice")                 # not one of ours: no choice at all
     assert reply(box_a.run("status"))["rank"]["model_choice"] is None
+
+
+# ── which server a rank belongs to: the catflops.server label (S9's lb.cluster.server unread) ───────────────
+# One container name serves every ssh server (the boxes' GPU guard allows only it), so the rank carries the fleet name
+# of the server that launched it. The LB reads it to act only on its own ranks (vllm_lb/cluster.py `owned_rank`), and
+# tp-rank itself refuses to replace, stop or remove a rank labelled with another server's name.
+
+def test_status_reports_the_server_a_rank_was_launched_for(box_a):
+    box_a.seed(gen=7, server="alt")
+    assert reply(box_a.run("status"))["rank"]["server"] == "alt"
+    box_a.seed(gen=7)                                              # launched before the label: null, never a guess
+    assert reply(box_a.run("status"))["rank"]["server"] is None
+    box_a.seed(gen=7, server="no spaces; ever")                    # not a server name: no server at all
+    assert reply(box_a.run("status"))["rank"]["server"] is None
+
+
+def test_a_rank_carrying_only_the_s9_label_is_a_rank_of_no_server(box_a):
+    """S9's lb.cluster.server is no longer read (the first deploy restarts every server, relabelling its ranks): a rank
+    carrying only it reports no server, like a rank with no label at all, and `status` names no label key."""
+    box_a.seed(gen=7, legacy_server="alt")
+    rank = reply(box_a.run("status"))["rank"]
+    assert rank["server"] is None and "server_label" not in rank, rank
+    box_a.seed(gen=7, server="pair", legacy_server="alt")              # catflops.server alone decides
+    assert reply(box_a.run("status"))["rank"]["server"] == "pair"
+    box_a.seed(gen=7, legacy_server="alt")
+    proc = box_a.run("down")
+    assert proc.returncode == 0 and reply(proc)["removed"] is True, \
+        "unlabelled to tp-rank: not refused as server alt's — the LB decides whose it is (cluster.owned_rank)"
+
+
+def test_up_labels_the_rank_with_the_fleets_label_set(box_a):
+    proc = box_a.run("up", "0", "7", "8", "65536")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    run = last_run(box_a)
+    assert run[run.index("lb.cluster.rank=0") + 1:][:8] == [
+        "--label", f"catflops.fleet={FLEET_ID}", "--label", f"catflops.box={BOX_ID}", "--label", "catflops.role=rank",
+        "--label", "catflops.server=pair"]
+    assert not [x for x in run if x.startswith("lb.cluster.server=")], "the S9 label is never written"
+
+
+@pytest.mark.parametrize("identity, why", [
+    (None, "has no box identity"),
+    ('{"fleet": "0123456789abcdef", "box": "1111111111111111"}\n', "this host is box 1111111111111111"),
+    ('{"fleet": "2222222222222222", "box": "fedcba9876543210"}\n', "of fleet 2222222222222222"),
+    ("garbage\n", "is not a box identity"),
+])
+def test_up_on_a_host_whose_identity_is_not_the_box_asked_for_is_refused_before_docker(box_a, identity, why):
+    """The connection may reach another machine (an ssh change): its identity file decides, and a rank is never labelled
+    there as the box the gateway meant. Refused (2) — the same on every retry — naming both."""
+    path = box_a.home / ".catflops" / "box.json"
+    if identity is None:
+        path.unlink()
+    else:
+        path.write_text(identity)
+    proc = box_a.run("up", "0", "7", "8", "65536")
+    assert proc.returncode == 2 and why in reply(proc)["error"], proc.stdout
+    assert box_a.calls() == []
+
+
+def test_up_without_the_fleet_and_box_ids_is_refused_before_docker(box_a):
+    env = box_a.env()
+    env.pop("CLUSTER_BOX_ID")
+    proc = box_a.finish(_start_with_env(box_a, env, "up", "0", "7", "8", "65536", config={"CLUSTER_HOST_IP": "192.0.2.201"}))
+    assert proc.returncode == 1 and "CLUSTER_BOX_ID" in reply(proc)["error"], proc.stdout
+    assert box_a.calls() == []
+
+
+def test_up_without_its_server_is_refused_before_docker(box_a):
+    proc = box_a.run("up", "0", "7", "8", "65536", config={"CLUSTER_HOST_IP": "192.0.2.201", "CLUSTER_SERVER": ""})
+    assert proc.returncode == 1 and "CLUSTER_SERVER" in reply(proc)["error"], proc.stdout
+    assert box_a.calls() == []
+
+
+@pytest.mark.parametrize("argv", [("up", "0", "7", "8", "65536"), ("halt",), ("down",)])
+def test_a_call_with_no_server_at_all_is_refused_in_json_never_a_shell_error(box_a, argv):
+    """UNSET, not merely empty — an operator running tp-rank by hand, or an LB from before the label: `set -u` must not
+    turn the refusal's own message into bash's `CLUSTER_SERVER: unbound variable` (QA, 2026-12-03)."""
+    box_a.seed(gen=3, server=SERVER)
+    env = box_a.env()
+    env.pop("CLUSTER_SERVER")
+    proc = box_a.finish(_start_with_env(box_a, env, *argv, config={"CLUSTER_HOST_IP": "192.0.2.201"}))
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert reply(proc)["error"].startswith("CLUSTER_SERVER must be the fleet name of the server this call is for"), \
+        (proc.stdout, proc.stderr)
+    assert "unbound variable" not in proc.stderr
+    assert not [c for c in box_a.calls() if c and c[0] in ("rm", "run", "stop")]
+    assert box_a.containers()[NAME]["running"] is True
+
+
+def test_up_over_another_servers_rank_is_refused_and_touches_nothing(box_a):
+    box_a.seed(gen=3, server="alt")
+    proc = box_a.run("up", "0", "7", "8", "65536")
+    assert proc.returncode == 2 and "alt" in reply(proc)["error"], proc.stdout
+    assert not [c for c in box_a.calls() if c and c[0] in ("rm", "run", "stop")], box_a.calls()
+    assert box_a.containers()[NAME]["labels"]["catflops.server"] == "alt"
+
+
+@pytest.mark.parametrize("verb", ["down", "halt"])
+def test_down_and_halt_of_another_servers_rank_are_refused(box_a, verb):
+    box_a.seed(gen=3, server="alt")
+    proc = box_a.run(verb)
+    assert proc.returncode == 2 and "alt" in reply(proc)["error"], proc.stdout
+    assert NAME in box_a.containers() and box_a.containers()[NAME]["running"] is True
+
+
+@pytest.mark.parametrize("server", [SERVER, None])
+def test_down_of_its_own_or_an_unlabeled_rank_removes_it(box_a, server):
+    """An unlabeled rank (launched before the label) is the LB's to judge — it downs one only when it owns it."""
+    box_a.seed(gen=3, server=server)
+    assert reply(box_a.run("down")) == {"ok": True, "removed": True}
 
 
 def test_a_rank_container_without_our_generation_label_has_no_generation(box_a):
@@ -918,7 +1087,9 @@ def test_up_rank_0_launches_the_head_with_the_exact_flags(box_a):
     assert run[run.index("--restart") + 1] == "no" and run[run.index("--name") + 1] == NAME
     assert reply(proc) == {"ok": True, "action": "started",
                            "container": hashlib.sha256(json.dumps(run).encode()).hexdigest()[:12]}
-    assert box_a.containers()[NAME]["labels"] == {"lb.cluster.gen": "7", "lb.cluster.rank": "0"}
+    assert box_a.containers()[NAME]["labels"] == {"lb.cluster.gen": "7", "lb.cluster.rank": "0",
+                                                  "catflops.fleet": FLEET_ID, "catflops.box": BOX_ID,
+                                                  "catflops.role": "rank", "catflops.server": SERVER}
 
 
 def test_an_image_that_declares_io_uring_launches_without_dockers_seccomp_filter(box_a):
@@ -1080,6 +1251,51 @@ def test_an_armed_up_refuses_without_a_ram_usable_fraction(box_a, fraction):
     assert proc.returncode == 2, (proc.stdout, proc.stderr)
     assert "CLUSTER_RAM_USABLE_FRACTION" in proc.stdout + proc.stderr
     assert NAME not in box_a.containers()
+
+
+def test_the_fake_boxs_state_is_replaced_whole_by_every_writer(box_a):
+    """docker-state.json has several writers at once — the test, and the fake docker a live memory guard runs
+    (`docker kill`) — and readers beside them (`guarded`'s teardown, the guard's next poll). A writer that truncates
+    and rewrites the file in place leaves it EMPTY for a moment, and a reader in that moment dies of a
+    JSONDecodeError on '' (seen once in CI in `guarded`). So every writer replaces the file in one rename: a new
+    inode each time, and nothing left beside it."""
+    state = box_a.root / "docker-state.json"
+    env = {**os.environ, "PATH": f"{box_a.root / 'bin'}:{os.environ['PATH']}"}
+    writers = {
+        "the test's own save": lambda: box_a.seed(),
+        "docker kill": lambda: subprocess.run(["docker", "kill", "-s", "SIGKILL", NAME], env=env, check=True, capture_output=True),
+        "docker rm -f": lambda: subprocess.run(["docker", "rm", "-f", NAME], env=env, check=True, capture_output=True),
+        "systemctl restart": lambda: subprocess.run(["systemctl", "--user", "restart", "a.service"], env=env, check=True,
+                                                    capture_output=True),
+    }
+    box_a.seed()
+    for who, write in writers.items():
+        # the old file is kept open: its inode cannot be handed to the new one, so a rename always shows
+        with state.open() as held:
+            before = os.fstat(held.fileno()).st_ino
+            write()
+            assert state.stat().st_ino != before, f"{who} rewrote the state in place: a reader can see it empty"
+        json.loads(state.read_text())
+    assert [p.name for p in box_a.root.glob("docker-state.json*")] == ["docker-state.json"], "no temp file left"
+
+
+def test_a_reader_beside_a_writer_never_sees_half_a_state(box_a):
+    """The interleaving itself, forced: one thread saves a large state over and over while this one reads it."""
+    box_a._save({**box_a._state(), "pad": "x" * 2_000_000})
+    big = box_a._state()
+    stop = threading.Event()
+
+    def write():
+        while not stop.is_set():
+            box_a._save(big)
+    writer = threading.Thread(target=write)
+    writer.start()
+    try:
+        for _ in range(300):
+            assert box_a._state()["pad"] == big["pad"]
+    finally:
+        stop.set()
+        writer.join()
 
 
 def test_the_guard_kills_under_the_floor_the_fraction_leaves(guarded):
@@ -1717,6 +1933,8 @@ def test_up_labels_the_rank_with_the_model_choice_it_was_given(box_a):
     assert last_run(box_a) == launch_argv(mfu_patch_dir=mfu_of(box_a), rank=0, gen=7, seqs=16, ctx=262144, models_dir=box_a.models,
                                           cache_dir=cache_of(box_a.home), model_choice=FLASH)
     assert box_a.containers()[NAME]["labels"] == {"lb.cluster.gen": "7", "lb.cluster.rank": "0",
+                                                  "catflops.fleet": FLEET_ID, "catflops.box": BOX_ID,
+                                                  "catflops.role": "rank", "catflops.server": SERVER,
                                                   "lb.cluster.model_choice": FLASH}
     assert reply(box_a.run("status"))["rank"]["model_choice"] == FLASH
 
@@ -2087,7 +2305,7 @@ def container_bin(box_a, **tools: str) -> Path:
 def scheduler(title: str = "sglang::scheduler_TP0") -> subprocess.Popen:
     """A process by the title SGLang's scheduler gives itself (setproctitle rewrites /proc/<pid>/cmdline)."""
     proc = subprocess.Popen(["bash", "-c", f"exec -a {title} sleep 30"])
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + HUNG_S
     while time.monotonic() < deadline:
         try:
             if Path(f"/proc/{proc.pid}/cmdline").read_bytes().startswith(title.encode()):
@@ -2288,10 +2506,20 @@ def test_executor_argv_pins_the_key_and_host_keys_and_reuses_one_connection(ssh)
                             "-o", f"UserKnownHostsFile={ssh.known_hosts}", "-o", "ConnectTimeout=5",
                             "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
                             "-o", "ControlMaster=auto", "-o", f"ControlPath={ssh.root}/cm-%C",
-                            "-o", "ControlPersist=120", TARGET,
+                            "-o", "ControlPersist=120", "--", TARGET,
                             "env CLUSTER_PORT=8100 CLUSTER_MASTER_ADDR=192.0.2.201 "
                             "CLUSTER_HOST_IP=192.0.2.201 bash -s -- status"]]
     assert inspect.signature(type(ex)).parameters["control_dir"].default == "/tmp"
+
+
+def test_the_target_follows_a_double_dash_so_ssh_never_reads_it_as_an_option():
+    """A box's ssh word reaches ssh after `--`: even a `-oProxyCommand=…` the loader somehow let through is then a
+    host name ssh fails to resolve, never an option it obeys. The options alone (what build.sh is given as BOX_SSH,
+    and appends its own `--` to) hold no `--`."""
+    from vllm_lb.cluster_exec import ssh_argv, ssh_options
+    argv = ssh_argv("ssh", "/k", "/kh", "/c", "-oProxyCommand=x@y", "true")
+    assert argv[-3:] == ["--", "-oProxyCommand=x@y", "true"]
+    assert argv[:-3] == ssh_options("ssh", "/k", "/kh", "/c") and "--" not in argv[:-3]
 
 
 def test_executor_sends_the_script_on_stdin_so_nothing_is_installed_on_a_box_a(box_a, ssh):
@@ -2355,7 +2583,7 @@ def test_executor_status_parses_the_real_scripts_reply(box_a, ssh):
     ex, host = ssh.executor()
     st = ex.status(host)
     assert st == {"rank": {"present": True, "running": True, "gen": 7, "exit_code": None,
-                           "started_at": STARTED, "model_choice": None, "exit_reason": ""},
+                           "started_at": STARTED, "model_choice": None, "server": None, "exit_reason": ""},
                   "broker_vllm_running": False, "mem_available_gib": 111.6, "port": 8100, "boot_at": BOOTED,
                   "mem_total_gib": 116.1,
                   # L8: what this box's own ollama still holds — null here, nothing is listening on
@@ -2571,6 +2799,20 @@ def test_executor_status_refuses_a_reply_that_is_not_a_status(ssh):
         ssh.set(mode="reply", reply=junk)
         assert ex.status(host) is None, junk
         assert ex.last_error["box-a"], junk
+
+
+def test_executor_status_refuses_a_rank_server_that_is_not_a_name(box_a, ssh):
+    """The rank's `server` (its catflops.server label, tp-rank prints a string or null) is read as the planner reads
+    it: anything else — a number, a list — is no status at all, never a server compared against a fleet name."""
+    good = json.loads(box_a.run("status").stdout)
+    ex, host = ssh.executor()
+    for bad in (7, ["pair"], {"name": "pair"}):
+        reply_ = {**good, "rank": {**good["rank"], "server": bad}}
+        ssh.set(mode="reply", reply=json.dumps(reply_) + "\n")
+        assert ex.status(host) is None, bad
+        assert ex.last_error["box-a"], bad
+    ssh.set(mode="reply", reply=json.dumps({**good, "rank": {**good["rank"], "server": "pair"}}) + "\n")
+    assert ex.status(host)["rank"]["server"] == "pair", "a name is a status"
 
 
 def test_executor_status_reads_its_line_past_login_shell_noise(box_a, ssh):
@@ -2981,11 +3223,15 @@ def test_an_sglang_start_asks_for_the_mfu_counters_the_compute_and_bandwidth_til
 def _flash_and_dense():
     """Flash-Next, and the dense model with its drafter taken away: a LaunchProfile with NO speculative decoding.
     The shipped catalog has none any more — NVIDIA's 27B build carries its MTP head — and what a launch does
-    for a model without a drafter still has to hold."""
+    for a model without a drafter still has to hold. Nor does it state a prefill budget or a depth: since the recipe
+    targets (2026-12-03) the shipped row states both, and what a launch does for a row with no budget of its own — the
+    box's travels — still has to hold too."""
     from vllm_lb.catalog import ModelCatalog, document
     doc = document()
-    next(m for m in doc["models"] if m["id"] == DENSE)["launch"]["cluster"].update(speculative_config=None,
-                                                                                 mtp_prefix="")
+    cluster = next(m for m in doc["models"] if m["id"] == DENSE)["launch"]["cluster"]
+    cluster.update(speculative_config=None, mtp_prefix="",
+                   tuned={k: v for k, v in cluster["tuned"].items()
+                          if k not in ("max_num_batched_tokens", "num_speculative_tokens")})
     catalog = ModelCatalog.from_dict(doc)
     return catalog.get(FLASH), catalog.get(DENSE)
 
@@ -3278,6 +3524,73 @@ def test_an_up_without_a_prefill_budget_is_refused_by_name(box_a):
     cfg = {**LIVE_BOX_ENV, "CLUSTER_HOST_IP": "192.0.2.201", "CLUSTER_MAX_NUM_BATCHED_TOKENS": ""}
     proc = box_a.run("up", "0", "7", "8", "262144", "qwen3.8-flash-next-hibrid48", config=cfg)
     assert proc.returncode == 1 and "CLUSTER_MAX_NUM_BATCHED_TOKENS must be set" in proc.stdout, proc.stdout
+
+
+def _tensorfold_up(box_a, *, budget: str | None):
+    """`up` of the native TensorFold row as the LB sends it, with the box's budget `budget` (None: not sent at all)."""
+    from tests.test_tensorfold_engine import FABRIC, NATIVE, place, spec
+    from vllm_lb.cluster_exec import launch_env
+    s = spec(NATIVE)
+    models = place(box_a, s)
+    cfg = {**LIVE_BOX_ENV, **FABRIC, **launch_env(s), "CLUSTER_MODELS_DIRS": str(models),
+           "CLUSTER_HOST_IP": "192.0.2.201"}
+    cfg.pop("CLUSTER_MAX_NUM_BATCHED_TOKENS", None)
+    env = box_a.env()
+    env.pop("CLUSTER_MAX_NUM_BATCHED_TOKENS")
+    if budget is not None:
+        cfg["CLUSTER_MAX_NUM_BATCHED_TOKENS"] = budget
+    return box_a.finish(_start_with_env(box_a, env, "up", "0", "303", "16", "131072", NATIVE, config=cfg))
+
+
+def _start_with_env(box_a, env: dict, *argv: str, config: dict):
+    """`FakeBox.start` with the box's own environment replaced by `env` — to send a launch with a setting UNSET, not
+    merely empty (the LB's env for an engine that refuses the budget carries no such key at all)."""
+    full = {**env, **config}
+    full.setdefault("CLUSTER_MODELS_DIRS", "")
+    proc = subprocess.Popen(["bash", "-s", "--", *argv], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, env=full, cwd=box_a.home)
+    proc.stdin.write(TP_RANK.read_bytes())
+    proc.stdin.close()
+    proc.stdin = None
+    return proc
+
+
+def test_a_tensorfold_up_with_no_prefill_budget_passes_the_launch_checks(box_a):
+    """TensorFold chooses its own prompt chunk (catalog.ENGINE_REFUSES), so the LB sends no budget for a server that
+    runs only TensorFold — and tp-rank must not refuse the launch for the missing number nothing would read."""
+    proc = _tensorfold_up(box_a, budget=None)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    run = last_run(box_a)
+    assert "tensorfold-native" in run and "--max-num-batched-tokens" not in run
+
+
+def test_a_tensorfold_up_carrying_a_budget_ignores_it(box_a):
+    """A server offering vLLM and TensorFold rows sends its budget on every call: a TensorFold rank launches without it."""
+    proc = _tensorfold_up(box_a, budget="8192")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "8192" not in last_run(box_a)
+
+
+def test_a_vllm_up_with_the_budget_unset_still_fails_naming_it(box_a):
+    """vLLM takes the budget: unset (not merely empty) is refused by name, as it always was."""
+    FakeBox.place_checkpoint(box_a.home / "models", name="Qwen3.8-Flash-Next-hibrid48")
+    env = box_a.env()
+    env.pop("CLUSTER_MAX_NUM_BATCHED_TOKENS")
+    cfg = {**LIVE_BOX_ENV, "CLUSTER_HOST_IP": "192.0.2.201"}
+    cfg.pop("CLUSTER_MAX_NUM_BATCHED_TOKENS")
+    cfg["CLUSTER_MODELS_DIRS"] = ":".join(f"{root}/qwen38-flash-next-cluster" for root in (f"{box_a.home}/models",))
+    proc = box_a.finish(_start_with_env(box_a, env, "up", "0", "7", "8", "262144", "qwen3.8-flash-next-hibrid48",
+                                        config=cfg))
+    assert proc.returncode == 1 and "CLUSTER_MAX_NUM_BATCHED_TOKENS must be set" in proc.stdout, proc.stdout
+
+
+def test_tp_ranks_engines_that_take_no_budget_are_the_catalogs():
+    """One rule, two places that must agree: tp-rank's list of engines it sends no budget to is exactly the engines
+    `catalog.ENGINE_REFUSES` says refuse `max_num_batched_tokens`."""
+    from vllm_lb.catalog import ENGINE_REFUSES
+    m = re.search(r"^readonly BUDGET_FREE_ENGINES=' ([a-z ]+) '$", TP_RANK.read_text(), re.M)
+    assert m, "tp-rank names the engines that take no prefill budget"
+    assert set(m.group(1).split()) == {e for e, r in ENGINE_REFUSES.items() if "max_num_batched_tokens" in r}
 
 
 @pytest.mark.parametrize("missing", ["CLUSTER_GPU_MEMORY_UTILIZATION", "CLUSTER_KV_CACHE_MEMORY"])

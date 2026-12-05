@@ -241,7 +241,7 @@ def test_an_explicit_http_0_9_relay_gets_its_status_line_and_the_backends_header
     proxy.hub.backend_for(box.url).live = True
     proxy.hub.set_leases([Lease(lease_id="r", job_id="j", created_at=0, status=LEASE_RUNNING,
                                 host_label=box.host_label, box=box.box)])
-    body = b'{"model": "qwen3.8:latest", "max_tokens": 1}'
+    body = b'{"model": "a-name-nothing-knows", "max_tokens": 1}'
     request = (b"POST /v1/messages HTTP/0.9\r\n" + host(proxy) + b"Content-Type: application/json\r\nContent-Length: "
                + str(len(body)).encode() + b"\r\n\r\n" + body)
     status, headers = head_of(raw(proxy, request))

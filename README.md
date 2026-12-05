@@ -10,7 +10,7 @@
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](#quickstart)
 [![Docker](https://img.shields.io/badge/docker-compose%20v2-2496ED.svg)](#quickstart)
 [![Status: beta](https://img.shields.io/badge/status-1.0.0--beta-orange.svg)](CHANGELOG.md)
-[![Agent friendly](https://img.shields.io/badge/🤖%20agent-friendly-8A2BE2.svg)](#hand-it-to-a-coding-agent)
+[![Agent friendly](https://img.shields.io/badge/🤖%20agent-friendly-8A2BE2.svg)](#set-it-up-with-an-agent)
 
 [Quickstart](#quickstart) · [How it works](#how-it-works) · [Docs](#documentation) · [License](#license)
 
@@ -67,12 +67,14 @@ Your own template — the format, the element ids, and the rules for vibe coding
 
 - [Quickstart](#quickstart)
 - [How it works](#how-it-works)
+- [Servers, load balancers and networks](#servers-load-balancers-and-networks): diagrams
+- [Recipes](#recipes): the directory, its blocks, a run, the standard
 - [The services](#the-services)
 - [Configuration](#configuration)
 - [The tensor-parallel pair](#the-tensor-parallel-pair)
 - [broker_parrot is opt-in](#broker_parrot-is-opt-in--lb_broker_enabled)
 - [Security model](#security-model--read-before-you-expose-anything)
-- [Hand it to a coding agent](#hand-it-to-a-coding-agent): the setup wizard, `SETUP.md`
+- [Set it up with an agent](#set-it-up-with-an-agent): one prompt, the reference `SETUP.md`
 - [Tests](#tests) · [Documentation](#documentation) · [Contributing](#contributing) · [License](#license)
 
 ---
@@ -88,7 +90,7 @@ cp lb/.env.example lb/.env && chmod 600 lb/.env
 # in lb/.env:
 #   SEARXNG_SECRET=<openssl rand -hex 32>                      (required)
 #   LB_ALLOWED_HOSTS=loopback      (required: the names it answers to beyond 127.0.0.1:8010 — lb/.env.example)
-cp lb/fleet.example.yml lb/fleet.yml       # your boxes, their cards, the cluster and classic servers (YAML)
+mkdir -p lb/fleet && cp lb/fleet.example.yml lb/fleet/fleet.yml   # your boxes, their cards, the cluster and classic servers (YAML)
 cd lb && docker compose up -d --build --wait
 curl -s http://127.0.0.1:8010/lb/status | head -c 400; echo
 ```
@@ -113,7 +115,7 @@ Claude Code, the OpenAI and Anthropic SDKs, `curl`, or a web chat of your own po
 - **The panel's feed.** `/lb/stream` is the same status as Server-Sent Events: the document whole once, then
   after every control tick (1 s) only what changed. The panel follows it; behind nginx it needs no extra config
   (the reply carries `X-Accel-Buffering: no`).
-- **The pair.** One switch on the panel (or `POST /lb/cluster`) runs a model tensor-parallel across two boxes.
+- **The pair.** One switch on the panel (or `POST /lb/servers/<name>`) runs a model tensor-parallel across two boxes.
   The gateway picks the model from its library (`lb/vllm_lb/library`: models, recipes, measurements), RESOLVES
   it on the cluster's cards — engine × accelerator × platform → image, or a refusal naming the missing piece —
   asks each box whether it HAS the checkpoint (`checkpoints` in the fleet file), estimates the per-box memory
@@ -180,7 +182,7 @@ cluster.first_start_settings: {pair: {"max_num_seqs": 12, "max_model_len": 13107
 cluster.kv_cache_dtypes: {pair: ["fp8_e4m3"]}    # unanswered
 ```
 
-You confirm or edit each; the sheet then renders plain settings into `lb/fleet.yml` (a node's launch block, a pair's
+You confirm or edit each; the sheet then renders plain settings into `lb/fleet/fleet.yml` (a node's launch block, a pair's
 choices and KV dtypes) and the pair's first Start. A fleet file naming a blueprint is refused at boot.
 
 ### Engines
@@ -202,10 +204,135 @@ choices and KV dtypes) and the pair's first Start. A fleet file naming a bluepri
 | `terminal` | Terminal | green-phosphor CRT terminal; one dark appearance |
 
 - **Style menu** in the panel header: each browser picks its own, kept in its `localStorage` only.
-- **Deployment default**: `lb/fleet.yml` `panel: {style: <key>}` (required). It is shown to every browser that has
+- **Deployment default**: `lb/fleet/fleet.yml` `panel: {style: <key>}` (required). It is shown to every browser that has
   not picked one, applied before first paint, and tagged `default` in the menu.
   The examples and the setup wizard ship `glass`.
 - Adding a style, the token list, the tests that gate it: [docs/guides/panel-styles.md](docs/guides/panel-styles.md).
+
+## Servers, load balancers and networks
+
+How a request reaches a GPU, what starts each server, and which address and port carries what. Every key is in
+`lb/fleet.example.yml`; the routing rules are `lb/vllm_lb/load_balancers.py`.
+The diagrams here and in [Recipes](#recipes) are drawn by `docs/images/fleet_diagrams.py`: change a diagram there, then run
+`python3 docs/images/fleet_diagrams.py` (`deploy/tests/test_fleet_diagrams.py` fails on a hand-edited SVG).
+
+### Request path
+
+![catflops_fleet request path: a client reaches the gateway on one port, directly or through your optional edge; the request's path picks the task, the task's load balancers pick a server, the server is a URL on a box](docs/images/fleet-request-path.svg)
+
+### Who answers a request
+
+![Who answers a request, in the order the gateway checks: 1 a model served now by a live attached server of the task goes to every server serving it on any load balancer (translated for a server with translate: anthropic_messages, 400 protocol_not_served when none answers the path); 2 a live server running an unknown variant of it, or 3 an exact turn, is 400 model_not_served; 4 a name a load balancer claims walks that load balancer's loose list; 5 a model the fleet knows but nobody serves is 400 model_not_served naming what would make it answer, never sent loose; 6 an unknown name or no model walks the task's default load balancer's loose list, or is 400 model_required without one. The loose walk takes the first entry with a ready server; the choice prefers the shallowest queue, and a connect failure before delivery penalises the backend and tries the next](docs/images/fleet-who-answers.svg)
+
+- **Replicas.** Servers declaring one model (`<id>[@variant]`) answer as one: a loose entry brings in every attached
+  server declaring the same model; a named request reaches all of them.
+- **Failover** only before the response headers; after that a failure ends the stream (no request is sent twice).
+  A backend answering 5xx 3 times in a row is penalised too; a penalty lapses by itself.
+- **No fallback.** A model the fleet knows but nobody serves is refused, never walked loose: another model
+  answering under its name would be a substitution. A server outside the matched set or the loose list is never used.
+
+### Servers and what starts them
+
+![What starts each server: on the gateway host the gateway writes a node's intent into lb/state and the host's node applier runs a declared local node; control ssh starts a two-box tensor-parallel pair with lb/cluster/tp-rank over ssh, the head answering on the group's api_port; a one-box recipe server is control local, applied by the gateway with the same applier pass over the box's ssh, on its port in node_ports; control broker is a classic server broker_parrot starts on demand, which the gateway only routes while it holds a lease](docs/images/fleet-controls.svg)
+
+| control | who starts it | where | model from |
+|---|---|---|---|
+| `ssh` | the gateway, `lb/cluster/tp-rank` over ssh, one rank per box | a box group of two (TP across hosts) | the panel's Start, or the server's `recipe` + `target` |
+| `local` (declared) | the host's node applier, from the intent the gateway writes | the gateway's host | the fleet's `model` + `launch` |
+| `local` (recipe, one box) | the gateway, the applier's same pass over the box's ssh | one box, on its `port` in `node_ports` | `recipe` + `target` |
+| `broker` | broker_parrot, on demand; the gateway leases it | one per box | the broker's |
+| `none` | its own deployment | anywhere | the fleet's `model` |
+
+### Running a recipe
+
+Pick, placement, provisioning and launch: [Recipes](#recipes).
+
+### Networks and ports
+
+![Networks and ports, example addresses: the gateway host runs the gateway on 127.0.0.1:8010 with SearXNG on :8811, the auth gate on :8017, power on :8016 and the download dir; it dials each box's api_address over the LAN for inference (the head rank on the group's api_port 8100, recipe nodes on node_ports 8200-8209, classic lanes on 8000) and reaches each box over ssh for tp-rank, the applier pass, staging and image sends; power wakes and shuts each box; each box's telemetry sender broadcasts UDP to LB_HW_PORT; the two boxes are joined by a RoCE link on the group's iface between their interconnect addresses, and box-b mounts box-a's models and images store](docs/images/fleet-networks.svg)
+
+| link | from → to | carries |
+|---|---|---|
+| http | gateway → each box's `api_address` | inference: the head rank on the group's `api_port`, recipe nodes on their `port` in `node_ports`, classic lanes on their `url` |
+| ssh | gateway → each box's `ssh` | tp-rank, the applier pass of a recipe node, checkpoint staging, image build and send |
+| WoL · ssh | power → each box | wake and shut down (`power/.env` `POWER_BOXES`) |
+| UDP | each box's telemetry sender → gateway | hardware samples, broadcast to `LB_HW_PORT` |
+| RoCE | box-a ↔ box-b, the group's `iface` | NCCL between the TP ranks, on each box's `interconnect` (198.51.100.1 ↔ .2) |
+| mount | box-b → box-a's drive | one models and images store (`storage`), nothing fetched twice |
+
+Addresses and ports are the example's; each one is a fleet key or an env value, never code.
+
+### The fleet keys behind it
+
+| key | meaning |
+|---|---|
+| `boxes.<b>.api_address` | where the gateway dials a server headed on the box |
+| `boxes.<b>.ssh` | how the gateway reaches the box (ssh servers, recipe nodes, provisioning) |
+| `boxes.<b>.interconnect` | the box's address on its group's link |
+| `boxes.<b>.node_ports` | `{first, last}`: ports a one-box recipe server may take |
+| `boxes.<b>.storage` | `{models, images}` as that box sees them; two boxes naming one drive share one store |
+| `boxes.<b>.cards` | every card: index, hardware type, `serves` |
+| `box_groups.<g>` | boxes joined (head first), `link`, `iface`, `roce`, `api_port`, `ram_usable_fraction` |
+| `gateway.box` | the box the gateway runs on |
+| `load_balancers.<l>` | `task`, `default`, `names` (exact or `prefix*`), `loose` (order, or `refuse`) |
+| `servers.<s>.load_balancer` | the one load balancer it is attached to, or `none` (started, never routed) |
+| `servers.<s>.control` | `ssh` · `local` · `broker` · `none` |
+| `servers.<s>.boxes` | head first; TP = the serving cards of these boxes |
+| `servers.<s>.recipe` / `target` | a library recipe and its `<boxes>x-<type>` target |
+| `servers.<s>.port` | a one-box recipe server's port, inside `node_ports` |
+| `servers.<s>.protocols` | what a one-host server answers (`anthropic_messages`, `openai_chat`, `openai_transcriptions`) |
+| `servers.<s>.translate` | `[anthropic_messages]`: `/v1/messages` translated to the OpenAI chat API it answers |
+| `servers.<s>.reserve` | `false`: share the box with the broker's lane instead of holding it |
+| `checkpoints.<id>` | where each model's files sit under the models roots |
+
+## Recipes
+
+A recipe is how one library model launches, per hardware shape: one directory, `lb/vllm_lb/library/recipes/<model-id>/`
+(or a recipes repository named by `LB_RECIPES_ROOT`). The standard: `docs/design/recipes.md`; the loader:
+`lb/vllm_lb/recipes.py`; the directory check: `lb/vllm_lb/recipe_dirs.py`.
+
+### A recipe directory
+
+![Anatomy of a recipe directory, lb/vllm_lb/library/recipes/<model-id>/: written by hand, recipe.yml (the one file the gateway launches from) and CHANGELOG.md; always generated, never edited, README.md, NOTICE (every checkpoint it fetches and its licence), LICENSE, .gitignore and tests/check.sh; generated when the recipe names an engine build, a Dockerfile layered on that build's image; generated when a one-box target has tested settings, compose/, targets/<t>.env, .env.example and tests/smoke.sh for a standalone run. python -m vllm_lb.recipe_dirs new scaffolds one, render rewrites the generated files from recipe.yml and the library, and check runs the library check and refuses a missing, extra, stale or non-executable file, a symlink or a CHANGELOG without an entry](docs/images/fleet-recipe-anatomy.svg)
+
+### The blocks of recipe.yml
+
+![The blocks of recipe.yml and the libraries each is checked against: model is a library/models.json row (its sources pinned to repo and revision, licences, size, quant, format, architectures, limits) and names the directory; node_engine and launch.cluster / launch.node name an engine build of the image matrix (library/images/<engine>.yml: protocols, formats, architectures, quant formats, links; an image per build, accelerator and platform) and meet the engine's own rules (library/engines); launch.fleet: true says the fleet file runs it; overrides are keyed by accelerator (hardware/accelerators); each targets.<n>x-<type> names a card type (hardware/types: memory for the fit, links, accelerator, platform), boxes and cards per box for the topology (one card, TP within a host, TP across hosts), the links, the variant (a sourced variant of the model), settings for every knob of a Start each with its source, and estimated, which is false only when library/measurements.json covers the shape](docs/images/fleet-recipe-blocks.svg)
+
+### Life of a recipe run
+
+![Life of a recipe run: in the Recipe runner a load balancer's tab offers the recipes of its task, an unlit one greyed with why; placement takes the largest target that fits each box group (boxes, cards, link), names the blockers, the memory it would hold and what must reach the boxes, looks for a hand-staged checkpoint in the box's store, and refuses a box a broker lane holds with 409 box_busy unless the place says share: true, written reserve: false; one POST /lb/servers writes the servers to the fleet file; provisioning asks each box what it holds, downloads on the gateway and stages onto the head, builds or loads the image on the head, stores it and sends it to the other boxes; then the node launches, one box as control local over ssh on a port in node_ports, two boxes as control ssh with tp-rank; it serves on its load balancer, its model named on any load balancer and walked in the loose order](docs/images/fleet-recipe-life.svg)
+
+### The standard, and what refuses it
+
+The library check runs on every test run and at the gateway's boot (`recipes.py · check_library`); `python -m
+vllm_lb.recipe_dirs check` adds the directory checks. Each refusal names the file and the key.
+
+| key or file | validator | refused with |
+|---|---|---|
+| every key of a recipe / a target | `recipes.py · _Reader.keys` | `missing <keys> — every key is stated (null where there is none)` |
+| a key not in the schema | `recipes.py · _Reader.keys` | `unknown key — … takes …` |
+| `model` | `recipes.py · parse`, `recipes.py · check_library` | `is not its directory's name` · `is in no library/models.json row` |
+| `launch` | `recipes.py · parse`, `recipes.py · MOVED_LAUNCH_KEYS` · `recipe_dirs.py · EMPTY_LAUNCH` | `must map serving modes` · `moved to <its home>` · `launch is empty: fill it` |
+| the launch's build | `recipes.py · _check_recipe` | the image matrix lacks it · `build <b> cannot serve <model>` |
+| `targets.<n>x-<type>` | `recipes.py · _target` | `a target's key is <boxes>x-<type>` |
+| `type` | `recipes.py · _check_target` | `no hardware type …` |
+| `boxes` | `recipes.py · _check_target`, `recipes.py · MAX_BOXES` | `tp-rank is two-rank` |
+| `link` | `recipes.py · _check_target` | `null for one box` · `has not run two boxes over it` |
+| weights fit | `recipes.py · _check_target` | `weights are N GiB, more than the … GiB of` the target's cards |
+| the target's image | `recipes.py · _check_target` → `recipes.py · _matrix_problem` | the matrix has no image for the build × accelerator × platform |
+| `variant` | `recipes.py · _check_target` | `is not a sourced variant` |
+| `settings` | `recipes.py · _target`, `recipes.py · CLUSTER_KNOBS`, `recipes.py · NODE_KNOBS` | `is no knob of a …` · `missing … — every knob is stated` |
+| `source` | `recipes.py · _target` | `no source for <knobs>` |
+| `estimated` | `recipes.py · _check_target` | `no measurement … covers` · `is measured on …` |
+| seats, window | `recipes.py · _check_limits` | outside the model's own limits |
+| the standard file set | `recipe_dirs.py · STANDARD_FILES`, `recipe_dirs.py · IMAGE_FILES`, `recipe_dirs.py · STANDALONE_FILES`, `recipe_dirs.py · problems` | `missing — a file of the standard set` |
+| an extra file | `recipe_dirs.py · problems` | `not a file of the standard set — remove it` |
+| a generated file edited | `recipe_dirs.py · problems` | `differs from its render` |
+| a script | `recipe_dirs.py · problems` | `not executable (chmod +x)` |
+| `CHANGELOG.md` | `recipe_dirs.py · problems` | `starts with # Changelog and holds at least one ## entry` |
+| a symlink | `recipe_dirs.py · problems` | `a symlink — a recipe directory holds files, never links` |
+| can it be placed now | `recipes.py · unlit` | not a refusal: the tile is grey, `not available to install yet: …` |
 
 ## The services
 
@@ -225,8 +352,8 @@ gitignored env file; the `.env.example` next to it is the list of what that serv
 | file (copy from its `.env.example`) | read by | what goes in it |
 |---|---|---|
 | `.env` (repo root) | `dashboard/.env` (a symlink, for compose interpolation); the `frpc` client of `power/` | `FRP_SERVER`, `FRP_TOKEN`, `VLLM_SERVERS`, `LB_URL`, `CHAT_MODEL` (the dashboard's) |
-| `lb/.env` | `lb/` | `SEARXNG_SECRET` and `LB_ALLOWED_HOSTS` (required), the `LB_CLUSTER_*` tuning knobs; with the broker on, `LB_BROKER_ENABLED=1`, `COMPOSE_FILE`, `LB_BROKER_CHECKOUT`, `LB_BROKER_NETWORK` and `PG_*` (the broker's Postgres) |
-| `lb/fleet.yml` | `lb/` (mounted read-only, `LB_FLEET`) | WHAT the fleet is: boxes (hostname, label, ssh), every card (nvidia-smi index, hardware type from `lb/vllm_lb/hardware/types/`, serves), the cluster (ranks, url, control), classic servers and the panel's default style (`panel.style`) — validated at start, refused naming the value (`lb/fleet.example.yml`) |
+| `lb/.env` | `lb/` | `SEARXNG_SECRET` and `LB_ALLOWED_HOSTS` (required), the `LB_SERVER_*` tuning knobs; with the broker on, `LB_BROKER_ENABLED=1`, `COMPOSE_FILE`, `LB_BROKER_CHECKOUT`, `LB_BROKER_NETWORK` and `PG_*` (the broker's Postgres) |
+| `lb/fleet/fleet.yml` | `lb/fleet/` (the directory mounted read-write, `LB_FLEET`; the gateway saves board changes to it, old files in `lb/fleet/backups/`; a hand edit is taken live by `POST /lb/fleet/reload` or the gateway's next write — a running server is re-described only once it is off) | WHAT the fleet is: boxes (hostname, label, ssh), every card (nvidia-smi index, hardware type from `lb/vllm_lb/hardware/types/`, serves), the box groups (the boxes connected together, the link stated once), the gateway's box, the servers (boxes, control), classic servers and the panel's default style (`panel.style`) — validated at start, refused naming the value (`lb/fleet.example.yml`) |
 | `power/.env` | `power/` | `POWER_ORIGINS`, `POWER_ALLOWED_HOSTS` (required), `POWER_BOXES`, `POWER_DRY_RUN` |
 | `deploy/*.example.*` | your edge proxy | copy each next to itself without `.example` (gitignored) and fill in your hosts; the `frpc` tunnels read `FRP_SERVER` / `FRP_TOKEN` from the root `.env` |
 
@@ -244,19 +371,20 @@ Setup, once, for two boxes (`box-a`, `box-b`) joined by a direct link:
    (`for ip in <box-a-ip> <box-b-ip>; do ssh-keygen -F $ip -f ~/.ssh/known_hosts | grep -v '^#'; done > lb/cluster-ssh/known_hosts`),
    and authorize it: `ssh-copy-id -i lb/cluster-ssh/id_ed25519.pub <user>@<box-a-ip>` and the same for the other box.
    Nothing is installed on the boxes — `lb/cluster/tp-rank` ships in the LB image and runs over SSH.
-2. **`lb/fleet.yml`:** the two boxes (`hostname`, `label`, `ssh: <user>@<ip>`, one card with `serves: true`)
-   and a cluster with `control: ssh`, `url: http://<box-a-ip>:8100` and both ranks head first with their
-   `interconnect` address (`lb/fleet.example.yml` is exactly this shape); then
+2. **`lb/fleet/fleet.yml`:** the two boxes (`hostname`, `label`, `ssh: <user>@<ip>`, their `interconnect` address on
+   the direct link, the head's `api_address`, one card with `serves: true`), a box group of the two (head first,
+   its `link`, `iface`, RoCE devices, `api_port: 8100`), the `gateway` box, and a server with `control: ssh` and
+   `boxes: [box-a, box-b]` (`lb/fleet.example.yml` is exactly this shape; docs/design/box-groups.md); then
    `docker compose build vllm-lb && docker compose up -d --wait vllm-lb`.
 3. **Use it** from the gateway's panel (or
-   `POST /lb/cluster {"enabled": true, "model_choice": "<catalog id>", "max_num_seqs": 16}`).
+   `POST /lb/servers/<name> {"enabled": true, "model_choice": "<catalog id>", "max_num_seqs": 16}`).
    The switch is the file `lb/state/cluster.json`, so restarts and redeploys resume it — the chosen model
    included. An id the catalog cannot launch in the cluster is a 400 that says what it does have, and changing
    the model while the pair runs is a 409 (stop it first: both ranks would have to reload).
-4. **Before starting**, `GET /lb/cluster/estimate?model_choice=<id>&max_num_seqs=<n>&max_model_len=<n>`
+4. **Before starting**, `GET /lb/servers/<name>/estimate?model_choice=<id>&max_num_seqs=<n>&max_model_len=<n>`
    sizes that selection per box — what it needs, what it leaves, and the warnings — which is what the
    panel shows as you pick. Adding a model is data, no code: its facts in `lb/vllm_lb/library/models.json`
-   (`python -m vllm_lb.model_facts <folder>` reads them), its recipe in `recipes.json`, its measured footprint
+   (`python -m vllm_lb.model_facts <folder>` reads them), its recipe in `library/recipes/<model-id>/recipe.yml` (docs/design/recipes.md), its measured footprint
    in `measurements.json` (keyed engine × accelerator × TP), and its folder in your fleet file's `checkpoints`.
 
 The panel's states: **freeing** (freeing RAM — turns on classic servers ending, memory under the gate) ·
@@ -287,8 +415,8 @@ unleased.
 
 ## Security model — read before you expose anything
 
-* **No authentication is implemented anywhere in this repository.** The gateway (`:8010`) has none of its own. Its control endpoints (`POST /lb/cluster`,
-  `/lb/clusters/<name>`, `/lb/swarm/start`) change what runs on your GPUs, `POST /lb/fidelity/run` puts the frozen
+* **No authentication is implemented anywhere in this repository.** The gateway (`:8010`) has none of its own. Its control endpoints (`POST /lb/servers/<name>`,
+  `/lb/servers/<name>`, `/lb/swarm/start`) change what runs on your GPUs, `POST /lb/fidelity/run` puts the frozen
   fidelity corpus through the loaded model, and `POST /lb/requests/<id>/kill`
   ends a client's request (the front proxy's `X-Vllm-User` names who, in the log). It publishes on
   `127.0.0.1` only; put an authenticating reverse proxy in front before any other machine can reach
@@ -300,8 +428,8 @@ unleased.
   names in `LB_ALLOWED_HOSTS` (required: your proxy's Host, the docker names containers dial, or `loopback`) —
   anything else is 421 — and refuses a write whose `Origin` is none of them (403). The power panel does the same
   with `POWER_ALLOWED_HOSTS`. Each distinct Host is logged once (`[host] first request with Host …`).
-* **Roles, from the front proxy.** A request carrying `X-Vllm-Role: member` (and `X-Vllm-Models: <served names,
-  comma-joined>`) is narrowed by the gateway (`lb/vllm_lb/roles.py`): `/v1/models` lists those models, a turn must
+* **Roles, from the front proxy.** A request carrying `X-Vllm-Role: member` (and `X-Vllm-Models: <served names or
+  refs, comma-joined>`) is narrowed by the gateway (`lb/vllm_lb/roles.py`): `/v1/models` lists those models, a turn must
   name one that is loaded (403 / 503 by name, never routed onto another), `/lb/status` shows only the servers and
   boxes that serve or can load them — no engine address, no error text, nobody else's requests — and every control
   route is 403. `admin`, or no header at all, is unrestricted; any other value is 403. The gateway does not check
@@ -346,42 +474,74 @@ unleased.
   broadcast telemetry for the hardware panel and is display-only. `LB_HW_PORT=0` turns it off.
 * Report a vulnerability privately (see `SECURITY.md`), not in a public issue.
 
-## Hand it to a coding agent
+## Set it up with an agent
 
-The repo is set up for a coding agent such as Claude Code, Cursor or Codex: every service is one Docker
-image whose test suite runs hermetically (no network, no GPU), every deployment value is in a `.env.example`
-or a `fleet.example.yml`, and the publishability guards fail the suite the moment a host name or an address
-is compiled in. `CLAUDE.md` and `AGENTS.md` carry the conventions.
-
-It does not set the fleet up from a guess: `SETUP.md` is the wizard it follows. It asks you every
-deployment choice first (the machines and their cards, the models directory on each, which model each
-cluster loads, context length and concurrency, exposure and the sign-in in front, …) from the question
-library `deploy/setup/questions.yml`, shows you the whole answer sheet (secrets masked) and waits for your
-yes. Then it renders `lb/.env`, `lb/fleet.yml` and the rest with `deploy/setup/render.py`, boots, and
-verifies. Paste this prompt:
+There is no one-shot install command: a fleet is your machines, your cards, your models and your network, and
+nothing here guesses them. Instead the configuration is written down as standards a coding agent (Claude Code,
+Codex, Cursor or any other harness) can learn in minutes and apply to your machines — the fleet file's shape, the
+recipes, every env name — with [`SETUP.md`](SETUP.md) as the reference it follows: what to read, what to ask, what to
+write, how to prove it, and what never to do. Give it this prompt in a checkout of this repository:
 
 ```text
-Set up catflops_fleet (https://github.com/robertziel/catflops_fleet) for me.
-Read SETUP.md and run its wizard: ask me every question it lists before writing
-any file, show me the answer sheet, and wait for my yes.
+Set up catflops_fleet in this checkout for my machines. Learn the configuration from its written standards and
+apply it; never guess a value.
+
+1. Read SETUP.md first: it is the reference for this whole job (its phases, its rules, what never to do). Then read
+   the standards it cites: docs/design/box-groups.md (boxes, box groups, the gateway's box, each box's storage),
+   docs/design/recipes.md (what a model needs and where it can run), lb/fleet.example.yml and its variants
+   (lb/fleet.*.example.yml), and every .env.example (lb/.env.example and each other service's).
+2. Read what you can from the machines I name, read-only: the probes deploy/setup/questions.yml lists. Put each
+   value to me as "proposed: ... - confirm?".
+3. Ask me every question in deploy/setup/questions.yml that the machines did not answer, section by section, in
+   its order, skipping those whose `when` is false. A value I did not give or confirm is never written.
+4. Keep my answers in deploy/setup/answers.yml. Show me the whole sheet (secrets masked) and the files it will
+   write, and wait for my yes.
+5. Write the per-deployment files with deploy/setup/render.py (lb/.env, lb/fleet/fleet.yml and the rest): every
+   one gitignored and never committed; an existing file is replaced only after I approve its --diff.
+6. Prove the result and show me each answer, from lb/ (cd lb):
+   - every ${KEY:?} of the compose file resolves from the rendered lb/.env:
+     docker compose config -q
+   - the fleet file loads as the gateway's boot loads it, in the image compose builds (its build contexts
+     included), on the file compose mounts:
+     docker compose run --rm --build --no-deps vllm-lb sh -c 'python -m vllm_lb.fleet check "$LB_FLEET"'
+   - the gateway comes up healthy:
+     docker compose up -d --build --wait
+   - the gateway sees every box, server and load balancer the fleet names, at the address compose published
+     (LB_ADDR: the gateway's tcp port as the rendered compose file maps it, never a number typed here):
+     LB_ADDR=$(docker compose ps vllm-lb --format '{{range .Publishers}}{{if eq .Protocol "tcp"}}{{.URL}}:{{.PublishedPort}}{{end}}{{end}}')
+     curl -s "http://$LB_ADDR/lb/status"
+   A refusal from any of these goes back into the answers; never edit around it.
 ```
+
+Everything the agent needs is in the repository: every service is one Docker image whose tests run hermetically
+(no network, no GPU), every deployment value is a question in `deploy/setup/questions.yml` (`deploy/tests/test_setup.py`
+fails on a setting without one), and the publishability guards fail the suite the moment a host or an address is
+compiled in. `CLAUDE.md` and `AGENTS.md` carry the conventions for changing the code itself.
 
 ## Tests
 
 Tests run inside each service's own image, hermetically (no network, no GPU):
 
 ```sh
-for s in lb power usage-mcp; do docker build -q -t vllm-$s:dev $s; done
+docker build -q -t vllm-lb:dev --build-context pins=deploy/images --build-context standalone=deploy/standalone lb   # the image pins (recipes.unlit) and the node files (node_remote) ride in
+for s in power usage-mcp; do docker build -q -t vllm-$s:dev $s; done
 docker run --rm -v "$PWD/lb":/app -w /app vllm-lb:dev python -m pytest          # broker tests skip, named
 docker run --rm -v "$PWD/power":/app -w /app vllm-power:dev python -m pytest    # likewise usage-mcp
 docker run --rm -v "$PWD":/repo:ro -w /repo python:3.12-slim python -m unittest discover -s deploy/tests
+docker run --rm -v "$PWD":/repo:ro -w /repo vllm-lb:dev python -m unittest discover -s deploy/tests   # the loader's tests (PyYAML)
 for f in lb/tests/*.node.js; do
   docker run --rm -v "$PWD":/repo:ro -w "/repo/${f%%/*}" node:22-slim node "${f#*/}"; done
 ```
 
-The lb broker tests need a broker_parrot checkout mounted read-only at `/opt/broker_parrot`
-(`-v /path/to/broker_parrot:/opt/broker_parrot:ro`); without it they skip, each saying the engine is not
-importable, and `lb/tests/test_broker_off.py` runs either way. `lb/pytest.ini` runs on every core
+The lb broker tests need broker_parrot's engine mounted read-only at `/opt/broker_parrot`
+(`-v "$PWD/lb/tests/vendor/broker_parrot":/opt/broker_parrot:ro`, the checked-in copy CI uses); without it they skip, each saying the engine is not
+importable, and `lb/tests/test_broker_off.py` runs either way. CI runs them in their own gate,
+`deploy/ci/gates.sh lb-broker` (status `ci/lb-broker`): it mounts the checked-in engine copy (`lb/tests/vendor`, its
+commit pinned in `VENDOR.md`, bumped with `deploy/ci/vendor-broker-engine.sh`) read-only and fails if the copy is
+missing or any test still skips for want of the engine.
+
+CI runs `deploy/ci/gates.sh <gate>` for each of `lb`, `lb-broker`, `power`, `usage-mcp`, `deploy` and `browser`
+(the `Jenkinsfile`), one `ci/<gate>` commit status each; any gate reproduces locally with the same command. `lb/pytest.ini` runs on every core
 (pytest-xdist); add `-n 0` for a serial run.
 
 ## Documentation

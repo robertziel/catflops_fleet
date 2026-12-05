@@ -66,7 +66,7 @@ const SAVED = { model_choice: DENSE, uncensored: true, max_num_seqs: 4, max_mode
   max_num_batched_tokens: 16384, num_speculative_tokens: 3, ple_replicate: null, kv_cache_memory: 40000000000,
   kv_offload_gib: 0, long_prefill_token_threshold: 0, kv_cache_dtype: null };
 const OFF = {
-  configured: true, state: 'off', held: false, models: MODELS, switch: '/lb/clusters/pair', name: 'pair',
+  configured: true, state: 'off', held: false, models: MODELS, switch: '/lb/servers/pair', name: 'pair',
   desired: { mode: 'classic', generation: 3, model_choice: DENSE, max_num_seqs: 6, max_model_len: 262144,
     max_num_batched_tokens: null, num_speculative_tokens: null, ple_replicate: null, kv_cache_memory: null,
     kv_cache_auto: false, kv_offload_gib: 0, long_prefill_token_threshold: 0, uncensored: true, kv_cache_dtype: null },
@@ -176,7 +176,7 @@ const withSaved = (settings, over) => Object.assign({}, OFF, {
   byId('cluster-seqs').value = '8';
   api.renderSavedDefault(c, true);
   // The confirm's title is set by the code that opens it: it names this machine too.
-  api.setStatus({ clusters: { pair: c }, backends: [] });
+  api.setStatus({ servers: { pair: c }, backends: [] });
   api.openDefaultConfirm('save');
   assert.strictEqual(byId('cluster-default-confirm-title').textContent, "Save this as this machine's default?");
   assert.strictEqual(byId('cluster-default-confirm-go').textContent, 'Save as local default');
@@ -219,7 +219,7 @@ const withSaved = (settings, over) => Object.assign({}, OFF, {
 (async () => {
   reset();
   const c = Object.assign({}, OFF, { desired: Object.assign({}, OFF.desired, { model_choice: DFLASH, uncensored: null }) });
-  api.setStatus({ clusters: { pair: c }, backends: [] });
+  api.setStatus({ servers: { pair: c }, backends: [] });
   byId('cluster-model').value = DFLASH;
   byId('cluster-seqs').value = '4';
   byId('cluster-context').value = '131072';

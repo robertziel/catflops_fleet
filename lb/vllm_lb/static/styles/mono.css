@@ -96,7 +96,7 @@
   /* THE LABEL: small, uppercase, tracked, grey — every caption on the panel. */
   & :is(.t-label, .fig span, .cpu-label, .gpu-label, .ring-label, .sat-label, .kpi span, .rq-head > span, .rq-title,
         .cluster-head h2, .section > summary h2, .cn-facts dt, .trail-head, .mp-group-name, .rec-h, .rec-fig > span,
-        .rec-plab, .unused-k, .cs-unit, .cs-var, .cl-control, .est-role, #layout-hidden::before) {
+        .rec-plab, .unused-k, .cs-unit, .cs-var, .est-role, #layout-hidden::before) {
     font-family: var(--label-font); font-weight: var(--label-weight); letter-spacing: var(--label-tracking);
     text-transform: uppercase; color: var(--ink-faint);
   }
@@ -131,7 +131,7 @@
   /* ── cards and bands: one lifted step, a soft line, small corners ─────────────────────────────── */
   & :is(.card, .cluster, .cn-box) { border-radius: var(--radius-card); border-color: var(--line); box-shadow: none; }
   & :is(.tiles3, .tiles4, .tiles5, .tiles6, .ceils) { border-radius: var(--radius-band); border: 1px solid var(--line); }
-  & :is(.alert, .queued .strip, .sat-verdict, .sat-meter, .cluster-box, .cluster-confirm, .cn-snip, .cn-key, .rec-strip, .cl-card, .kpi, .cs-group, .chooser) { border-radius: var(--radius-box); }
+  & :is(.alert, .queued .strip, .sat-verdict, .sat-meter, .cluster-box, .cluster-confirm, .cn-snip, .cn-key, .rec-strip, .lch, .kpi, .cs-group, .chooser) { border-radius: var(--radius-box); }
   & .rec-body { border-radius: 0 0 var(--radius-box) var(--radius-box); }
   & .rec-strip[aria-expanded="true"] { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
   & .machine.selected { border-color: rgba(var(--accent-rgb), .55); box-shadow: none; }
@@ -274,7 +274,7 @@
 
   /* ── names and headings ──────────────────────────────────────────────────────────────────────── */
   & .box-host, .box-kind { font-size: .74rem; color: var(--ink-faint); }
-  & .box-name, .model-badge b, .cl-head h3, .cn-title, .ly-menu-head b, .cp-title { font-weight: 600; letter-spacing: 0; }
+  & .box-name, .model-badge b, .cn-title, .ly-menu-head b, .cp-title { font-weight: 600; letter-spacing: 0; }
   & .cl-links a { font-size: var(--small); text-transform: uppercase; letter-spacing: .06em; text-decoration: none; }
   & .cl-links a:hover { text-decoration: underline; }
   & .sat-verdict { background: var(--panel); }

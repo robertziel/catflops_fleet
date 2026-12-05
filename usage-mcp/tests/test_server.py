@@ -217,6 +217,7 @@ def test_a_real_mcp_client_can_handshake_and_call_every_tool(src: Sources):
         "USAGE_MCP_LB_URL": src.lb_url,
         "USAGE_MCP_STATE_DIR": str(src.state_dir),
         "USAGE_MCP_LIBRARY": str(src.catalog),
+        "USAGE_MCP_RECIPES": str(src.recipes),
         "USAGE_MCP_TIMEOUT_S": "1",
         "PYTHONPATH": os.pathsep.join(sys.path),
     })
