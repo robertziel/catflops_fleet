@@ -96,7 +96,7 @@ def _off_cfg(**over) -> Config:
 def _backend(kind, url, **kw):
     from vllm_lb.state import Backend
     b = Backend(kind=kind, url=url, **kw)
-    b.live, b.served_models = True, ("qwen3.8:latest",)
+    b.live, b.served_models, b.max_model_len = True, ("qwen3.8:latest",), 131072
     return b
 
 

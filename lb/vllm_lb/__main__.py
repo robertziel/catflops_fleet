@@ -218,6 +218,7 @@ def main() -> int:
     health.install(monitor, alerts)
     monitor.start()
     proxy = Proxy(cfg, hub, hw=hw, cluster_switch=switch, perf_recorder=recorder, run=run)
+    monitor.gateway = lambda: {"window_records": proxy.window_records.error}   # judged beside the boxes
     # The parts built from the fleet here that read it again after a live fleet swap (POST /lb/fleet/reload).
     proxy.fleet_followers += [hw.follow, monitor.follow]
     proxy.box_setup = box_setup
@@ -250,6 +251,7 @@ def main() -> int:
 
     stop = threading.Event()
     proxy.kv_retention.watch(stop)               # no cluster states kv_idle_clear_hours: no clock runs
+    proxy.keep_windows(stop)                     # each (load balancer, model)'s recorded window (lb_window.py)
 
     def on_signal(*_):
         # THE FIRST SIGNAL DRAINS (`docker compose up -d` recreating this container, `docker stop`): the

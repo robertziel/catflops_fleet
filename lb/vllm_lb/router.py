@@ -295,8 +295,48 @@ def candidates(snap: Snapshot, cfg: Config, catalog=None) -> list[Candidate]:
         rows, unknown = _running(b, snap, cfg, catalog)
         return Candidate(server_name(b, cfg), tuple(b.served_models), b.live,
                          b.live and (b.kind != CLUSTER or bool(snap.cluster_view_of(b).get("held"))),
-                         spoken, rows, build, unknown, _launching(b, snap, cfg, catalog))
+                         spoken, rows, build, unknown, _launching(b, snap, cfg, catalog),
+                         # THE WINDOW IT SERVES (the hub's resolved one, served_window.py) and when it came up: a live
+                         # server off its load balancer's established window is not routed to (load_balancers.off_window)
+                         window=b.max_model_len, since=_started(b, snap), window_why=b.window_why,
+                         broker=_broker_owned(b, cfg), model=_canonical(rows, b.served_models, catalog),
+                         probed=bool(b.last_probe_at))
     return [one(b) for b in snap.backends]
+
+
+def _canonical(rows, served, catalog) -> str | None:
+    """THE MODEL a backend serves, as its window is recorded (load_balancers.Candidate.model): its catalog row's id,
+    else the catalog row whose served name its /v1/models lists — so a server the catalog knows only by its served
+    name and a start naming the row's id are the same model — else the first name it lists."""
+    from vllm_lb.load_balancers import model_key
+    if rows:
+        return model_key(rows[0])
+    by_served = {s.served_name: s.id for s in (catalog.specs if catalog is not None else ())}
+    for n in served:
+        if n in by_served:
+            return by_served[n]
+    return model_key(served[0]) if served else None
+
+
+def _started(b: Backend, snap: Snapshot) -> float | None:
+    """WHEN BACKEND `b`'s ENGINE STARTED, the order a (load balancer, model)'s incumbents hold its window by
+    (load_balancers.established): its own process start off /metrics (`Backend.engine_started_at`), else the start its
+    server's view records (`up_since`: the pair's head container, an observed node's engine process) — each a fact of
+    the server, so neither a missed probe nor this gateway's restart reorders it. None: no start known."""
+    if b.engine_started_at is not None:
+        return b.engine_started_at
+    up = snap.cluster_view_of(b).get("up_since") if b.kind == CLUSTER else None
+    return float(up) if isinstance(up, (int, float)) and not isinstance(up, bool) else None
+
+
+def _broker_owned(b: Backend, cfg: Config) -> bool:
+    """Is backend `b` a server its broker starts (fleet `control: broker`: a classic backend, or the url of a fleet
+    `backends` entry) — whose window is the broker's, never one that establishes a load balancer's
+    (load_balancers.established)?"""
+    if b.kind != CLUSTER:
+        return True
+    fleet = getattr(cfg, "fleet", None)
+    return fleet is not None and any(getattr(x, "url", None) == b.url for x in fleet.backends.values())
 
 
 def serving_now(snap: Snapshot, cfg: Config, model: str | None, catalog=None, backend: Backend | None = None) -> bool:
@@ -336,6 +376,7 @@ def route(snap: Snapshot, cfg: Config, *, model: str | None = None, task: str = 
     through it alone (load_balancers.resolve). The tagged default models are the snapshot's (`extra["default_tags"]`,
     Hub.set_default_tags): one set of tags for every question asked of one snapshot."""
     return resolve(table_of(cfg, catalog, snap.backends), candidates(snap, cfg, catalog), task=task, model=model,
+                   records=snap.extra.get("window_records"),
                    protocol=protocol, exact=exact, path=path, lb=lb, tags=snap.extra.get("default_tags"),
                    tag_error=bool(snap.extra.get("default_tags_error")))
 

@@ -506,7 +506,7 @@ def applier_view(report: dict, state: str) -> dict:
 
 
 def local_view(cfg, *, desired: dict | None, applier: dict, loading: dict, fit: dict | None,
-               store_error: str = "", **observed) -> dict:
+               store_error: str = "", up_since_why: str = "", **observed) -> dict:
     """`/lb/status.server` for a node the LB requests: `observed_view`'s, with what only this topology has — the
     wish (`desired`, `local_desired`) and what it needs on the card (`fit`, `local_fit`), the models it may select
     (`choices`) with the selected one's catalog limits, the applier (`applier_view`), the start's progress read off
@@ -517,6 +517,9 @@ def local_view(cfg, *, desired: dict | None, applier: dict, loading: dict, fit: 
     choices = local_choices(cfg)
     wanted = next((c for c in choices if desired and c["ref"] == desired.get("model")), None)
     bound, why = ram_tier_bound(fleet_cluster(cfg))
+    # WHY ITS START IS NOT KNOWN while it runs ("" when `up_since` is): it is then ordered by name for a window's
+    # incumbency (cluster_loop.node_started) — said, never guessed
+    out["up_since_why"] = up_since_why
     out.update(desired=desired, applier=applier, loading=loading, store_error=store_error, choices=choices,
                limits=wanted["limits"] if wanted else {}, fit=fit, ram_tier={"max_gib": bound, "refused": why},
                kv_cache_dtypes=local_kv_cache_dtypes(fleet_cluster(cfg)))

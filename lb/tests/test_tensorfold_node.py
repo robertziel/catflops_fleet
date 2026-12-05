@@ -172,8 +172,9 @@ def config(**kw):
 
 
 def node(cluster, url, *, live=True, names=(NAME,), **kw):
+    # serving its load balancer's window (lb_window.py: a live node off it is not routed to)
     return Backend(url=url, kind=CLUSTER, live=live, cluster=cluster, served_models=names if live else (),
-                   depth_known=True, **kw)
+                   depth_known=True, **{"max_model_len": 131072, **kw})
 
 
 def snap(*backends):
@@ -244,7 +245,8 @@ servers:
         "  box-b: {boxes: [box-b]}\n", "  box-b: {boxes: [box-b]}\n  box-c: {boxes: [box-c]}\n", 1)
     f = parse_fleet(text, "fleet.yml", catalog=stated())
     cfg = Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind="", fleet=f, **topology_of(f))
-    classic = Backend(url="http://c:8000", kind=VLLM, live=True, host_label="box-c-gpu", served_models=("x",))
+    classic = Backend(url="http://c:8000", kind=VLLM, live=True, host_label="box-c-gpu", served_models=("x",),
+                      max_model_len=131072)
     assert {b.url for b in serving(snap(A, B, classic), cfg, None)} == {"http://a:8000", "http://b:8000",
                                                                         "http://c:8000"}
 
@@ -265,7 +267,7 @@ def hub_of_two():
     cfg = config()
     hub = Hub(cfg)
     for b in hub._backends:
-        b.live, b.served_models, b.depth_known = True, (NAME,), True
+        b.live, b.served_models, b.depth_known, b.max_model_len = True, (NAME,), True, 131072
         hub.set_cluster({"configured": True, "state": "running", "held": True, "max_depth": 8}, name=b.cluster)
     return hub, cfg
 

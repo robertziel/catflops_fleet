@@ -29,6 +29,8 @@ THE RULES (`KINDS`), each per box, judged on its latest sample (hw.py `snapshot`
                finding names every full path (`full`): the panel's red on the strip's "disk 93%" and its disk rows
                (hwextra.js) is this finding, never a second judgement in the browser. A box whose sender sends no
                disks block, configures no path, or reads none is no data with the sender's why.
+  window_records the gateway's recorded context windows (lb_window.WindowRecords) cannot be read: every start onto a
+               chat load balancer is refused until it is fixed or removed (box `gateway`).
   backend_down a classic server that has answered since this LB started stops answering (not parked) — held for
                `backend_down_s`, not `hold_s`. Not judged: a server never live since the LB started (the fleet's
                resting state: a box with no engine up), a cluster head (its cluster's state says it — `failed` is
@@ -62,7 +64,9 @@ from vllm_lb import events
 
 log = logging.getLogger(__name__)
 
-KINDS = ("gpu_temp", "low_ram", "low_power", "xid", "oom", "roce", "disk", "backend_down")
+KINDS = ("gpu_temp", "low_ram", "low_power", "xid", "oom", "roce", "disk", "backend_down", "window_records")
+#: the per-box hardware rules — what a stale box's sample is "no data" for
+HW_KINDS = KINDS[:7]
 #: The RDMA port counters that count an error → the `why` GROUP key the sender files their absence under when a whole
 #: source is missing (`hw_counters` / `counters`: the port's sysfs directory; `ethtool`: `ethtool -S <netdev>` refused or
 #: no netdev in this namespace). Each one the sender reads (fleet_telemetry/readers/rdma.py COUNTERS, PHY_COUNTERS;
@@ -76,7 +80,7 @@ ERROR_COUNTERS = {"out_of_buffer": "hw_counters", "local_ack_timeout_err": "hw_c
 #: Each kind's label and unit, as the panel prints a finding (`view`).
 LABELS = {"gpu_temp": ("GPU TEMP", "°C"), "low_ram": ("RAM AVAIL", "GiB"), "low_power": ("GPU POWER", "W"),
           "xid": ("XID", "new"), "oom": ("OOM KILLS", "new"), "roce": ("RoCE ERR", "new"), "disk": ("DISK", "%"),
-          "backend_down": ("SERVER", "")}
+          "backend_down": ("SERVER", ""), "window_records": ("WINDOWS FILE", "")}
 OFF = "health findings are off: the fleet file has no `health:` block (fleet.example.yml documents it)"
 
 
@@ -318,7 +322,8 @@ class HealthEvaluator:
 
     # ── one tick ───────────────────────────────────────────────────────────
 
-    def evaluate(self, now: float, hardware: dict[str, dict], backends: list, *, broker_enabled: bool) -> None:
+    def evaluate(self, now: float, hardware: dict[str, dict], backends: list, *, broker_enabled: bool,
+                 gateway: dict | None = None) -> None:
         self.evaluated_at = now
         if self.policy is None:
             return
@@ -329,7 +334,7 @@ class HealthEvaluator:
             if row.get("stale"):
                 age = _num(row.get("age_s"))
                 why = f"no sample for {age:.0f} s: not a reading of now" if age is not None else "no recent sample"
-                for kind in KINDS[:-1]:
+                for kind in HW_KINDS:
                     readings[(box, kind)] = _no(why)
                 continue
             readings[(box, "gpu_temp")] = self._gpu_temp(box, row)
@@ -348,6 +353,13 @@ class HealthEvaluator:
             readings[(b.host_label, "backend_down")] = _Reading(
                 down, "not live" if down else "live", "live",
                 f"{b.host_label} answered since this LB started and has stopped answering")
+        if gateway is not None:
+            # THE GATEWAY'S OWN STATE (box `gateway`): the recorded context windows unreadable (lb_window.WindowRecords)
+            err = gateway.get("window_records") or ""
+            readings[("gateway", "window_records")] = _Reading(
+                bool(err), "unreadable" if err else "read", "read",
+                f"the recorded context windows cannot be read — every start onto a chat load balancer is refused: {err}"
+                if err else "the recorded context windows are read")
         self._no_data = [{"box": box, "kind": kind, "why": r.why}
                          for (box, kind), r in readings.items() if r.holds is None]
         for (box, kind), r in readings.items():
@@ -423,6 +435,9 @@ class HealthMonitor:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        #: the gateway's own facts judged beside the boxes ({"window_records": error}) — set by main once the proxy is
+        #: built (it is built after the monitor); None: not judged
+        self.gateway: Callable[[], dict] | None = None
         self.errors = 0
         self.last_error = ""
 
@@ -437,7 +452,8 @@ class HealthMonitor:
         try:
             hw, backends = self._hardware(), self._backends()
             with self._lock:
-                self.evaluator.evaluate(self.clock(), hw, backends, broker_enabled=self.broker_enabled)
+                self.evaluator.evaluate(self.clock(), hw, backends, broker_enabled=self.broker_enabled,
+                                        gateway=self.gateway() if self.gateway is not None else None)
         except Exception as exc:                   # noqa: BLE001 — a rule's surprise must not stop the monitor
             with self._lock:
                 self.errors += 1

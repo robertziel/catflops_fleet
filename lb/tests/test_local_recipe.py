@@ -534,7 +534,7 @@ def test_a_request_naming_the_model_reaches_its_replicas_on_every_load_balancer_
     name = fleet.servers["tf"].model.spec.served_name
 
     def snap(tf_running: int, tf2_running: int) -> Snapshot:
-        bs = [Backend(url=fleet.servers[s].url, kind=CLUSTER, live=True, cluster=s, served_models=(name,),
+        bs = [Backend(url=fleet.servers[s].url, kind=CLUSTER, live=True, cluster=s, served_models=(name,), max_model_len=131072,
                       depth_known=True, running=n) for s, n in (("tf", tf_running), ("tf2", tf2_running))]
         return Snapshot(now=100.0, backends=bs, leases=[], last_request_at=None, last_pressure_at=None, db_ok=True,
                         extra={"clusters": {b.cluster: {"held": True, "max_depth": 8} for b in bs}})

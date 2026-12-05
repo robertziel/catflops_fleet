@@ -127,9 +127,9 @@ def _cfg(tmp_path, text=PARALLEL) -> Config:
 
 OPENAI_ONLY = PARALLEL.replace("protocols: [anthropic_messages, openai_chat]", "protocols: [openai_chat]")
 PAIR_HEAD = Backend(kind=CLUSTER, url="http://192.0.2.10:8100", live=True, served_models=("A",), depth_known=True,
-                    cluster="pair")
+                    cluster="pair", max_model_len=131072)
 GUI_HEAD = Backend(kind=CLUSTER, url="http://198.51.100.20:8000", live=True, served_models=("B",), depth_known=True,
-                   cluster="gui")
+                   cluster="gui", max_model_len=131072)
 
 
 def _snap(*backends, views=None) -> Snapshot:
@@ -159,7 +159,7 @@ def test_a_server_nothing_is_launched_on_or_no_fleet_names_states_nothing(tmp_pa
 
 
 def test_a_classic_servers_protocols_are_the_classic_builds(tmp_path):
-    classic = Backend(kind=VLLM, url="http://192.0.2.10:8000", host_label="node-1-gpu", box="node-1", live=True)
+    classic = Backend(kind=VLLM, url="http://192.0.2.10:8000", host_label="node-1-gpu", box="node-1", live=True, max_model_len=131072)
     assert set(protocols_of(classic, _snap(classic), _cfg(tmp_path), ModelCatalog.load())) == set(CHAT_BOTH)
 
 
@@ -302,7 +302,7 @@ def gui_serving_its_row(openai_only_gui):
     """`openai_only_gui`, its head listing the catalog row's own served name (as a real node does)."""
     proxy, hub, a, b = openai_only_gui
     served = proxy.catalog.get(ROW).served_name
-    hub.update_backend(b.url, live=True, served_models=(served,), max_model_len=4096, depth_known=True)
+    hub.update_backend(b.url, live=True, served_models=(served,), max_model_len=131072, depth_known=True)
     return proxy, hub, a, b, served
 
 

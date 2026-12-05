@@ -463,3 +463,14 @@ def test_a_tick_that_raises_is_counted_and_shown_never_raised():
     mon = health.HealthMonitor(solo(), hardware=lambda: 1 / 0, backends=list, broker_enabled=False, period_s=1.0)
     mon.tick()
     assert mon.view()["errors"] == 1 and "ZeroDivisionError" in mon.view()["last_error"]
+
+
+def test_an_unreadable_window_records_file_is_a_gateway_finding_that_clears_when_read():
+    """Review 4 SHOULD 7: the recorded context windows unreadable refuses every start — said as a finding (box
+    `gateway`), so the operator hears it, not only a grid hover."""
+    ev = solo(hold_s=0)
+    ev.evaluate(1000, {}, [], broker_enabled=False, gateway={"window_records": "context-windows.json: bad JSON"})
+    f = finding(ev.view(), "window_records", "gateway")
+    assert f is not None and f["state"] == "firing" and "bad JSON" in f["why"], f
+    ev.evaluate(1010, {}, [], broker_enabled=False, gateway={"window_records": ""})
+    assert finding(ev.view(), "window_records", "gateway") is None

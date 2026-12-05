@@ -36,12 +36,12 @@ def test_every_model_a_running_server_serves_is_listed_once_the_defaults_first(t
     from dataclasses import replace
 
     from tests.test_parallel_clusters import HELD, _cluster, _snap, _two
-    gui = replace(_cluster("http://gui:8000", "gui", "Tongyi-MAI/MAI-UI-2B"), max_model_len=32768)
+    gui = replace(_cluster("http://gui:8000", "gui", "Tongyi-MAI/MAI-UI-2B"), max_model_len=131072)
     pair = replace(_cluster("http://pair:8100", "pair", "Qwen/Qwen3.8-27B"), max_model_len=131072)
     cfg = replace(_two(tmp_path), broker_enabled=False)
     out = models_payload(_snap(gui, pair, extra={"cluster": HELD, "clusters": {"pair": HELD, "gui": HELD}}), cfg)
     assert [(m["id"], m["max_model_len"], m["server"]) for m in out["data"]] == [
-        ("Qwen/Qwen3.8-27B", 131072, "pair"), ("Tongyi-MAI/MAI-UI-2B", 32768, "gui"),
+        ("Qwen/Qwen3.8-27B", 131072, "pair"), ("Tongyi-MAI/MAI-UI-2B", 131072, "gui"),
         ("default", 131072, "pair")], "the default alias last, carrying the model it reaches"
     assert all(m["object"] == "model" and m["owned_by"] == "vllm-lb" for m in out["data"])
     off = {"configured": True, "held": False, "max_depth": 8, "desired": {"mode": "off"}}

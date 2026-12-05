@@ -75,7 +75,7 @@ function hNum(v) {
 
 /** One finding as its TITLE says it: the figure against the threshold, in the finding's unit. */
 function findingFigure(f) {
-  if (f.kind === 'backend_down') return `${f.label} ${f.value}`;
+  if (f.kind === 'backend_down' || f.kind === 'window_records') return `${f.label} ${f.value}`;
   if (f.unit === 'new') return `${f.label} +${hNum(f.value)}`;
   // GPU TEMP is the driver's headroom below the GPU's own throttle limit, against the fleet's margin.
   if (f.kind === 'gpu_temp') return `${f.label} ${hNum(f.value)} °C to limit ≤ ${hNum(f.threshold)} °C`;
@@ -90,7 +90,7 @@ function findingFigure(f) {
  *  "to limit": its figure is the headroom below the GPU's throttle limit, and "GPU TEMP 3 °C" would read as a
  *  temperature. */
 function findingValue(f) {
-  if (f.kind === 'backend_down') return `${f.label} ${f.value}`;
+  if (f.kind === 'backend_down' || f.kind === 'window_records') return `${f.label} ${f.value}`;
   if (f.unit === 'new') return `${f.label} +${hNum(f.value)}`;
   if (f.kind === 'gpu_temp') return `${f.label} ${hNum(f.value)} °C to limit`;
   return `${f.label} ${hNum(f.value)}${f.unit ? ` ${f.unit}` : ''}`;

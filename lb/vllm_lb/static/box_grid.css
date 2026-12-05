@@ -246,3 +246,7 @@
 }
 /* AN OPEN CELL (`bgCellOpen`) takes its content's height — last, so it outweighs both caps above */
 .machine-slot > .bg-cell.bg-open { height: auto; max-height: none; }
+
+/* THE (load balancer, model)'s WINDOW CONTROL on the row head (box_grid.js bgWindowHtml): small, inline, no dialog */
+.bg-win-edit { display: inline-flex; gap: 4px; align-items: center; }
+.bg-win-n { width: 9ch; font: inherit; font-size: 0.85em; padding: 1px 4px; }

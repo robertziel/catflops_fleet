@@ -13,7 +13,7 @@ const src = fs.readFileSync(path.join(st, 'box_grid.js'), 'utf8');
 const css = fs.readFileSync(path.join(st, 'box_grid.css'), 'utf8');
 const document = { getElementById: () => null, querySelector: () => null };
 const bg = new Function('document', 'fetch', `${board}\n${src}
-;return { bgRowHead, bgHeadHtml, bgHeadLine, bgRows, bgCell, bgRecipesFor, bgLbOf, bgStartBody, bgPlusHtml, bgRunHtml, bgModalHtml, bgServerPill, bgStopActs, bgServing, BG_PLUS, bgLoading, bgLoadingHtml, bgJobFigure, bgSetupHtml, bgCardActs, bgClipFacts, bgMoreWords, bgMoreHtml, bgClipCell, bgCellOpen };`)(document, () => Promise.reject(new Error('no fetch')));
+;return { bgState, bgWindowCheck, bgRowHead, bgHeadHtml, bgHeadLine, bgRows, bgCell, bgRecipesFor, bgLbOf, bgStartBody, bgPlusHtml, bgRunHtml, bgModalHtml, bgServerPill, bgStopActs, bgServing, BG_PLUS, bgLoading, bgLoadingHtml, bgJobFigure, bgSetupHtml, bgCardActs, bgClipFacts, bgMoreWords, bgMoreHtml, bgClipCell, bgCellOpen };`)(document, () => Promise.reject(new Error('no fetch')));
 
 let checks = 0;
 const ok = (cond, msg) => { assert.ok(cond, msg); checks += 1; };
@@ -54,7 +54,10 @@ const doc = () => ({
     { name: 'transcription', task: 'transcription', default: true, names: [], loose: [], servers: ['stt'] },
   ],
   servers: [
-    srv('tf', ['box-a'], 'chat', { name: 'running' }, { recipe: 'tf27', target: '1x-t', group: 'pair', busy: 2, model: 'Qwen 27B' }),
+    srv('tf', ['box-a'], 'chat', { name: 'running' }, { recipe: 'tf27', target: '1x-t', group: 'pair', busy: 2, model: 'Qwen 27B',
+      // ITS (load balancer, model)'s WINDOW, as the board's server view carries it (lb_window.server_view)
+      window: { load_balancer: 'chat', model: 'q27', context_length: 131072, problem: '', unfit: '', fixed: '',
+                model_window: { model: 'q27', context_length: 131072, server: 'tf', pending: false, why: '', max: 262144, records_error: '' } } }),
     srv('tf-2', ['box-b'], 'chat', { name: 'starting', percent: 25 }, { recipe: 'tf27', target: '1x-t' }),
     srv('pair', ['box-a', 'box-b'], 'chat', { name: 'off' }),
     srv('stt', ['gw'], 'transcription', { name: 'idle' }, { control: 'broker', can_stop: false, can_remove: false,
@@ -241,7 +244,69 @@ const row0 = bg.bgRows(hb, ['box-a', 'box-b'])[0];
 const live = [{ server: 'tf', live: true, inflight: 3, tokens_per_s: 41.5 }, { server: 'tf-2', live: false, inflight: 0, tokens_per_s: null }];
 const h0 = bg.bgRowHead(hb, row0, ['box-a', 'box-b'], live);
 eq([h0.name, h0.model, h0.up, h0.of], ['tf27', 'Qwen 27B · TensorFold', 1, 3], 'name, model, 1 of 3 replicas serving');
-eq(h0.lbs, [{ name: 'chat', task: 'chat', default: true, port: 8020, known: true, col: 'var(--lb-0)' }], 'answers on chat: default, its own port, its colour on the board');
+eq(h0.lbs, [{ name: 'chat', task: 'chat', default: true, port: 8020, known: true, col: 'var(--lb-0)', ctx: 131072, ctxBy: 'tf', ctxWhy: '', ctxPending: false, ctxModel: 'q27', ctxMax: 262144, ctxErr: '' }], 'answers on chat: default, its own port, its colour on the board, its established window');
+ok(bg.bgHeadHtml(h0, 0).includes('chat · default · :8020 · 131,072 ctx'), 'the row head says each load balancer\'s established window (lb_window.py)');
+ok(bg.bgHeadHtml(h0, 0).includes('runs a 131,072-token context window, as tf reports it'), 'and its hover says who established it');
+{
+  // THE (load balancer, model)'s WINDOW CONTROL (review 4 MUST 3): "window" on the row head; open, a number field + Set
+  ok(bg.bgHeadHtml(h0, 0).includes('data-bg="winedit" data-lb="chat" data-m="q27"') && bg.bgHeadHtml(h0, 0).includes('>window</button>'),
+    'a small "window" control on each chat load balancer of the row');
+  bg.bgState.win = 'chat\tq27';
+  const open = bg.bgHeadHtml(h0, 0);
+  ok(open.includes('class="bg-win-n" type="number" min="1" max="262144" value="131072"') && open.includes('data-bg="winset" data-lb="chat" data-m="q27" data-max="262144"'),
+    'open: a number field (at most the model\'s max) and Set — no dialog');
+  bg.bgState.win = null;
+  eq(bg.bgWindowCheck('0', 262144), 'the window is a positive whole number of tokens', 'refused in the bar: not positive');
+  eq(bg.bgWindowCheck('300000', 262144), "300,000 is above this model's max_model_len, 262,144", 'refused in the bar: above the max');
+  eq(bg.bgWindowCheck('65536', 262144), '', 'a window that fits: sent');
+  const err = (() => { const d = doc(); d.servers.find((x) => x.name === 'tf').window.model_window.records_error = 'bad JSON'; return d; })();
+  ok(bg.bgHeadHtml(bg.bgRowHead(err, row0, ['box-a', 'box-b'], live), 0).includes('windows file unreadable'), 'the unreadable records file: a notice on the row');
+}
+{
+  const mw = (w) => { const d = doc(); d.servers.find((x) => x.name === 'tf').window.model_window = w; return d; };
+  const none = mw(null);
+  const hn = bg.bgRowHead(none, row0, ['box-a', 'box-b'], live);
+  ok(bg.bgHeadHtml(hn, 0).includes('chat · default · no window yet'), 'nothing live: no window yet, never a number');
+  const why = mw({ context_length: null, server: null, pending: false, why: 'only broker servers are live (b1): a broker\'s server never establishes it' });
+  const over = mw({ context_length: 65536, server: 'tf-2', pending: false, why: 'tf has served longer, but its window cannot be known (stale report): held out — 65,536 was established by tf-2' });
+  const pend = bg.bgHeadHtml(bg.bgRowHead(mw({ context_length: 65536, server: 'tf-2', pending: true, why: 'held by tf-2, a start still on its way up' }), row0, ['box-a', 'box-b'], live), 0);
+  ok(pend.includes('65,536 ctx (starting)') && pend.includes('held by tf-2, a start on its way up'), 'a pending window: said as one, and by whom');
+  const oh = bg.bgHeadHtml(bg.bgRowHead(over, row0, ['box-a', 'box-b'], live), 0);
+  ok(oh.includes('65,536 ctx ⚠') && oh.includes('tf has served longer, but its window cannot be known (stale report)'),
+    'an unreadable incumbent passed over: marked, and the hover says who and why');
+  ok(bg.bgHeadHtml(bg.bgRowHead(why, row0, ['box-a', 'box-b'], live), 0).includes('no window yet: only broker servers are live (b1)'),
+    'no window: the hover says why (only brokers live, a window nobody can know)');
+}
+{
+  // CANNOT HOLD THE WINDOW (SHOULD 3): said on the stopped pill and as Start's hover before anyone presses it
+  const unfit = "gui on solo cannot run load balancer chat's context window of 262,144 tokens";
+  const pill = bg.bgServerPill(hb, srv('gui', ['box-a'], 'chat', { name: 'off' }, { window: { load_balancer: 'chat', context_length: 262144, serves: null, problem: '', unfit } }));
+  ok(pill.includes('bg-why bg-bad') && pill.includes('data-bg="start" data-v="gui" title="gui on solo cannot run load balancer chat'), 'the unfit reason on the pill and on Start');
+  const fixed = "gui would run a 131,072-token window (servers.gui.launch.max_model_len in the fleet file), and load balancer chat's is 65,536";
+  const fp = bg.bgServerPill(hb, srv('gui', ['box-a'], 'chat', { name: 'off' }, { window: { load_balancer: 'chat', context_length: 65536, established_by: 'inkling', problem: '', unfit: '', fixed } }));
+  ok(fp.includes('bg-why bg-bad') && fp.includes('gui would run a 131,072-token window'), 'the fixed conflict on the pill before Start');
+  ok(fp.includes('data-bg="startat" data-v="gui" data-w="65536"') && fp.includes('>Start at 65,536</button>'),
+    'the one-click start at the window: an explicit, labelled operator action');
+  ok(!pill.includes('data-bg="startat"'), 'never offered where it cannot hold the window (unfit)');
+}
+{
+  // OFF ITS LOAD BALANCER'S WINDOW: the pill says the routing refusal's words, both numbers (lb_window.py)
+  const problem = "tf serves a 65,536-token window, and load balancer chat's is 131,072 (established by tf-2): not routed to until it runs at 131,072 (start it again)";
+  const off = srv('tf', ['box-a'], 'chat', { name: 'running' }, { window: { load_balancer: 'chat', context_length: 131072, serves: 65536, problem } });
+  ok(bg.bgServerPill(hb, off).includes('bg-why bg-bad') && bg.bgServerPill(hb, off).includes('65,536-token window'), 'the pill names both numbers');
+  ok(bg.bgServerPill(hb, off).includes('data-bg="restartat" data-v="tf" data-w="131072"') && bg.bgServerPill(hb, off).includes('>Restart at 131,072</button>'),
+    'off its window: the explicit "Restart at W"');
+  ok(!bg.bgServerPill(hb, Object.assign({}, off, { control: 'broker' })).includes('restartat'), 'never for a broker\'s server');
+  // SET WINDOW TO W (review 3 MUST 1): the operator's explicit, labelled move of the (load balancer, model)'s record
+  const offm = srv('tf', ['box-a'], 'chat', { name: 'running' }, { window: { load_balancer: 'chat', model: 'q', context_length: 131072, serves: 65536, problem } });
+  ok(bg.bgServerPill(hb, offm).includes('data-bg="setwindow" data-lb="chat" data-m="q" data-w="65536"') && bg.bgServerPill(hb, offm).includes('>Set window to 65,536</button>'),
+    'off its window: "Set window to W" moves the record to what it serves');
+  ok(!bg.bgServerPill(hb, Object.assign({}, offm, { control: 'broker' })).includes('setwindow'), 'never from a broker\'s server');
+  const fixm = srv('gui', ['box-a'], 'chat', { name: 'off' }, { window: { load_balancer: 'chat', model: 'q', context_length: 65536, own: 131072, problem: '', unfit: '', fixed: 'its own differs' } });
+  ok(bg.bgServerPill(hb, fixm).includes('data-bg="setwindow" data-lb="chat" data-m="q" data-w="131072"'), 'stopped with its own window: set the window to its own');
+  ok(!bg.bgServerPill(hb, srv('tf', ['box-a'], 'chat', { name: 'running' }, { window: { load_balancer: 'chat', context_length: 131072, serves: 131072, problem: '' } })).includes('bg-bad'),
+    'on its window: no reason drawn');
+}
 eq(h0.unrouted, 1, 'one replica on no load balancer: counted, not hidden');
 eq(h0.figs, { inflight: 3, seats: 8, tps: 41.5, live: 1 }, 'figures of the serving replicas only, summed');
 const noTps = bg.bgRowHead(hb, row0, ['box-a', 'box-b'], [{ server: 'tf', live: true, inflight: 1, tokens_per_s: null }]);
