@@ -27,6 +27,7 @@ import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from fleet_power import ssh_link
 from fleet_power.app import CLOCK_RECONCILE_S, MAX_BODY, SERVER_OFF, PowerApp, Settings
 from fleet_power.boxes import load_boxes
 from fleet_power.host_guard import parse_allowed
@@ -37,6 +38,10 @@ from fleet_power.wol import send_wol
 def run_ssh(argv, timeout):
     p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
                        stdin=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "HOME": "/tmp"})
+    said = ssh_link.unshared_lines(p.stderr)
+    if said:                                  # a fresh login on the box after all: said, never only on stderr
+        target = argv[argv.index("--") + 1] if "--" in argv else "?"
+        print(f"fleet-power: ssh to {target} ran unshared (a fresh login on the box): {said[-1]}", flush=True)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -185,6 +190,15 @@ def make_handler(app: PowerApp):
 
 
 def main():
+    # THE SHARED ssh CONNECTIONS' DIRECTORY (ssh_link.py), proven before anything dials a box: an unusable one makes ssh
+    # log in afresh on every call (a logind session and a scope per login on the box), so the panel does not start.
+    try:
+        ssh_link.prepare_control_dir(ssh_link.CONTROL_DIR)
+    except ssh_link.ControlDirError as exc:
+        # One line naming it and EX_CONFIG (78), as the gateway refuses the same thing: `docker ps` shows
+        # "Restarting (78)", `docker logs` says why.
+        print(f"fleet-power refused: {exc}", file=sys.stderr, flush=True)
+        sys.exit(78)
     settings = settings_from_env()
     boxes = load_boxes(os.environ)                # ValueError at boot if POWER_BOXES is malformed
     events_url = lb_events_url_from_env(os.environ)   # ValueError at boot: required, or `none`

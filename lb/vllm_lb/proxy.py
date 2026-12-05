@@ -44,6 +44,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from vllm_lb import (affinity, events, health, inform, messages_via_chat, multipart, panel_styles, prompt_count, protocols, roles, router,
                      status_delta, topology, websearch)
+from vllm_lb import cluster_exec
 from vllm_lb.bench import BenchStore
 from vllm_lb.benchswarm import CAP_MIN_RANGE, BenchSwarm, SwarmRefused
 from vllm_lb.cluster_run import model_row
@@ -2037,6 +2038,9 @@ class Proxy:
             # BOX SETUP (box_setup.py): each box's last setup over its ssh — its steps, its identity — and each box
             # removed from the fleet file whose teardown is pending.
             "box_setup": self.box_setup.view() if self.box_setup is not None else {"state": "not configured"},
+            # THE SHARED ssh LINKS (cluster_exec.LINKS): per box, the calls ssh ran UNSHARED since boot — each one a fresh
+            # login on the box (a full master, a lost race, a socket that would not bind) — and the last one's words.
+            "ssh_links": cluster_exec.LINKS.view(),
             # gpu_slots='all' (0030): the lease weighs the whole box, so the fleet cannot
             # co-schedule into the server we hold. Surfaced so an unweighted lease is visible.
             "gpu_slots": snap.extra.get("gpu_slots_state", ""),

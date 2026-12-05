@@ -423,3 +423,19 @@ class RoomyHw:
 
     def dropped_why(self, box):
         return ""
+
+
+def dialled(calls: list[list[str]]) -> list[list[str]]:
+    """The calls a test's fake ssh recorded, without the shared link's upkeep (cluster_exec.SharedLinks): its looks at
+    the control socket (`-O check` / `-O stop`) and the `true` that makes a master right after one."""
+    out, after_look = [], False
+    for c in calls:
+        if "-O" in c:
+            after_look = True
+            continue
+        if after_look and c and c[-1] == "true":
+            after_look = False
+            continue
+        after_look = False
+        out.append(c)
+    return out

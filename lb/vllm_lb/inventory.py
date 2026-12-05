@@ -50,7 +50,7 @@ from typing import Any, Mapping
 
 from vllm_lb import atomic
 from vllm_lb.causes import Why
-from vllm_lb.cluster_exec import ERROR_MAX_CHARS, ssh_argv, ssh_options
+from vllm_lb.cluster_exec import CONTROL_DIR, LINKS, ERROR_MAX_CHARS, ssh_argv, ssh_options
 
 #: The kinds of store a box may state (`fleet.Storage`).
 KINDS = ("models", "images")
@@ -134,7 +134,7 @@ class Remote:
     """How the gateway reaches a box for a store question (cluster_exec.ssh_argv: the gateway's key, known hosts and
     shared connection)."""
 
-    def __init__(self, *, key_path: str, known_hosts: str, ssh_bin: str = "ssh", control_dir: str = "/tmp",
+    def __init__(self, *, key_path: str, known_hosts: str, ssh_bin: str = "ssh", control_dir: str = CONTROL_DIR,
                  timeout_s: float = 30.0) -> None:
         self.key_path, self.known_hosts, self.ssh_bin = key_path, known_hosts, ssh_bin
         self.control_dir, self.timeout_s = control_dir, timeout_s
@@ -158,7 +158,7 @@ class Remote:
             raise StoreUnreachable(f"box {box} names no ssh: the gateway cannot ask what its store holds "
                                    f"(boxes.{box}.ssh)")
         try:
-            proc = subprocess.run(self.argv(ssh, command), stdin=subprocess.DEVNULL, capture_output=True,
+            proc = LINKS.run(self.argv(ssh, command), stdin=subprocess.DEVNULL, capture_output=True,
                                   timeout=self.timeout_s)
         except subprocess.TimeoutExpired:
             raise StoreUnreachable(f"box {box} did not answer within {self.timeout_s:g} s") from None

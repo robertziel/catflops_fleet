@@ -54,7 +54,7 @@ from pathlib import Path
 from typing import Callable, Mapping
 
 from vllm_lb import atomic
-from vllm_lb.cluster_exec import ERROR_MAX_CHARS, remote_command, ssh_argv
+from vllm_lb.cluster_exec import CONTROL_DIR, LINKS, ERROR_MAX_CHARS, remote_command, ssh_argv
 
 log = logging.getLogger("vllm_lb.box_setup")
 
@@ -141,7 +141,7 @@ def call(ssh_bin: str, key_path: str, known_hosts: str, control_dir: str, script
     call a box this way."""
     try:
         argv = ssh_argv(ssh_bin, key_path, known_hosts, control_dir, ssh, remote_command(env, words))
-        proc = subprocess.run(argv, input=Path(script_path).read_bytes(), capture_output=True, timeout=timeout_s)
+        proc = LINKS.run(argv, input=Path(script_path).read_bytes(), capture_output=True, timeout=timeout_s)
     except subprocess.TimeoutExpired:
         return None, f"{words[0]}: timed out after {timeout_s:g} s"
     except (OSError, ValueError) as exc:
@@ -314,7 +314,7 @@ class BoxSetup:
     identity to label a rank with (`identity`). Never raises out of a tick: every failure is a step's words."""
 
     def __init__(self, fleet, ledger: Ledger, *, key_path: str, known_hosts: str,
-                 heard: Callable[[object], tuple[bool, str]], ssh_bin: str = "ssh", control_dir: str = "/tmp",
+                 heard: Callable[[object], tuple[bool, str]], ssh_bin: str = "ssh", control_dir: str = CONTROL_DIR,
                  script_path: str | Path = SCRIPT, clock: Callable[[], float] = time.time,
                  timeout_s: float = 30.0, recheck_s: float = 300.0, retry_s: float = 30.0,
                  survey: Callable[[object, object], None] | None = None,

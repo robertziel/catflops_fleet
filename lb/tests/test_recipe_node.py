@@ -31,6 +31,7 @@ FLEET_ID, BOX_ID = "a" * 16, "b" * 16
 SSH = """#!/usr/bin/env bash
 if [ -n "${FAKE_SSH_DOWN:-}" ]; then echo "ssh: connect to host 10.0.0.10 port 22: No route to host" >&2; exit 255; fi
 args=("$@")
+for a in "$@"; do [ "$a" = "-O" ] && exit 255; done   # no master on a look (cluster_exec.SharedLinks)
 echo "${args[${#args[@]}-2]}" >> "$FAKE_LOG/ssh.targets"
 exec bash -c "${args[${#args[@]}-1]}"
 """
@@ -139,8 +140,9 @@ def test_the_gateway_applies_its_intent_on_its_box_with_the_one_up_sh(fleet, box
     report = applier(box, fleet).pass_one("tf")
     applied = report["applied"]
     assert (applied["id"], applied["exit"], applied["refused"]) == (1, 0, ""), applied
-    assert (box / "log" / "ssh.targets").read_text().split() == ["operator@10.0.0.10"] * 4, \
-        "inspect before, up, inspect after, inspect for the report — all over the box's fleet ssh"
+    assert (box / "log" / "ssh.targets").read_text().split() == ["operator@10.0.0.10"] * 5, \
+        "the link's master made (cluster_exec.LINKS), inspect before, up, inspect after, inspect for the report — " \
+        "all over the box's fleet ssh"
     [up] = composes(box)
     assert files(up) == ["node.yml", "node-gpu.nvidia.yml", "node-mfu.off.yml", "node-engine.tensorfold.yml",
                          "node-labels.yml"], up

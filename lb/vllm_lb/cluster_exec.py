@@ -26,8 +26,23 @@ install, update or drift. The rules this side keeps:
   that dies mid-call noticed within ~15 s (`ServerAlive*`). `ControlMaster=auto` +
   `ControlPersist=120` carry every call to a box over one connection that outlives the call by two
   minutes, so a status poll per tick is a new channel, not a new sshd session — a previous design ran
-  box-a's sshd into MaxStartups. The socket is `<control_dir>/cm-%C` (`%C`: a hash of user, host and
-  port); keep that path short, since a unix socket path cannot exceed ~104 bytes.
+  box-a's sshd into MaxStartups. (The gateway shared its connections before 2026-12-05; the login churn
+  that filled a box's systemd-logind D-Bus queue that day came from other clients of the box. A channel
+  over a master is no new login: sshd opens the PAM session, so the logind session and scope, once per
+  connection.) What sharing still needed, and has:
+  - the identity in the socket: `control_path` is `<CONTROL_DIR>/cm-<identity>-%C`. `%C` hashes user, host
+    and port but NOT the key, and a call that finds a master rides it whatever `-i` it gave;
+  - a proven directory: `prepare_control_dir` at boot (private, short enough, a socket binds in it), since
+    ssh that cannot bind its socket logs in afresh on every call and says so only on stderr — 78 instead;
+  - ONE registry every shared call goes through (`SharedLinks`, `LINKS`): it makes a link's master under
+    that link's lock (OpenSSH runs every loser of a first-call race unshared — a fresh login each), retires a
+    master past MASTER_MAX_AGE_S (a polled master never idles out, so a replaced key, a group box setup added
+    the account to or an sshd change would never apply), and says every call ssh ran UNSHARED anyway (a full
+    master — sshd's MaxSessions, default 10 — a lost race, a socket that would not bind): a warning naming
+    the box and a count in /lb/status `ssh_links`. A dead master is ssh's own business: `auto` unlinks a
+    socket nobody answers on and becomes the master.
+  The masters are daemons: the container needs a reaper at PID 1 (lb/docker-compose.yml `init: true`).
+  Proven against a real sshd by lb/tests/ssh_mux_proof/run.sh.
 
 This is a plain login key, not a forced command: whoever holds it, or can open the control socket,
 holds that account on the GB10 boxes. tp-rank's validation guards against a bad PLAN, not a hostile
@@ -35,11 +50,17 @@ caller — the key and the socket belong to the LB container alone.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 from abc import ABC, abstractmethod
+import os
 import re
 import shlex
+import socket
+import stat
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -341,6 +362,77 @@ def _profile_pin(spec: ModelSpec | None) -> int | None:
     return profile.kv_cache_memory if profile is not None else None
 
 
+#: WHERE THE GATEWAY'S ssh CONTROL SOCKETS LIVE: inside the gateway's own container (its /tmp, part of the container's
+#: own filesystem — never a bind mount, never NFS, where a unix socket may not bind at all). A behaviour constant, not a
+#: deployment's value: no fleet differs in it, and nothing outside the container ever reads it. Short on purpose — see
+#: SOCKET_PATH_MAX.
+CONTROL_DIR = "/tmp/fleet-ssh"
+#: How long a box's master outlives its last call. Longer than any poll period the gateway runs (a tick, box setup's
+#: contact, a log tail's refresh), so a polled box keeps ONE connection for as long as it is polled; short enough that a
+#: box nobody asks about any more holds no idle session for long. Not per deployment: it follows the gateway's own
+#: cadences, which are code.
+CONTROL_PERSIST_S = 120
+#: A unix socket path's limit (sun_path: 108 bytes on Linux, 104 on the BSDs — the smaller one), which the control
+#: socket must fit WITH the `.<16 random characters>` ssh binds first and renames into place.
+SOCKET_PATH_MAX = 104
+_SSH_TEMP_SUFFIX = 17
+_PERCENT_C_LEN = 40                                     # %C is a SHA-1 in hex
+
+
+class ControlDirError(RuntimeError):
+    """The control directory cannot carry a shared connection: the gateway refuses to boot (78) naming it."""
+
+
+def control_path(control_dir: str, key_path: str) -> str:
+    """THE CONTROL SOCKET of one (identity, user, host, port): `%C` (ssh's hash of local host, user, host and port) does
+    not cover the key, so a short hash of the key's path is named in front of it — two identities to one account are
+    two masters, and a call is never carried by a connection that logged in as another key."""
+    identity = hashlib.sha256(key_path.encode()).hexdigest()[:8]
+    return f"{control_dir}/cm-{identity}-%C"
+
+
+def prepare_control_dir(path: str) -> None:
+    """MAKE AND PROVE the control directory before the gateway dials anything, or raise ControlDirError naming it.
+
+    Private (0700, owned by this user, not a symlink): whoever can open a control socket holds the box account, so a
+    directory others can enter is refused — never chmodded, it may be someone's on purpose. Short enough for
+    `control_path` plus ssh's temporary suffix. And a socket must actually BIND in it: that failure is the one ssh
+    hides, falling back to a fresh login per call with a line on stderr nobody reads — the churn this module exists to
+    stop. No fallback directory: the gateway does not start (No fallbacks)."""
+    longest = len(control_path(path, "").replace("%C", "x" * _PERCENT_C_LEN).encode()) + _SSH_TEMP_SUFFIX
+    if longest >= SOCKET_PATH_MAX:
+        raise ControlDirError(f"ssh control dir {path} is too long: its control sockets would be {longest} bytes, "
+                              f"a unix socket path holds fewer than {SOCKET_PATH_MAX}")
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        raise ControlDirError(f"ssh control dir {path} cannot be made: {exc}") from None
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode):
+        raise ControlDirError(f"ssh control dir {path} is a symlink: it must be this container's own directory")
+    if not stat.S_ISDIR(st.st_mode):
+        raise ControlDirError(f"ssh control dir {path} is not a directory")
+    if st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) & 0o077:
+        raise ControlDirError(f"ssh control dir {path} is not private (owner uid {st.st_uid}, mode "
+                              f"{stat.S_IMODE(st.st_mode):o}): it must be 0700 and this user's (uid {os.geteuid()}) — "
+                              f"whoever opens a control socket holds the box account")
+    probe = os.path.join(path, f"probe-{os.getpid()}")
+    if os.path.lexists(probe):                  # left by a boot killed between bind and unlink: same pid, same /tmp
+        os.unlink(probe)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.bind(probe)
+    except OSError as exc:
+        raise ControlDirError(f"ssh control dir {path}: a unix socket cannot bind there ({exc}), so ssh would log in "
+                              f"afresh on every call") from None
+    finally:
+        sock.close()
+        if os.path.lexists(probe):
+            os.unlink(probe)
+
+
 def ssh_options(ssh_bin: str, key_path: str, known_hosts: str, control_dir: str) -> list[str]:
     """THE ONE ssh COMMAND LINE every script this gateway sends to a box runs under, without its target (tp-rank here,
     box-setup in box_setup.py, the store questions in inventory.py; build.sh is given exactly these words as BOX_SSH):
@@ -351,8 +443,8 @@ def ssh_options(ssh_bin: str, key_path: str, known_hosts: str, control_dir: str)
             "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={known_hosts}",
             "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5",
             "-o", "ServerAliveCountMax=2",
-            "-o", "ControlMaster=auto", "-o", f"ControlPath={control_dir}/cm-%C",
-            "-o", "ControlPersist=120"]
+            "-o", "ControlMaster=auto", "-o", f"ControlPath={control_path(control_dir, key_path)}",
+            "-o", f"ControlPersist={CONTROL_PERSIST_S}"]
 
 
 def ssh_argv(ssh_bin: str, key_path: str, known_hosts: str, control_dir: str, target: str, command: str) -> list[str]:
@@ -360,6 +452,144 @@ def ssh_argv(ssh_bin: str, key_path: str, known_hosts: str, control_dir: str, ta
     `boxes.<b>.ssh`, which the loader already holds to a user name's first character) is never read as one — a
     `-oProxyCommand=…` would otherwise run a command on the gateway (security review, 2026-12-03)."""
     return [*ssh_options(ssh_bin, key_path, known_hosts, control_dir), "--", target, command]
+
+
+log = logging.getLogger("vllm_lb.ssh")
+
+#: How long a master may live before it is retired (`-O stop`, then a fresh one): ControlPersist restarts at every
+#: call, so a box polled every few seconds keeps ONE master forever, and what changed on the box since it logged in —
+#: its authorized key replaced or removed, a group box setup added the account to (docker), an sshd setting — never
+#: reaches the gateway's calls. Ten minutes: a change applies within that; it costs one login per box per ten minutes.
+#: A behaviour constant: it follows what the gateway changes on boxes, not a deployment.
+MASTER_MAX_AGE_S = 600.0
+#: How often a link is looked at (`-O check`: is a master there, how old) — a local question to the control socket,
+#: no network. Between looks a call rides whatever master there is; a master that died since (a reboot) costs at most
+#: this long of unshared first calls before the next look makes one under the lock.
+LINK_CHECK_S = 10.0
+#: How long making a master may take: ConnectTimeout plus authentication.
+WARM_TIMEOUT_S = 20.0
+#: What ssh writes on stderr when a call did NOT ride the master but logged in afresh (OpenSSH mux.c / ssh.c).
+UNSHARED_MARKERS = ("disabling multiplexing", "cannot bind to path", "too long for Unix domain socket",
+                    "Failed to connect to new control master")
+
+
+def _proc_age_s(pid: int) -> float:
+    """How long process `pid` has run, from /proc (its start in clock ticks since boot, against the uptime): the
+    master is this container's own process, so its /proc is always there. Raises OSError/ValueError when not."""
+    with open(f"/proc/{pid}/stat") as f:
+        fields = f.read().rsplit(")", 1)[1].split()
+    started = int(fields[19]) / os.sysconf("SC_CLK_TCK")
+    with open("/proc/uptime") as f:
+        return float(f.read().split()[0]) - started
+
+
+class SharedLinks:
+    """THE ONE PLACE every shared ssh call of the gateway goes through (`LINKS`): one master per link (key + control
+    socket + target), made, aged and watched here.
+
+    `prepare(argv)` before a call: at most every LINK_CHECK_S it asks the link's control socket (`-O check`) whether a
+    master runs; one older than MASTER_MAX_AGE_S is told `-O stop` (it takes no new session; one still running — a
+    log tail, a checkpoint copy — finishes on it), and a link with none gets one made by a `true` under the link's
+    own lock, so racing first calls wait for it instead of each logging in. `note(argv, proc)` after: a call ssh ran
+    unshared anyway is a warning naming the box and a count in `view()` (/lb/status `ssh_links`). `run` is the two
+    around subprocess.run. Never raises for a box: a failed look or warm-up is said, and the call itself then answers
+    in its own words."""
+
+    def __init__(self, *, runner=subprocess.run, age_of=_proc_age_s, clock=time.monotonic) -> None:
+        self._runner, self._age_of, self._clock = runner, age_of, clock
+        self._mutex = threading.Lock()
+        self._locks: dict[tuple, threading.Lock] = {}
+        self._looked: dict[tuple, float] = {}
+        self._unshared: dict[str, dict] = {}
+
+    @staticmethod
+    def _link(argv: list[str]) -> tuple[list[str], str]:
+        """(the ssh options, the target) of one of `ssh_argv`'s / `ssh_options`'s command lines."""
+        cut = argv.index("--")
+        return argv[:cut], argv[cut + 1]
+
+    def _ask(self, options: list[str], target: str, words: list[str], timeout: float, command: tuple = ()):
+        try:
+            return self._runner([*options, *words, "--", target, *command], stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=timeout)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            return subprocess.CompletedProcess(words, 255, b"", str(exc).encode())
+
+    def prepare(self, argv: list[str], budget: float | None = None) -> None:
+        """Look at the link, retire or make its master. `budget`: the call's own timeout — the look and the warm-up
+        fit inside it, so a call stays bounded by what its caller gave it."""
+        options, target = self._link(argv)
+        limit = WARM_TIMEOUT_S if budget is None else max(0.1, min(WARM_TIMEOUT_S, budget))
+        key = (tuple(options), target)
+        with self._mutex:
+            lock = self._locks.setdefault(key, threading.Lock())
+        if not lock.acquire(timeout=limit):           # another call is making this link's master past our budget:
+            return                                    # ours goes on, and says so if ssh ran it unshared
+        try:
+            self._prepare_locked(key, options, target, argv, limit)
+        finally:
+            lock.release()
+
+    def _prepare_locked(self, key, options, target, argv, limit) -> None:
+        """`prepare` under the link's lock: at most one look per LINK_CHECK_S, one warm-up at a time."""
+        now = self._clock()
+        if now - self._looked.get(key, float("-inf")) < LINK_CHECK_S:
+            return
+        self._looked[key] = now
+        check = self._ask(options, target, ["-O", "check"], limit)
+        pid = re.search(rb"pid=(\d+)", check.stderr or b"")
+        if check.returncode == 0 and pid:
+            try:
+                age = self._age_of(int(pid.group(1)))
+            except (OSError, ValueError) as exc:
+                log.error("[ssh] %s: the master's age cannot be read (%s): it is not retired at %g s",
+                          target, exc, MASTER_MAX_AGE_S)
+                return
+            if age <= MASTER_MAX_AGE_S:
+                return
+            self._ask(options, target, ["-O", "stop"], limit)
+            log.info("[ssh] %s: master %s retired after %.0f s; a fresh one logs in", target,
+                     pid.group(1).decode(), age)
+        warm = self._ask(options, target, [], limit, ("true",))
+        self.note(argv, warm)
+        if warm.returncode != 0:
+            err = (warm.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+            log.warning("[ssh] %s: no master made (exit %s: %s)", target, warm.returncode,
+                        err[-1] if err else "no stderr")
+
+    def note(self, argv: list[str], proc) -> None:
+        err = proc.stderr or b""
+        text = err.decode("utf-8", "replace") if isinstance(err, bytes) else str(err)
+        said = [line.strip() for line in text.splitlines() if any(m in line for m in UNSHARED_MARKERS)]
+        if not said:
+            return
+        _, target = self._link(argv)
+        with self._mutex:
+            entry = self._unshared.setdefault(target, {"unshared": 0, "last_unshared": "", "last_unshared_at": None})
+            entry["unshared"] += 1
+            entry["last_unshared"] = " | ".join(line for line in text.splitlines() if line.strip())[:ERROR_MAX_CHARS]
+            entry["last_unshared_at"] = time.time()
+        log.warning("[ssh] %s: a call ran unshared — a fresh login on the box: %s", target, said[-1])
+
+    def run(self, argv: list[str], **kw) -> subprocess.CompletedProcess:
+        """prepare, the call (the runner, with `kw`), note. TimeoutExpired / OSError pass through as the runner's."""
+        timeout = kw.get("timeout")
+        started = self._clock()
+        self.prepare(argv, budget=timeout)
+        if timeout is not None:
+            kw["timeout"] = max(0.1, timeout - (self._clock() - started))
+        proc = self._runner(argv, **kw)
+        self.note(argv, proc)
+        return proc
+
+    def view(self) -> dict:
+        """Per target: how many calls ran unshared since boot, the last one's ssh words and when."""
+        with self._mutex:
+            return {t: dict(e) for t, e in self._unshared.items()}
+
+
+#: The gateway's one registry: the masters are the process's, so the bookkeeping is too.
+LINKS = SharedLinks()
 
 
 def remote_command(env: dict, words: list[str]) -> str:
@@ -405,7 +635,7 @@ class SshExecutor(ClusterExecutor):
     def __init__(self, *, key_path: str, known_hosts: str, script_path: str,
                  env: dict[str, str] | None = None, ssh_bin: str = "ssh",
                  status_timeout_s: float = 15.0, action_timeout_s: float = 90.0,
-                 control_dir: str = "/tmp", identity=None) -> None:
+                 control_dir: str = CONTROL_DIR, identity=None) -> None:
         self.key_path = key_path
         self.known_hosts = known_hosts
         #: Read on every call, so a redeployed script is the one the next call sends.
@@ -579,7 +809,7 @@ class SshExecutor(ClusterExecutor):
         else: no tp-rank script on stdin, nothing run by path, nothing changed (GET /lb/check, vllm_lb/connectivity.py).
         (ok, detail). Never touches `last_error`: that is the loop's word on its own calls, not a check's."""
         try:
-            proc = subprocess.run(self._argv(host, "true"), stdin=subprocess.DEVNULL, capture_output=True,
+            proc = LINKS.run(self._argv(host, "true"), stdin=subprocess.DEVNULL, capture_output=True,
                                   timeout=timeout_s)
         except subprocess.TimeoutExpired:
             return False, f"timed out after {timeout_s:g} s"
@@ -615,7 +845,7 @@ class SshExecutor(ClusterExecutor):
             script = Path(self.script_path).read_bytes()
             argv = self._argv(host, self._command(host, words, env))
             # input=: the script's bytes travel on stdin, so nothing on a box is ever run by path.
-            proc = subprocess.run(argv, input=script, capture_output=True, timeout=timeout)
+            proc = LINKS.run(argv, input=script, capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired:
             self._fail(host, verb, f"timed out after {timeout:g} s")
             return None

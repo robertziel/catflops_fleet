@@ -31,7 +31,8 @@ import shlex
 import subprocess
 import sys
 
-STORE_COMMANDS = ("ls -a -- ", "python3 -I -c ")
+STORE_COMMANDS = ("ls -a -- ", "python3 -I -c ",
+                  "exec 3<&0; python3 -I -c ")   # the last: a verify or receive run watched (provision.box_argv)
 if len(sys.argv) > 2 and sys.argv[-1].startswith(STORE_COMMANDS):
     home = "/tmp/demo-homes/" + re.sub(r"[^A-Za-z0-9_.-]", "_", sys.argv[-2])
     os.makedirs(home, exist_ok=True)

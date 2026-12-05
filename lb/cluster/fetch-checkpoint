@@ -590,7 +590,8 @@ def cmd_held(a) -> dict:
 def cmd_push(a) -> dict:
     """THE GATEWAY'S SIDE (vllm_lb/provision.py; deploy/stage-checkpoint.sh by hand): the verified download at `--src`
     streamed onto a box's store at `--dest` over the ssh command line after `--` (the caller's own words: its key,
-    known hosts, shared connection and target — this verb adds only the box's command as the last word).
+    known hosts and target, on a connection of its own (the gateway's `box_dial`) — this verb adds only the box's command,
+    `watched`, as the last word: a SIGTERM that ends the ssh ends the box's side with it).
 
     WHY THE BYTES AND NOT A PATH: the box is never asked to read the gateway's download disk — a shared mount at the
     same path on every box was a hidden requirement, and a box without it failed (2026-12-05). Two ssh calls, each
@@ -638,6 +639,22 @@ def cmd_push(a) -> dict:
     return _on_box(dial, BOX_WITH_INPUT + " receive" + words, feed, box, src)
 
 
+#: THE BOX'S WATCH — vllm_lb/provision.py BOX_WATCH word for word (tests pin the two equal; this script runs with no
+#: gateway beside it, so it carries its own copy): the box's command runs in the background while a watcher looks at the
+#: shell's current parent and sends it SIGTERM once that changed — its ssh session ended. Without a pty a remote
+#: command is not signalled when its ssh dies: a cancelled push would leave the box receiving and hashing on.
+WATCH = ('b=$!; exec 3<&-; p=$PPID; { while :; do read -r s </proc/$$/stat; s=${s##*) }; set -- $s; '
+         '[ "$2" = "$p" ] || break; sleep 1; done; kill -TERM $b; } '
+         '</dev/null >/dev/null 2>&1 & w=$!; wait $b; r=$?; kill $w 2>/dev/null; exit $r')
+
+
+def watched(command: str) -> str:
+    """`command` as the box's shell runs it, stopped once its ssh session is gone, its stdin handed on through fd 3
+    (a background command's stdin is otherwise /dev/null). The watch needs the session's own sshd: the caller's dial is
+    a connection of its own (the gateway's `box_dial`), never a shared master whose sshd outlives the call."""
+    return f"exec 3<&0; {command} <&3 3<&- & {WATCH}"
+
+
 def _on_box(dial: list[str], command: str, feed, box: str, src: str) -> dict:
     """`command` run on the box through `dial`, `feed(stdin)` writing its input: the box's progress relayed, its
     closing JSON returned when ok, its error raised — or push's own failure, naming the box."""
@@ -649,7 +666,7 @@ def _on_box(dial: list[str], command: str, feed, box: str, src: str) -> dict:
         os._exit(143)
     signal.signal(signal.SIGTERM, end)                      # before the Popen: a cancel never leaves an ssh behind
     try:
-        holder.append(subprocess.Popen([*dial, command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        holder.append(subprocess.Popen([*dial, watched(command)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE))
     except OSError as exc:
         raise Failed(f"{dial[0]} (to {box}): {exc}") from None
