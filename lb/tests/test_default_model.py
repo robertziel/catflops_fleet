@@ -309,6 +309,12 @@ def test_models_in_openais_shape_with_the_alias_last(two_live):
         assert d["object"] == "model" and isinstance(d["created"], int) and isinstance(d["owned_by"], str)
     alias = listed["data"][-1]
     assert (alias["default_of"], alias["default_reason"], alias["default_tag"]) == ("A", "rule", None)
+    # Exactly ONE entry is `default: true` — the real model. Clients pick the default by that flag (fullclaudevllm
+    # refused to start with "several chat models are marked default ('…Inkling-2-Mini', 'default')", 2026-12-05); the
+    # alias says what it is with `alias: true` and `default_of`, never by claiming the flag itself.
+    assert [d["id"] for d in listed["data"] if d.get("default") is True] == ["A"], "one default: the real model"
+    assert alias["default"] is False and alias["alias"] is True
+    assert all(d.get("alias") is False for d in listed["data"][:-1]), "real entries say they are not an alias"
     status, _, one = _call(proxy, "GET", "/v1/models/default")
     assert status == 200 and one["id"] == "default" and one["object"] == "model"
     status, _, missing = _call(proxy, "GET", "/v1/models/nope")

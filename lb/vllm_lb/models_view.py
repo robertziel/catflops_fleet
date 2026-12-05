@@ -24,7 +24,8 @@ THE PROTOCOL: the alias is what a request of the client's API reaches — an Ant
 answering `anthropic_messages` (`models_payload(..., protocol=)`), an OpenAI one for any.
 THE DEFAULT ALIAS (default_model.py): one more entry, `id: "default"`, LAST (data[0] stays the default route's real
 model: fullclaudevllm and the chat read it), listed only while the default reaches a ready server, carrying the real
-model it reaches (`default_of`), why (`default_reason`: tagged | substitute | rule) and the tag (`default_tag`: the tagged model, null for none).
+model it reaches (`default_of`), `alias: true` and `default: false` (ONE entry has `default: true`, the real model —
+clients pick by that flag), why (`default_reason`: tagged | substitute | rule) and the tag (`default_tag`: the tagged model, null for none).
 Each real entry says whether it is its load balancer's tagged model (`default_tagged`: true/false)."""
 from __future__ import annotations
 
@@ -87,7 +88,7 @@ def models_payload(snap: Snapshot, cfg: Config, catalog=None, lb: str | None = N
                   **({"max_model_len_why": b.window_why} if b.max_model_len is None and b.window_why else {}),
                   "server": server_name(b, cfg),
                   "load_balancer": (lambda s: s.load_balancer if s is not None else None)(servers.get(server_name(b, cfg))),
-                  "default": i in unnamed,
+                  "default": i in unnamed, "alias": False,
                   "default_tagged": tagged(i, b),
                   # the API families that server answers (protocols.py); null = nothing states them
                   "protocols": (lambda ps: None if ps is None else list(ps))(protocols_of(b, snap, cfg, catalog))}
@@ -99,7 +100,9 @@ def models_payload(snap: Snapshot, cfg: Config, catalog=None, lb: str | None = N
                                  catalog=catalog, lb=lb)
         entry = next((d for d in data if d["id"] == real), None) if real is not None else None
         if entry is not None:
-            data.append({**entry, "id": ALIAS, "default": True, "default_tag": found.tagged,
+            # `default: False` + `alias: True`: exactly one entry carries the default flag — the real model — because
+            # clients pick the default by it (two flagged entries made fullclaudevllm refuse to start, 2026-12-05).
+            data.append({**entry, "id": ALIAS, "default": False, "alias": True, "default_tag": found.tagged,
                          "default_of": real, "default_reason": found.default})
     return {"object": "list", "data": data}
 
