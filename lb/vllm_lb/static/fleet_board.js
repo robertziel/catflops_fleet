@@ -856,6 +856,19 @@ function renderFleetBoard() {
 
 /** One write through the API: its answer, or the refusal in the API's own words in the bar (red, FB_SAY_BAD_MS).
  *  The board is read again either way. */
+/** A refusal the operator may override (`overridable`, its `warnings`): asked once — true to send it again anyway. */
+function overridableAsk(err) {
+  if (!err || err.overridable !== true) return false;
+  const warn = (err.warnings || []).filter((w) => w && w !== err.message);
+  return window.confirm(`${err.message}${warn.length ? `\n\n${warn.join('\n')}` : ''}\n\nStart anyway?`);
+}
+
+/** The warnings a Start went past, said after its own words. */
+function warnedText(j) {
+  const w = (j && j.warnings) || [];
+  return w.length ? ` — started anyway: ${w.join('; ')}` : '';
+}
+
 async function fbSend(method, url, body, okText, onRefused) {
   // onRefused(error): the caller says the refusal itself (a refused Start keeps the choice, fbGo) — else the bar does
   let ok = false;
@@ -865,8 +878,13 @@ async function fbSend(method, url, body, okText, onRefused) {
     const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body == null ? undefined : JSON.stringify(body) });
     try { j = await r.json(); } catch (e) { /* no body */ }
     ok = r.ok;
+    // INFORM, NEVER REFUSE (lb inform.py): a guard's refusal the operator may override is asked once, and sent again
+    // with `anyway: true` on yes — the warnings then travel in the answer
+    if (!ok && method === 'POST' && body && !body.anyway && overridableAsk(j && j.error)) {
+      return fbSend(method, url, Object.assign({}, body, { anyway: true }), okText, onRefused);
+    }
     if (!ok) refused(Object.assign({}, (j && j.error) || {}, { message: (j && j.error && j.error.message) || `${method} ${url} answered HTTP ${r.status}` }));
-    else if (okText) fbSay(typeof okText === 'function' ? okText(j) : okText);
+    else if (okText) fbSay((typeof okText === 'function' ? okText(j) : okText) + warnedText(j), !!(j && j.warnings && j.warnings.length));
   } catch (e) {
     refused({ message: `${method} ${url}: ${e.message || e}` });
   }

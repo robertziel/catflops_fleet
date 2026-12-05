@@ -78,7 +78,7 @@ import os
 import time
 
 from vllm_lb import inventory as inv
-from vllm_lb import placement, topology
+from vllm_lb import inform, placement, topology
 from vllm_lb.causes import Why, joined, kind_of
 from vllm_lb.fleet_store import FleetRefused
 
@@ -154,9 +154,10 @@ class ServersApi:
     # ── reading the body ───────────────────────────────────────────────────────────────────────
 
     def _body(self, h, shape: str, required: tuple[str, ...], optional: tuple[str, ...] = (),
-              nullable: tuple[str, ...] = (), lists: tuple[str, ...] = ()) -> dict | None:
+              nullable: tuple[str, ...] = (), lists: tuple[str, ...] = (), flags: tuple[str, ...] = ()) -> dict | None:
         """The POST's JSON object with exactly these keys — or None once refused (415 not JSON, 400 a key missing,
-        unknown or not a string; a `nullable` key may also be null, a `lists` key is a list instead)."""
+        unknown or not a string; a `nullable` key may also be null, a `lists` key is a list instead, a `flags` key a
+        JSON boolean)."""
         from vllm_lb.proxy import _as_json, _is_json_type
         raw, ctype = h.read_body(), h.headers.get("Content-Type")
         if not _is_json_type(ctype):
@@ -167,7 +168,11 @@ class ServersApi:
         if body is None:
             _refuse(h, 400, "invalid_request", f"{shape}: a JSON object is required")
             return None
-        unknown = sorted(set(body) - set(required) - set(optional))
+        unknown = sorted(set(body) - set(required) - set(optional) - set(flags))
+        bad_flags = [k for k in flags if k in body and not isinstance(body[k], bool)]
+        if bad_flags:
+            _refuse(h, 400, "invalid_request", f"{shape}: {', '.join(f'`{k}` must be true or false' for k in bad_flags)}")
+            return None
         missing = [k for k in required if k not in body]
         wrong = [k for k in (*required, *optional) if k in body
                  and not (isinstance(body[k], list) if k in lists else isinstance(body[k], str))
@@ -265,7 +270,7 @@ class ServersApi:
                                                          f"read at GET /lb/board")
         body = self._body(h, "a drop (POST /lb/servers)", ("recipe",), ("group", "box", "target", "load_balancer",
                                                                          "placements"),
-                          nullable=("load_balancer",), lists=("placements",))
+                          nullable=("load_balancer",), lists=("placements",), flags=(inform.ANYWAY,))
         if body is None:
             return None
         places = self._places(h, body)
@@ -281,11 +286,13 @@ class ServersApi:
                                                "box": getattr(why, "box", None), "message": why}})
         with self.run.lock:
             if "placements" in body:
-                status, answer = self._start_many(h, body["recipe"], places, body.get("load_balancer", BY_RULE))
+                status, answer = self._start_many(h, body["recipe"], places, body.get("load_balancer", BY_RULE),
+                                                  anyway=body.get(inform.ANYWAY, False))
             else:
                 status, answer = self._start_from_recipe(h, body["recipe"], places[0]["group"], places[0].get("box"),
                                                          load_balancer=body.get("load_balancer", BY_RULE),
-                                                         target=places[0].get("target"))
+                                                         target=places[0].get("target"),
+                                                         anyway=body.get(inform.ANYWAY, False))
         return h.send_json(status, answer)
 
     #: The keys of one place in `placements`.
@@ -396,12 +403,12 @@ class ServersApi:
 
     def _start_from_recipe(self, h, recipe_id: str, group: str, box: str | None, settings: dict | None = None,
                            label: str | None = None, load_balancer=BY_RULE, target: str | None = None
-                           ) -> tuple[int, dict]:
+                           , anyway: bool = False) -> tuple[int, dict]:
         """Place, write, join and switch up one recipe server (see the module) — (status, body). Under the run's
         lock. `settings`: the switch selection to start with (a move carries its server's), else the target's.
         `load_balancer`: the one to attach it to, None for none, BY_RULE for the one of its task when only one is.
         `target`: the target to place, None for the largest that fits."""
-        plan = self._plan(recipe_id, {"group": group, "box": box, "target": target})
+        plan = self._plan(recipe_id, {"group": group, "box": box, "target": target}, anyway=anyway)
         if not isinstance(plan, dict):
             return plan
         route = self._route(plan["recipe"], load_balancer)
@@ -409,11 +416,12 @@ class ServersApi:
             return route
         return self._launch(h, plan, route, settings, label)
 
-    def _start_many(self, h, recipe_id: str, places: list[dict], load_balancer) -> tuple[int, dict]:
+    def _start_many(self, h, recipe_id: str, places: list[dict], load_balancer, *, anyway: bool = False
+                    ) -> tuple[int, dict]:
         """"Start 2" (see the module): every place priced first, then all launched — or none, every refusal named."""
         plans, refusals = [], []
         for i, place in enumerate(places, 1):
-            plan = self._plan(recipe_id, place, taken=[q["name"] for q in plans])
+            plan = self._plan(recipe_id, place, taken=[q["name"] for q in plans], anyway=anyway)
             if isinstance(plan, dict):
                 shared = next((q for q in plans if set(q["boxes"]) & set(plan["boxes"])), None)
                 if shared is not None:
@@ -427,14 +435,18 @@ class ServersApi:
                 refusals.append({"placement": i, "group": place["group"], "box": place.get("box"),
                                  "status": status, "type": body["error"]["type"],
                                  "kind": body["error"].get("kind"), "cause_box": body["error"].get("box"),
-                                 "message": body["error"]["message"]})
+                                 "message": body["error"]["message"],
+                                 "overridable": body["error"].get("overridable", False),
+                                 "warnings": body["error"].get("warnings", [])})
         route = self._route(plans[0]["recipe"], load_balancer) if plans else None
         if not isinstance(route, (str, type(None))):
             return route
         if refusals:
             statuses = {r["status"] for r in refusals}
+            soft = all(r["overridable"] for r in refusals)
             return (statuses.pop() if len(statuses) == 1 else 409), {"error": {
                 "type": "placements_refused", "refusals": refusals,
+                **({"overridable": True, "warnings": [w for r in refusals for w in r["warnings"]]} if soft else {}),
                 # the first refusal's cause, for the board's one line (each refusal keeps its own)
                 "kind": refusals[0]["kind"], "box": refusals[0]["cause_box"],
                 "message": "nothing started: " + "; ".join(f"placement {r['placement']} ({r['group']}"
@@ -452,7 +464,9 @@ class ServersApi:
                     + (f"; {', '.join(started)} stopped and removed once off" if started else ""))}}
             started.append(answer["server"])
             plan["answer"] = answer
-        return 201, {"servers": [p["answer"] for p in plans]}
+        return 201, {"servers": [p["answer"] for p in plans],
+                     **({"warnings": [w for p in plans for w in p["warnings"]]} if any(p["warnings"] for p in plans)
+                        else {})}
 
     def _take_back(self, name: str) -> None:
         """A server this POST started, taken back: its switch off now, and a pending removal due now — the tick removes
@@ -467,9 +481,10 @@ class ServersApi:
         self._write_pending(name, {"server": name, "then": REMOVE, "removing_at": now, "asked_at": now,
                                    "stopped": True, "error": "", "taken_back": True})
 
-    def _plan(self, recipe_id: str, place: dict, taken=()) -> dict | tuple[int, dict]:
-        """One place priced (see the module): {name, recipe, target, boxes, p} — or (status, body) refusing it.
-        `taken`: names of servers this POST already plans."""
+    def _plan(self, recipe_id: str, place: dict, taken=(), *, anyway: bool = False) -> dict | tuple[int, dict]:
+        """One place priced (see the module): {name, recipe, target, boxes, p, anyway, warnings} — or (status, body)
+        refusing it. `taken`: names of servers this POST already plans. `anyway`: the operator's own "start it anyway"
+        (inform.py): a box another server holds, or a pool past its sum, is then a warning carried with the plan."""
         from vllm_lb import recipes
         fleet = self.run.cfg.fleet
         taken_dirs = (os.listdir(self._servers_dir()) if os.path.isdir(self._servers_dir()) else []) + list(taken)
@@ -488,21 +503,39 @@ class ServersApi:
         if not p.lit:
             return 409, {"error": {"type": "recipe_unplaceable", "kind": p.kind, "box": box, "message": (
                 f"{recipe_id} cannot be started on {p.group}: {p.reason}")}}
+        warnings: list[str] = []
+        if p.reason and not p.overridable and not p.blockers:
+            return 409, {"error": {"type": "box_busy" if p.kind == "box_busy" else (p.kind or "server_blocked"),
+                                   "kind": p.kind, "box": box, "message": p.reason}}
         if p.blockers:
             # the board's one sentence (who holds the box), and each blocker's full sentence beside it — a box shared
-            # past its memory names the GiB it would need against its box's pool (fleet.share_problem)
-            return 409, {"error": {"type": "server_blocked", "kind": p.kind, "box": box,
-                                   "message": f"{name} cannot start: {p.reason}",
-                                   "blockers": [b["reason"] for b in p.blockers]}}
-        if p.reason:
-            return 409, {"error": {"type": "box_busy", "kind": p.kind, "box": box, "message": p.reason}}
+            # past its memory names the GiB it would need against its box's pool (fleet.share_problem). INFORM, NEVER
+            # REFUSE (inform.py): blockers other servers cause are overridable; a box not set up is not.
+            soft, hard = inform.by_server(p.blockers)
+            reasons = [b["reason"] for b in p.blockers]
+            if hard:
+                return 409, {"error": {"type": "server_blocked", "kind": p.kind, "box": box,
+                                       "message": f"{name} cannot start: {p.reason}", "blockers": reasons}}
+            if not anyway:
+                return inform.overridable(409, "server_blocked", f"{name} cannot start: {p.reason}", reasons,
+                                          kind=p.kind, box=box, blockers=reasons)
+            warnings += reasons
+        elif p.reason:
+            # a build or a fetch beside a running server (placement: the head held) — the operator's to override
+            # (p.overridable: anything else returned above)
+            if not anyway:
+                return inform.overridable(409, "box_busy", p.reason, [p.reason], kind=p.kind, box=box)
+            warnings.append(p.reason)
         later = [s for s in p.provision if s.get("refused") or s["phase"] not in placement.RUNNABLE]
         if later:
             first = later[0]
             kind = first.get("refused_kind") or ("unreachable" if first["phase"] == placement.INVENTORY else None)
             return 409, {"error": {"type": "needs_provisioning", "kind": kind, "box": first["box"],
                                    "message": _phases(name, later), "provision": [dict(s) for s in later]}}
-        return {"name": name, "recipe": recipe, "target": recipe.targets[p.target], "boxes": list(p.boxes), "p": p}
+        if warnings:
+            log.warning("[servers] %s placed anyway (the operator's choice): %s", name, "; ".join(warnings))
+        return {"name": name, "recipe": recipe, "target": recipe.targets[p.target], "boxes": list(p.boxes), "p": p,
+                "anyway": anyway, "warnings": warnings}
 
 
     def _route(self, recipe, load_balancer):
@@ -537,16 +570,18 @@ class ServersApi:
         except FleetRefused as exc:
             return exc.status, {"error": {"type": exc.kind, "message": str(exc)}}
         answer = {"server": name, "recipe": recipe.model, "target": target.key, "boxes": list(p.boxes),
-                  "load_balancer": route, "routed": f"→ {route}" if route else NOT_ROUTED, "alerts": list(p.alerts)}
+                  "load_balancer": route, "routed": f"→ {route}" if route else NOT_ROUTED, "alerts": list(p.alerts),
+                  **({"warnings": list(plan["warnings"])} if plan.get("warnings") else {})}
         if p.provision:
             # PROVISIONED FIRST (provision.py): the job switches it up once every checkpoint and the image are on its boxes.
             self.provisioner.start(name, recipe=recipe.model, target=target.key, boxes=list(p.boxes),
-                                   settings=settings)
+                                   settings=settings, anyway=plan.get("anyway", False))
             log.info("[servers] %s written from recipe %s on %s (%s): provisioning first", name, recipe.model,
                      ", ".join(p.boxes), target.key)
             self.proxy.hub.notify_change()
             return 201, {**answer, "provisioning": [dict(s) for s in p.provision], "desired": None}
-        status, said = self.switch_up(name, {"recipe": recipe.model, "target": target.key, "settings": settings}, h)
+        status, said = self.switch_up(name, {"recipe": recipe.model, "target": target.key, "settings": settings,
+                                             "anyway": plan.get("anyway", False)}, h)
         if status != 202:
             # A REFUSED SWITCH TAKES THE ENTRY BACK OUT — its wish was never written and its name had no state before
             # this step (`free_name`), so nothing of it ever ran: its view, still `unknown` (never observed), is said
@@ -567,7 +602,10 @@ class ServersApi:
             return status, said
         log.info("[servers] %s started from recipe %s on %s (%s)%s", name, recipe.model, ", ".join(p.boxes),
                  target.key, f" → {route}" if route else " (not routed)")
-        return 201, {**answer, "desired": said.get("desired")}
+        return 201, {**answer, "desired": said.get("desired"),
+                     **({"warnings": answer.get("warnings", []) + [w for w in said.get("warnings", [])
+                                                                   if w not in answer.get("warnings", [])]}
+                        if said.get("warnings") else {})}
 
     def switch_up(self, name: str, job: dict, h=None) -> tuple[int, dict]:
         """Recipe server `name`'s first switch, up at its target's settings (or the `settings` a move carried) through
@@ -578,6 +616,8 @@ class ServersApi:
         kept = _Kept(h)
         body = (self._node_body(recipe, target, job.get("settings")) if target.boxes == 1
                 else self._start_body(recipe, target, job.get("settings")))
+        if job.get("anyway"):
+            body[inform.ANYWAY] = True          # the operator's "start it anyway", carried to the switch (inform.py)
         self.proxy._switch_body(kept, body, name)
         if target.boxes == 1 and kept.status == 200:
             # A local node's switch answers 200 with the wish it wrote (proxy `_local_switch`); a pair's 202. Either

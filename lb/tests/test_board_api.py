@@ -56,7 +56,7 @@ def test_the_board_is_a_get(gateway):  # noqa: F811
 
 
 @pytest.mark.parametrize("held_by", ["seen running", "boxes recorded, not observed yet"])
-def test_a_held_place_is_blocked_with_its_boxes_and_the_holders_words(gateway, held_by):  # noqa: F811
+def test_a_held_place_is_offered_with_the_holders_words_as_its_warning(gateway, held_by):  # noqa: F811
     g = gateway(off=())
     if held_by == "seen running":
         g.hub.set_cluster({**g.hub.cluster_views["pair"], "state": "running"}, "pair")
@@ -65,9 +65,13 @@ def test_a_held_place_is_blocked_with_its_boxes_and_the_holders_words(gateway, h
             g.run.record_boxes("pair")
     _, board = g.call("GET", "/lb/board")
     native = next(r for r in board["recipes"] if r["id"] == NATIVE)
-    assert native["lit"] is True and native["placements"] == [], "a held box never greys the tile"
-    held = next(b for b in native["blocked"] if b["boxes"] == ["node-1", "node-2"])
-    assert held["target"] == "2x-gb10" and held["reason"].startswith("node-1 and node-2 run pair — stop it or move it to start here ("), held
+    assert native["lit"] is True, "a held box never greys the tile"
+    # INFORM, NEVER REFUSE (inform.py, operator 2026-12-05): a place other servers hold is OFFERED, its warning said —
+    # Start asks once, then goes past it with `anyway`
+    held = next(p for p in native["placements"] if p["boxes"] == ["node-1", "node-2"])
+    assert held["target"] == "2x-gb10" and held["warning"].startswith(
+        "node-1 and node-2 run pair — stop it or move it to start here ("), held
+    assert not any(b["boxes"] == ["node-1", "node-2"] for b in native["blocked"])
 
 
 def test_the_board_states_each_boxs_facts(gateway):  # noqa: F811

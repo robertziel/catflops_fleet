@@ -276,6 +276,20 @@ server starts once every box's docker holds the image.
 every later send and reload is made from). On the other boxes, docker's copy is the only one — unless a box's images
 store is the head's drive, which holds the head's one archive.
 
+## Guards inform, never refuse (`inform.py`)
+
+Operator rule, 2026-12-05: a guard on a Start says what is wrong in numbers and lets the operator start anyway.
+
+| guard | without `anyway` | with `anyway: true` |
+|---|---|---|
+| box held by another server; stated needs past the box's pool (`share_problem`) | 409 `server_blocked`, `overridable: true`, `warnings` | starts; `warnings` in the answer, logged |
+| live MemAvailable short of the engine's start (`start_memory_problem`) | 409 `box_memory_short`, overridable | the wish is written; warning in the answer |
+| a build or fetch beside a running server (`build_held`, `prepare_problem`) | 409 `box_busy`, overridable; on a job, the step fails | the step runs; warning kept on the job (`warnings`) |
+
+The board offers those places too, each with its `warning`. Start asks once (a confirm with the warnings) and then sends the request again with `anyway: true`.
+
+These still refuse, because nothing could start: a box that has not passed box setup, hardware that cannot run the target, an image no box holds, no free node port, a malformed request.
+
 ## Not here yet
 
 - **Fleet `checkpoints.<id>` paths for a role that has a source:** they wait for the standard store layout

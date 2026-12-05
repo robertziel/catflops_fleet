@@ -37,7 +37,7 @@ round asks the boxes what they hold (servers_api `look_at`: inventory.Prober, re
 placement.image_steps names, until none is left:
   build  deploy/images/build.sh <engine> <build> <accelerator> remote <head> — ONE build, on the head, only while
          nothing else holds it (`ClusterRun.holders`; R7: a docker build on a unified-memory box under a running engine
-         crashed that engine) — "<box> is busy with <holder> and is needed to prepare this recipe" otherwise. Phase
+         crashed that engine) — placement.build_held's words otherwise. Phase
          "preparing <head> · N min", re-said every 15 s, so a 40-minute compile reads as alive.
   store  build.sh … store <head> <its images dir> — the head's docker copy saved ONCE as the archive at the image's
          standard path in its images store (`.verified` last); the source every other box is sent from.
@@ -184,6 +184,18 @@ class Job:
             self._said_at = now
             self.save()
             self.p.changed()
+
+    def past(self, why: str) -> None:
+        """A guard this job meets (a box another server holds, no room beside its holders): with the operator's
+        `anyway` (inform.py) the step goes on and the warning is kept on the job (`warnings`) and logged; without it,
+        the step fails in the guard's own words."""
+        if not self.state.get("anyway"):
+            raise StepFailed(why)
+        warned = self.state.setdefault("warnings", [])
+        if why not in warned:
+            warned.append(why)
+            log.warning("[provision] %s goes on anyway (the operator's choice): %s", self.name, why)
+            self.save()
 
     # ── the run ──────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -337,7 +349,7 @@ class ModelStep:
                 # a verify reads the whole checkpoint on the head, a fetch stages it there: both need it whole (R7)
                 why = p.prepare_problem(head, job.name)     # room beside its holders, in their stated GiB
                 if why:
-                    raise StepFailed(why)
+                    job.past(why)
                 if self._there(job, head, at[head]):
                     self._verify(job, head, at[head], item)   # a copy already there, never stamped (F2)
                 else:
@@ -375,7 +387,7 @@ class ModelStep:
                                  f"pins no source to fetch it from — stage it there, then Retry")
             why = p.prepare_problem(head, job.name)         # room beside its holders, in their stated GiB
             if why:
-                raise StepFailed(why)
+                job.past(why)
             item = Item(role, src)
             downloaded = self._download(job, item, rel)
             self._stage(job, head, downloaded, at, item)
@@ -601,7 +613,7 @@ class ImageStep:
             if s["phase"] == placement.BUILD:
                 busy = [h for h in job.p.holders(head) if h != job.name]
                 if busy:
-                    raise StepFailed(f"{head} is busy with {', '.join(busy)} and is needed to prepare this recipe")
+                    job.past(placement.build_held(head, busy))
                 self._build_sh(job, "preparing", "preparing " + head, engine, build, accelerator, "remote", fleet.boxes[head].ssh)
                 self._build_sh(job, "storing", f"storing the image in {head}'s images store", engine, build, accelerator,
                                "store", fleet.boxes[head].ssh, images)
@@ -857,9 +869,12 @@ class Provisioner:
 
     # ── the jobs ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-    def start(self, name: str, *, recipe: str, target: str, boxes: list[str], settings: dict | None) -> None:
-        """A new job for server `name` (just written to the fleet file), run at once."""
+    def start(self, name: str, *, recipe: str, target: str, boxes: list[str], settings: dict | None,
+              anyway: bool = False) -> None:
+        """A new job for server `name` (just written to the fleet file), run at once. `anyway`: the operator's "start it
+        anyway" (inform.py) — a step beside a server holding the box warns on the job instead of failing it."""
         state = {"server": name, "recipe": recipe, "target": target, "boxes": list(boxes), "settings": settings,
+                 "anyway": anyway, "warnings": [],
                  "state": RUNNING, "step": None, "phase": {"name": "preparing", "said": "preparing"}, "error": ""}
         self.save(name, state)
         self._run(name, state)

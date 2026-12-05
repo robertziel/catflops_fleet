@@ -120,7 +120,7 @@ function rrOptions(B, r) {
     const need = Object.values(p.memory_gib || {}).filter((v) => v != null);
     add({ key: fbKey(p), target: p.target, span: p.span, group: p.group, boxes: p.boxes, label: label(p.boxes, p.span, p.target),
       ok: true, place: p, need: need.length ? Math.max(...need) : null, of: p.boxes.length === 1 ? rrOf(B, p.boxes[0]) : null,
-      memory_reason: p.memory_reason || '', share: p.shares || null });
+      memory_reason: p.memory_reason || '', share: p.shares || null, warning: p.warning || '' });
   });
   (r.blocked || []).forEach((b) => add({ key: fbKey(b), target: b.target, span: b.span, group: null, boxes: b.boxes,
     label: label(b.boxes, b.span, b.target), ok: false, reason: b.reason, kind: b.kind == null ? null : b.kind }));
@@ -408,6 +408,8 @@ function rrOptionsHtml(B, st) {
       say = open ? `can't run: <span class="rr-full">${rrE(o.reason)}</span> <button class="rr-link" type="button" data-act="why" data-v="o:${rrE(o.key)}" aria-expanded="true">hide</button>`
         : `<span class="rr-clamp">can't run: ${rrE(o.reason || label)}</span><button class="rr-link" type="button" data-act="why" data-v="o:${rrE(o.key)}" aria-expanded="false">why</button>`;
     } else if (clash) say = `${rrE(clash)} is already picked`;
+    // INFORM, NEVER REFUSE (lb inform.py): a place a Start goes past says so; Start asks once, then runs it
+    else if (o.warning) say = `<span class="rr-clamp">⚠ ${rrE(o.warning)}</span>`;
     else if (o.need == null) say = `${o.span > 1 ? `across ${o.span} boxes` : '1 box'} · ${rrE(o.memory_reason || 'memory not estimated yet')}`;
     else if (o.span > 1) say = `across ${o.span} boxes · needs ${fbGb(o.need)} GB each`;
     else say = `1 box · needs ${fbGb(o.need)}${o.of == null ? ' GB · the box states no memory' : ` of ${fbGb(o.of)} GB`}`;

@@ -188,7 +188,8 @@ def test_a_head_held_when_the_build_would_begin_fails_the_job_naming_the_holder(
     assert drop(g)[0] == 201
     job = settle(g)
     assert job["state"] == "failed", job
-    assert job["error"] == "node-1 is busy with node-1-classic and is needed to prepare this recipe", job["error"]
+    assert job["error"] == ("node-1 has no image for this recipe: it is built there, which needs the box whole — it is "
+                            "busy with node-1-classic"), job["error"]
     assert world.calls == [], "nothing built on a held box"
 
 
@@ -197,7 +198,7 @@ def test_a_head_held_at_the_drop_is_refused_naming_the_holder_before_any_job(gat
     from vllm_lb.state import VLLM
     next(b for b in g.hub.backends() if b.kind == VLLM and b.box == "node-1").live = True
     status, body = drop(g)
-    assert status == 409 and "node-1 is busy with node-1-classic" in body["error"]["message"], body
+    assert status == 409 and "node-1 has no image for this recipe: it is built there, which needs the box whole — it is busy with node-1-classic" in body["error"]["message"], body
     assert "flash-next" not in g.proxy.servers_api.provisioner.jobs and world.calls == []
 
 
@@ -444,3 +445,19 @@ def test_the_gateway_image_carries_build_sh_and_resolves_the_tag_a_start_launche
     r = subprocess.run(["bash", str(PINS_DIR / "build.sh"), "tensorfold", "native", "nvidia-sm121", "ref"],
                        capture_output=True, text=True, timeout=30, env=env)
     assert r.returncode == 0 and native_item().rel == f"tensorfold/native/{r.stdout.strip()}", r
+
+
+def test_a_held_head_is_overridable_and_anyway_builds_beside_the_holder_saying_so(gateway, monkeypatch):  # noqa: F811
+    """INFORM, NEVER REFUSE (operator 2026-12-05): the drop on a held head says it may be overridden; `anyway: true`
+    writes it and its job BUILDS beside the holder (the operator's choice), the warning on the job and the answer."""
+    g, world = boot(gateway, monkeypatch, **{"node-1": {}, "node-2": {}})
+    from vllm_lb.state import VLLM
+    next(b for b in g.hub.backends() if b.kind == VLLM and b.box == "node-1").live = True
+    status, body = drop(g)
+    assert status == 409 and body["error"]["overridable"] is True, body
+    status, body = g.call("POST", "/lb/servers", {"recipe": NATIVE, "group": "pair", "anyway": True})
+    assert status == 201, body
+    assert any("busy with node-1-classic" in w for w in body["warnings"]), body
+    job = settle(g)
+    assert [c[0] for c in world.calls][:1] == ["remote"], "built beside the holder: the operator said so"
+    assert any("busy with node-1-classic" in w for w in job.get("warnings", [])), job

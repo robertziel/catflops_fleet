@@ -385,7 +385,8 @@ def test_the_head_held_by_a_broker_engine_refuses_a_build_in_plain_words(placed)
         b = next(b for b in hub.backends() if b.kind == VLLM and b.box == "node-1")
         b.live = True
     p, _, _ = placed(images=(), empty=("node-1", "node-2"), prep=classic_live)
-    assert p.reason == "node-1 is busy with node-1-classic and is needed to prepare this recipe", p.reason
+    assert p.reason == ("node-1 has no image for this recipe: it is built there, which needs the box whole — it is busy "
+                        "with node-1-classic"), p.reason
     assert p.kind == "box_busy"
 
 

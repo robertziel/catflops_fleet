@@ -90,7 +90,8 @@ def document(proxy) -> dict:
             continue
         places = _places(proxy, rid, recipe)
         lit = any(p.lit for p in places)
-        open_ = [p for p in places if p.lit and not p.reason]
+        # a place a Start may go past (inform.py: a box other servers hold) is offered too, its `warning` said
+        open_ = [p for p in places if p.lit and (not p.reason or p.overridable)]
         fitting = [p for p in places if p.fits and p.target is not None and p.reason]
         # grey: a fitting place's reason; else the first place's true misfit (placement.why_not), else what it needs
         reason = "" if lit else (fitting[0].reason if fitting

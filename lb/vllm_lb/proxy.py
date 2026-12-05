@@ -42,7 +42,7 @@ import urllib.parse
 from dataclasses import asdict, dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from vllm_lb import (events, health, messages_via_chat, multipart, panel_styles, prompt_count, protocols, roles, router,
+from vllm_lb import (events, health, inform, messages_via_chat, multipart, panel_styles, prompt_count, protocols, roles, router,
                      status_delta, topology, websearch)
 from vllm_lb.bench import BenchStore
 from vllm_lb.benchswarm import CAP_MIN_RANGE, BenchSwarm, SwarmRefused
@@ -2426,7 +2426,7 @@ class Proxy:
                                                    f"{'whole number' if kind is int else 'number'}"}})
         return h.send_json(200, topology.local_fit(cfg, overrides))
 
-    def _local_switch(self, h: _Handler, body: dict, cfg: Config) -> None:
+    def _local_switch(self, h: _Handler, body: dict, cfg: Config, *, anyway: bool = False) -> None:
         """POST /lb/servers/<name> for a node the LB REQUESTS and its host APPLIES (control `local`, node_control.py):
         `{enabled, force?, <fleet.MOVABLE key>?…}` becomes the node's WISH — the stored one's figures, moved by what
         the body names — after the fleet's ONE validator took it (`fleet.validate_launch`: the launch block's own rules,
@@ -2476,12 +2476,14 @@ class Proxy:
             return h.send_json(400, {"error": {"type": "invalid_launch", "message": str(exc),
                                                "movable": list(MOVABLE)}})
         why = self._start_memory(cluster, launch, cfg) if body["enabled"] else ""
+        if why and not anyway:
+            return h.send_json(*inform.overridable(409, "box_memory_short", why, [why]))
         if why:
-            return h.send_json(409, {"error": {"type": "box_memory_short", "message": why}})
+            log.warning("cluster: %s started anyway (the operator's choice): %s", cluster.name, why)
         wish = store.write(nc.UP if body["enabled"] else nc.DOWN, launch, now=now, force=force)
         log.info("cluster: node wish #%d %s %s%s", wish["id"], wish["state"], wish["launch"],
                  " (force)" if force else "")
-        return h.send_json(200, {"desired": wish})
+        return h.send_json(200, {"desired": wish, **({"warnings": [why]} if why else {})})
 
     #: The views of a node whose engine HOLDS its loaded memory on the box (counted as used in the box's report) — never
     #: `starting`: a node still loading, or crash-looping between attempts, holds nothing it would free.
@@ -2976,6 +2978,13 @@ class Proxy:
         cfg = self.hub.cluster_cfgs.get(name)
         if cfg is None:
             return self._not_in_run(h, name)
+        # INFORM, NEVER REFUSE (inform.py): `anyway` is the request's, never a switch or launch key
+        try:
+            anyway = inform.anyway_of(body)
+        except ValueError as exc:
+            return h.send_json(400, {"error": {"type": "invalid_request", "message": str(exc)}})
+        body = {k: v for k, v in body.items() if k != inform.ANYWAY}
+        warnings: list[str] = []
         switch = self._switch_for(name)
         # A BLUEPRINT IS NO SWITCH KEY (operator, 2026-10-30: "Blueprints meant to be only for agent to build their own
         # fleet settings, not something user chooses"): the reference setups are the setup wizard's, prefilled into a
@@ -2994,9 +3003,17 @@ class Proxy:
                 why = self._redescribed(name, cfg)
                 if why:
                     return h.send_json(409, {"error": {"type": "server_changed", "message": why}})
-                if blocked:
-                    return h.send_json(409, {"error": {"type": "server_blocked", "message": (
-                        f"server {cfg.cluster_name!r} cannot start: " + "; ".join(b["reason"] for b in blocked))}})
+                soft, hard = inform.by_server(blocked)
+                if hard or (soft and not anyway):
+                    message = f"server {cfg.cluster_name!r} cannot start: " + "; ".join(b["reason"] for b in blocked)
+                    if hard:
+                        return h.send_json(409, {"error": {"type": "server_blocked", "message": message}})
+                    return h.send_json(*inform.overridable(409, "server_blocked", message,
+                                                           [b["reason"] for b in soft]))
+                if soft:
+                    warnings = [b["reason"] for b in soft]
+                    log.warning("cluster: %s started anyway (the operator's choice): %s", cfg.cluster_name,
+                                "; ".join(warnings))
                 # A START DISARMS A PENDING REMOVAL (servers_api.py `disarm`; review r22): only the Remove flow
                 # deletes, so a Start after a bin — inside its Undo window or past it — is that bin's Keep, and a
                 # later ordinary Stop never takes the entry out.
@@ -3017,14 +3034,14 @@ class Proxy:
                     return h.send_json(503, {"error": {"type": "state_unwritable", "message": (
                         f"server {cfg.cluster_name!r} cannot start: the boxes it takes cannot be recorded ({exc})")}})
                 try:
-                    return self._switch_apply(h, body, cfg, switch)
+                    return self._switch_apply(_Warned(h, warnings), body, cfg, switch, anyway=anyway)
                 finally:
                     if not had and not self.run.wants_up(cfg.cluster_name):
                         self.run.forget_boxes(cfg.cluster_name)
         if body.get("enabled") is False and self.run is not None:
             # A STOP CANCELS A RUNNING PROVISIONING JOB (provision.py `stop`): it never switches the server up after.
             self.servers_api.provisioner.stop(name)
-        return self._switch_apply(h, body, cfg, switch)
+        return self._switch_apply(h, body, cfg, switch, anyway=anyway)
 
     def _not_in_run(self, h: _Handler, name: str) -> None:
         """409 server_inactive for declared server `name`, which is not in the run: DECLARED, NOT RUN — the fleet
@@ -3051,13 +3068,13 @@ class Proxy:
                     f"for the server as it is now")
         return ""
 
-    def _switch_apply(self, h: _Handler, body: dict, cfg: Config, switch) -> None:
+    def _switch_apply(self, h: _Handler, body: dict, cfg: Config, switch, *, anyway: bool = False) -> None:
         """`cluster_switch_request` past the box check: the switch for THIS cluster (`cfg`, `switch`), written — for a
         Start, while the caller holds the run's lock."""
         if cfg.cluster_configured and cfg.cluster_control == topology.NONE:
             return self._refuse_observed(h)
         if cfg.cluster_configured and cfg.cluster_control == topology.LOCAL:
-            return self._local_switch(h, body, cfg)
+            return self._local_switch(h, body, cfg, anyway=anyway)
         # THE ONE PARSER of a selection's settings (cluster.parse_settings): the switch's and the saved default's.
         settings, problem = parse_settings(body)
         if problem:
@@ -4399,3 +4416,19 @@ class Proxy:
                     retry_after_header(refusal.retry_after_s), "" if refusal.retry else ", no retry",
                     refusal.message)
         self._refuse(h, "no_backend", refusal.message, refusal.retry_after_s, retry=refusal.retry)
+
+
+class _Warned:
+    """A handler stand-in that adds the warnings a Start went past (inform.py) to a 2xx JSON answer — merged with any
+    the answer already says — and passes everything else through to the real handler."""
+
+    def __init__(self, h, warnings: list[str]) -> None:
+        self._h, self._warnings = h, list(warnings)
+
+    def send_json(self, status: int, obj: dict) -> None:
+        if self._warnings and status < 300 and isinstance(obj, dict):
+            obj = {**obj, "warnings": self._warnings + [w for w in obj.get("warnings", []) if w not in self._warnings]}
+        return self._h.send_json(status, obj)
+
+    def __getattr__(self, name):
+        return getattr(self._h, name)

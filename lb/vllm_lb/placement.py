@@ -109,12 +109,22 @@ class Placement:
         """The machine kind of `reason` (causes.py) — None when it may start ("" reason)."""
         return kind_of(self.reason)
 
+    @property
+    def overridable(self) -> bool:
+        """INFORM, NEVER REFUSE (inform.py): `reason` is one the operator may start past with `anyway` — a box other
+        servers hold (each blocker names its server), or a build or fetch beside them — never a box not set up, a
+        misfit, or a checkpoint that cannot be had."""
+        return bool(self.lit and self.reason and self.kind == "box_busy"
+                    and all(b.get("server") is not None for b in self.blockers))
+
     def view(self) -> dict:
         return {"group": self.group, "boxes": list(self.boxes), "target": self.target, "port": self.port,
                 "lit": self.lit, "reason": self.reason, "kind": self.kind, "blockers": [dict(b) for b in self.blockers],
                 "alerts": list(self.alerts), "provision": [dict(p) for p in self.provision],
                 "memory_gib": None if self.memory_gib is None else dict(self.memory_gib),
-                "memory_reason": self.memory_reason, "shares": None if self.shares is None else dict(self.shares)}
+                "memory_reason": self.memory_reason, "shares": None if self.shares is None else dict(self.shares),
+                # what a Start here goes past (inform.py) — "" where nothing warns
+                "warning": self.reason if self.overridable else ""}
 
 
 def needs(recipe) -> str:
@@ -572,10 +582,17 @@ def place(run, recipe_id: str, group: str, box: str | None = None, *, catalog, i
     first_setup = any(blockers[0] is u for u in unset) if blockers else False
     reason = (Why(_held_words(blockers), "box_setup" if first_setup else "box_busy")
               if blockers
-              else Why(f"{boxes[0]} is busy with {', '.join(busy)} and is needed to prepare this recipe", "box_busy")
+              else Why(build_held(boxes[0], busy), "box_busy")
               if busy else Why(prep_why, "box_busy") if prep_why else "")
     return Placement(recipe.model, g.name, boxes, target.key, port, reason, True, blockers, alerts, tuple(steps),
                      memory_gib=gib, memory_reason=gib_why, shares=shares)
+
+
+def build_held(box: str, held) -> str:
+    """WHY A BUILD CANNOT RUN: the box lacks the recipe's image, a build makes it there and needs the box whole, and a
+    server holds it — said in those words, so the board never blames the holder alone for a missing image (2026-12-05)."""
+    return (f"{box} has no image for this recipe: it is built there, which needs the box whole — it is busy with "
+            f"{', '.join(held)}")
 
 
 def _held_words(blockers) -> str:
