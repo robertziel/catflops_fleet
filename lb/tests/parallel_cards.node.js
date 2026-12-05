@@ -34,7 +34,7 @@ const window = { addEventListener() {}, innerWidth: 1280, innerHeight: 800, matc
 const api = new Function('document', 'window', 'fetch', 'location', 'setInterval', 'setTimeout',
   'getComputedStyle', 'ResizeObserver', 'localStorage', 'navigator',
   `var selectedCluster = null; ${src}
-  ;return { setTimeAxis, clusterTrack, targetOf, figureOf, clusterBackend, modelInfoOf, queueOpts, demoted, visibleBackends, renderClusterHead, catalogOf, serverCard, scopeQueue, renderServers,
+  ;return { setTimeAxis, clusterTrack, targetOf, figureOf, clusterBackend, modelInfoOf, queueOpts, demoted, visibleBackends, renderClusterHead, catalogOf, serverCard, scopeQueue, renderServers, machineGroups, engineHeads, boxesOfHead,
     select: (n) => { selectedCluster = n; } };`)(
   document, window, () => new Promise(() => {}), { search: '', href: '' }, () => 0, () => 0,
   () => ({}), undefined, window.localStorage, { userAgent: 'node' });
@@ -159,7 +159,7 @@ ok(!/\$\{seqs\} seqs/.test(src), 'the model line says seats, as the queue does')
 
 // 12. THE REQUESTS CARD IS THE SELECTED SERVER'S (operator, 2026-10-17): its head's rows — live and finished, by their
 //     `backend` — its own per-state counts and engine gauges (`queue.backends[url]`), its decode share; HELD turns (sent
-//     to no server yet) stay counted; another server's rows never appear. No server in the run: the whole queue.
+//     to no server yet) are the slim card's; another server's rows never appear. No server in the run: the whole queue.
 {
   const P = 'http://192.0.2.10:8100', G = 'http://198.51.100.20:8000';
   const q = { inflight: [{ id: 'a', backend: P, state: 'streaming' }, { id: 'b', backend: G, state: 'queued' }, { id: 'c', backend: P, state: 'prefill' }],
@@ -172,7 +172,9 @@ ok(!/\$\{seqs\} seqs/.test(src), 'the model line says seats, as the queue does')
       [G]: { engine_tok_s: null, why: 'first sample' } } } };
   const sp = api.scopeQueue(q, P);
   ok(sp.inflight.map((r) => r.id).join() === 'a,c' && sp.recent.map((r) => r.id).join() === 'r1', `the pair's rows alone: ${JSON.stringify(sp.inflight)}`);
-  ok(sp.counts.streaming === 1 && sp.counts.prefill === 1 && !sp.counts.queued && sp.counts.held === 2, `its counts, held kept: ${JSON.stringify(sp.counts)}`);
+  // HELD turns were sent to no server: since the queue moved under each engine card in the grid (2026-12-05) they are
+  // counted once, in the slim static card (`restQueue`, tests/queue_in_grid.node.js) — not in every server's
+  ok(sp.counts.streaming === 1 && sp.counts.prefill === 1 && !sp.counts.queued && sp.counts.held === 0, `its counts, held not its own: ${JSON.stringify(sp.counts)}`);
   ok(sp.inflight_total === 2 && sp.engine.running === 4 && sp.engine.backends === 1, 'its own total and engine gauges');
   ok(sp.decode.engine_tok_s === 30 && sp.decode.derived === 'how' && sp.decode.unmeasured === 0, 'its decode share, the method kept');
   const sg = api.scopeQueue(q, G);
@@ -191,6 +193,22 @@ ok(!/\$\{seqs\} seqs/.test(src), 'the model line says seats, as the queue does')
   api.renderServers(alone);
   ok(/org\/gui-2b/.test(byId('lb-servers').innerHTML) && !/Pair Model/.test(byId('lb-servers').innerHTML), 'the other off: gui alone');
   api.select(null);
+}
+{ // 14. THE ENGINE CARDS UNDER THEIR BOXES (operator 2026-12-05: "move these stats up below each box it belongs to. If
+  //     run on two boxes then simply expand to two grids"): a server's boxes join one slot; one a box of the Fleet
+  //     lists is drawn there, not in #lb-servers
+  const s = status();
+  const heads = api.engineHeads(s);
+  const two = heads.find((b) => api.boxesOfHead(s, b).length === 2);
+  ok(two, 'the pair spans two boxes');
+  const [a, b] = api.boxesOfHead(s, two);
+  const groups = api.machineGroups(s, [a, b, 'box-z'], heads);
+  ok(JSON.stringify(groups) === JSON.stringify([[a, b], ['box-z']]), `the pair's boxes share a slot: ${JSON.stringify(groups)}`);
+  ok(JSON.stringify(api.machineGroups(s, [a, 'box-z', b], [])) === JSON.stringify([[a], ['box-z'], [b]]),
+    'with no multi-box server shown every box is its own slot');
+  s.boxes = [a, b];
+  api.renderServers(s);
+  ok(!/Pair Model/.test(byId('lb-servers').innerHTML), 'the pair, on boxes the Fleet lists, is not drawn in #lb-servers');
 }
 // 13. NO FALLBACK (operator, 2026-10-17: "If can't run then can't run, no fallback box"): the page draws no fallback
 //     server, tile, lease or chip

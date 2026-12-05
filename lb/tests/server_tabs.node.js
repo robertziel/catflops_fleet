@@ -72,8 +72,9 @@ const status = { servers: { pair, node }, declared, backends: [] };
     `two server tabs rendered into the list, no Fleet or Clusters tab: ${list.innerHTML}`);
   const tPair = byId('tab-btn-s-pair'), tNode = byId('tab-btn-s-node');
   ok(/class="diode ok"/.test(list.innerHTML) && /class="diode off"/.test(list.innerHTML), 'a state dot per tab: running ok, off off');
-  ok(/<span class="cl-default"[^>]*>default<\/span>/.test(list.innerHTML) && (list.innerHTML.match(/cl-default/g) || []).length === 1,
-    'the default server is marked, once');
+  // NO "default" CHIP (operator 2026-12-05, "we don't need that?"): every server a default load balancer routes to
+  // carried it — four of six tabs — so it named nothing; the default is a load balancer's setting, shown there
+  ok(!/cl-default|>default</.test(list.innerHTML), 'no tab carries a default chip');
   ok(/data-server="pair"/.test(list.innerHTML) && /aria-controls="cluster-panel"/.test(list.innerHTML), 'a server tab controls the one server panel');
   ok(tPair.getAttribute('aria-selected') === 'true' && tNode.getAttribute('aria-selected') === 'false',
     'the first server is selected at load (no hash)');

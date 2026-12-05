@@ -1343,7 +1343,7 @@ const countsOf = (p) => !!p && Number.isInteger(p.total) && p.total > 0
   && Number.isInteger(p.completed) && p.completed >= 0 && p.completed <= p.total;
 const loadPassesOf = (c) => (Array.isArray((c.loading || {}).passes) ? c.loading.passes : []).filter(countsOf);
 
-function startupProgress(c) {
+function startupProgress(c, w = startupNow) {
   if (c.state !== 'starting') return '';
   const l = c.loading || {};
   const loadPasses = loadPassesOf(c).map((p) => {
@@ -1358,7 +1358,7 @@ function startupProgress(c) {
   // While a LoadPass counts, its bar says what runs; the StartupPhase is named only when none counts.
   // The tone of the clock, never its number: #cluster-state is a live region, so the headline may
   // say WHICH step and how it is going, and the trail outside says for how long.
-  const quiet = startupNow ? startupNow.quiet : null;
+  const quiet = w ? w.quiet : null;
   const tone = quiet == null ? ''
     : (quiet >= STARTUP_LONG_S ? ' long' : (quiet >= STARTUP_SLOW_S ? ' slow' : ''));
   const phase = l.phase && !(loadPasses.length && countsOf(l))
@@ -1401,7 +1401,10 @@ function startupProgress(c) {
  *  `sawBegin` is whether this page watched the step arrive. Opened mid-step it did not, and then
  *  the clock is a floor and says so ("≥"); the comparison against the steps before it, which would
  *  then be an upper bound dressed as a measurement, is not drawn at all. */
-let startupWatch = null;          // {since, sig, at, sawBegin} for the start being watched
+//: {since, sig, at, sawBegin} per server (its view's `name`; '' for a document from before names): the selected
+//: server's panel and every loading cell of the grid (`gridLoadingHtml`) watch their own start, and the same server
+//: read twice in one render keeps one clock — the second read sees the same signature and moves nothing.
+const startupWatches = new Map();
 //: THIS RENDER'S reading of it, taken once in `renderCluster` before anything draws. Two things show
 //: it — the StartupPhase headline inside #cluster-state and the trail outside it — and they must not
 //: disagree: a spinner turning calmly over "capturing CUDA graphs" while the trail underneath reads
@@ -1411,20 +1414,22 @@ let startupNow = null;
 function watchStartup(c, s) {
   const l = c.loading || {};
   const steps = (Array.isArray(l.steps) ? l.steps : []).filter((x) => typeof x === 'string' && x);
-  if (!steps.length) { startupWatch = null; return null; }
-  if (!isNum(s.now) || !isNum(c.since)) { startupWatch = null; return { steps, quiet: null }; }
+  const key = c.name || '';
+  if (!steps.length) { startupWatches.delete(key); return null; }
+  if (!isNum(s.now) || !isNum(c.since)) { startupWatches.delete(key); return { steps, quiet: null }; }
   const counts = loadPassesOf(c).map((p) => `${p.name}:${p.completed}/${p.total}`).join(',');
   const taken = isNum(l.taken_gib) ? l.taken_gib : null;
   const sig = `${l.phase || ''}|${counts}|${taken == null ? '' : taken}|${steps.join('\u0000')}`;
-  const prev = startupWatch;
+  const prev = startupWatches.get(key);
   const sameStart = !!prev && prev.since === c.since;
-  if (!sameStart || prev.sig !== sig) startupWatch = { since: c.since, sig, at: s.now, sawBegin: sameStart };
-  const quiet = Math.max(0, s.now - startupWatch.at);
+  if (!sameStart || prev.sig !== sig) startupWatches.set(key, { since: c.since, sig, at: s.now, sawBegin: sameStart });
+  const watch = startupWatches.get(key);
+  const quiet = Math.max(0, s.now - watch.at);
   // What the steps BEFORE this one took, from the two exact figures the wire carries: how long the
   // pair has been `starting` less the quiet. It over-counts by the seconds between the container
   // starting and its first recognised line, which can only make the earlier steps look SLOWER —
   // the safe direction for a comparison whose whole job is to not manufacture alarm.
-  return { steps, quiet, taken, sawBegin: startupWatch.sawBegin,
+  return { steps, quiet, taken, sawBegin: watch.sawBegin,
            before: Math.max(0, (s.now - c.since) - quiet) };
 }
 
@@ -1457,8 +1462,7 @@ const fmtQuiet = (sec) => {
 /** The trail: one row per step the head printed, oldest first, a repeat carrying its ordinal, and on
  *  the last row how long it has been there. No ETA, no percentage between samples, no row the log
  *  did not print. */
-function startupTrail() {
-  const w = startupNow;
+function startupTrail(w = startupNow) {
   if (!w) return '';
   const { steps, quiet, taken, sawBegin, before } = w;
   const seen = new Map();
@@ -1526,6 +1530,43 @@ function renderStartup(c) {
   const html = rescueNote(c) + startupTrail();
   el.hidden = !html;
   paint(el, html);
+}
+
+/** A LOADING SERVER'S GRID CELL (operator 2026-12-05: "improve loading model status, reuse left column in previous
+ *  version we used to load … keep similar informations about loading model here too"): box_grid.js `bgLoadingHtml`
+ *  draws the board's half — the phase, a job's count, the failure, Retry / Unload, what the place needs first — and
+ *  this hands it the status view's half from the panel's OWN builders: the strip with the current step marked
+ *  (`clusterTrack` / `stepStrip`), the current step's facts and load passes (`stepFacts`), a relaunch (`rescueNote`),
+ *  the head's trail and its clock (`startupTrail`, read per server: `watchStartup` keys by the view's name), the
+ *  planner's detail, a failed applier's words and log lines (`applierLine`).
+ *
+ *  The view speaks only for the state it holds: while the board names another — a provisioning job (its phase carries
+ *  `done`) runs before the node is started, a view a tick behind still says the last state — its words, clock, steps
+ *  and applier are about something else, and the board's half is drawn alone. A failure's reason is the view's detail
+ *  WHOLE (the board clamps it to 300 characters). '' when the server is not loading:
+ *  the engine card or the pill keeps the cell. */
+function gridLoadingHtml(s, srv, B) {
+  if (!srv || typeof bgLoading !== 'function' || !bgLoading(srv)) return '';
+  const p = srv.phase || {};
+  const c = ((s || {}).servers || {})[srv.name] || null;
+  const same = !!c && c.configured && !fbIsJob(p) && String(c.state) === p.name;
+  if (!same) return bgLoadingHtml(B, srv, fbNow(), null);
+  const since = isNum(c.since) && isNum(s.now) ? fmtAge(s.now - c.since) : null;
+  // THE LIMIT the gateway states for this wait: the RAM wait's own deadline (`freeing`), a node's finishing limit
+  // (its box's `hold.deadline_s`) — never one this page picks
+  const hold = Object.values(c.boxes || {}).map((o) => (o || {}).hold || {}).find((h) => isNum(h.deadline_s));
+  const limit = c.freeing && isNum(c.freeing.deadline) && isNum(c.freeing.since)
+    ? fmtAge(c.freeing.deadline - c.freeing.since)
+    : (c.state === 'finishing' && hold ? fmtAge(hold.deadline_s) : null);
+  const w = watchStartup(c, s);
+  const track = clusterTrack(c);
+  const bad = NEEDS_OPERATOR.includes(p.name) && p.name !== 'blocked';
+  const detail = !bad && c.detail && c.detail !== p.reason ? `<p class="bg-load-detail">${esc(c.detail)}</p>` : '';
+  const a = applierLine(c);
+  const applier = a && a.bad ? `<div class="bg-load-applier bad">${a.html}${a.tail}</div>` : '';
+  const body = detail + stepStrip(track) + stepFacts(c, track, w) + rescueNote(c) + startupTrail(w) + applier;
+  return bgLoadingHtml(B, bad && c.detail ? Object.assign({}, srv, { phase: Object.assign({}, p, { reason: c.detail }) }) : srv,
+    fbNow(), { since, limit, body, steps: !!w });
 }
 
 // ── the sequence: where a start (or a stop) is, as a strip of steps ───────────
@@ -1660,10 +1701,10 @@ function ranksFact(boxes) {
  *  drained; the load passes while the checkpoint is read, and the named phase while the head warms up,
  *  with the ranks. After a failure the same facts stay, where it failed. Everything the planner sees
  *  on each GB10 box is one disclosure further down (`#cluster-boxes`). */
-function stepFacts(c, track) {
+function stepFacts(c, track, w = startupNow) {
   if (!track || track.kind !== 'start' || track.current == null) return '';
   if (track.current <= 2) return `<div class="facts">${track.boxes.map((b) => boxFact(b, track.current === 2)).join('')}</div>`;
-  return `${startupProgress(c)}<div class="facts">${ranksFact(track.boxes)}</div>`;
+  return `${startupProgress(c, w)}<div class="facts">${ranksFact(track.boxes)}</div>`;
 }
 
 /** "42 s", "10 min", "3 h 12 min", "2 d 4 h" — the app's `elapsedText`. */
@@ -3777,9 +3818,18 @@ function renderLocalSettings(c, s) {
 function renderApplier(c) {
   const el = $('cluster-applier');
   if (!el) return;
-  const a = c.applier || null;
-  el.hidden = !a;
-  if (!a) return;
+  const line = applierLine(c);
+  el.hidden = !line;
+  if (!line) return;
+  paint(el, `<span>${line.html}</span>${line.tail}`);
+  el.classList.toggle('bad', line.bad);
+}
+
+/** The applier's line as markup — {html, tail (its last log lines, a <pre>), bad} — or null when nobody applies for
+ *  `c`. One builder for the panel (`renderApplier`) and a loading grid cell (`gridLoadingHtml`). */
+function applierLine(c) {
+  const a = (c && c.applier) || null;
+  if (!a) return null;
   const parts = [];
   let bad = !a.listening;
   parts.push(a.listening ? `applier · ${esc(a.host || '?')} · ${Math.round(a.heartbeat_age_s || 0)} s ago`
@@ -3814,8 +3864,7 @@ function renderApplier(c) {
     parts.push(`<b>container ${esc(k.status)}</b> · exit ${esc(String(k.exit_code))} · ${esc(String(k.restarts))} restarts`);
   }
   const tail = Array.isArray(a.log_tail) && a.log_tail.length ? `<pre class="cp-log">${esc(a.log_tail.join('\n'))}</pre>` : '';
-  paint(el, `<span>${parts.join(' &middot; ')}</span>${tail}`);
-  el.classList.toggle('bad', bad);
+  return { html: parts.join(' &middot; '), tail, bad };
 }
 
 /** Start / Stop for a node the LB requests: the selection on screen with Start, nothing but the stop with Stop. */
@@ -5536,46 +5585,228 @@ function machineBoxes(s) {
 const clustersOfBox = (s, box) => Object.values((s || {}).servers || {})
   .filter((c) => (topologyOf(c).boxes || []).includes(box)).map((c) => c.name);
 
+/** The boxes a server's head runs on (its topology), head first; its own box where none is stated. */
+const boxesOfHead = (s, b) => {
+  const t = topologyOf(clusterViewOf(s, b)).boxes;
+  return Array.isArray(t) && t.length ? t : (b.box ? [b.box] : []);
+};
+
+/** The engine cards the page shows: every server of the run with a visible head, the selected one first; one server
+ *  alone, its head. */
+function engineHeads(s) {
+  const head = headOf(s, theCluster(s));
+  const heads = columnHeads(s);
+  return heads.length > 1 ? [head, ...heads.filter((b) => b !== head)].filter((b) => heads.includes(b))
+    : visibleBackends(s).filter((b) => head && b === head);
+}
+
+/** THE FLEET'S SLOTS (operator 2026-12-05: "move these stats up below each box it belongs to. If run on two boxes then
+ *  simply expand to two grids"): a box alone, or the boxes a shown multi-box server spans, joined into one slot as
+ *  wide as they are — [[box], [box-a, box-b], …] in the fleet's order. */
+function machineGroups(s, boxes, heads) {
+  const groupOf = new Map(boxes.map((b) => [b, [b]]));
+  heads.forEach((h) => {
+    const on = boxesOfHead(s, h).filter((b) => groupOf.has(b));
+    if (on.length < 2) return;
+    const joined = [...new Set(on.flatMap((b) => groupOf.get(b)))];
+    joined.forEach((b) => groupOf.set(b, joined));
+  });
+  const out = [];
+  boxes.forEach((b) => { const g = groupOf.get(b); if (!out.includes(g)) out.push(g); });
+  return out.map((g) => boxes.filter((b) => g.includes(b)));
+}
+
+/** THE GRID'S ROWS (box_grid.js): one per model type on one box, the same under every box — from the board when it
+ *  has been read, else one per visible one-box engine (its cards still drawn while the board is read). */
+function gridRows(s, boxes, heads) {
+  const B = typeof fbState !== 'undefined' ? fbState.B : null;
+  if (B && typeof bgRows === 'function') return bgRows(B, boxes);
+  return heads.filter((b) => boxesOfHead(s, b).length === 1).map((b) => ({ key: `s:${b.server}`, recipe: null }));
+}
+
+/** The engine a cell of the grid shows: the head of row `row`'s server on `box` when it is up, else null. */
+function gridCellHead(s, row, box, heads) {
+  const B = typeof fbState !== 'undefined' ? fbState.B : null;
+  const keyOf = (name) => {
+    const srv = B && Array.isArray(B.servers) ? B.servers.find((x) => x.name === name) : null;
+    return srv && typeof bgKey === 'function' ? bgKey(srv) : `s:${name}`;
+  };
+  const head = heads.find((b) => { const on = boxesOfHead(s, b); return on.length === 1 && on[0] === box && keyOf(b.server) === row.key; }) || null;
+  // NOT SERVING YET: the board's status (its phase, progress, reason — box_grid.js `bgServerPill`), not an engine card
+  // that can only say "Not answering" while the server downloads, loads or failed (operator 2026-12-05)
+  const srv = head && B && Array.isArray(B.servers) ? B.servers.find((x) => x.name === head.server) : null;
+  if (srv && typeof bgServing === 'function' && !bgServing(srv)) return null;
+  return head;
+}
+
+/** One cell of the grid with no engine up in it (`gridCellHead` null): the board's cell — its state and Start / Stop,
+ *  a "+" that runs the row's recipe here, or nothing with its reason on hover. An engine's cell is `paintEngines`'. */
+function gridCellHtml(s, row, box) {
+  const B = typeof fbState !== 'undefined' ? fbState.B : null;
+  if (!B || typeof bgCell !== 'function') return '';
+  const cell = bgCell(B, row, box);
+  if (cell.kind === 'server') return gridLoadingHtml(s, cell.server, B) || bgServerPill(B, cell.server);
+  if (cell.kind === 'plus') return bgPlusHtml(cell.recipe, cell.place, box);
+  return `<div class="bg-none" title="${esc(cell.why)}"></div>`;
+}
+
+/** THE HEADS THE GRID SHOWS, as `renderMachines` last placed them: each has its requests queue under its card, and
+ *  `renderRequests` fills those — what none of them shows goes to the slim static card. */
+let gridHeads = [];
+
+/** AN ENGINE CELL (operator 2026-12-05: "merge queue part of that grid too"): per head, its engine card and under it its
+ *  requests queue (`rqCellHtml`). The queue is built ONCE per server and kept — `renderRequests` keeps its rows as the
+ *  same elements, so a kill hold or a hover is not torn down by a poll; only the card is painted again. Built with
+ *  createElement, not one innerHTML, so the queue survives the card's repaint. */
+function paintEngines(el, s, heads) {
+  const want = heads.map((h) => h.server).join('\u0001');
+  if (el.dataset.engines !== want) {
+    if (el.replaceChildren) el.replaceChildren(); else el.innerHTML = '';
+    heads.forEach((h) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'bg-engine';
+      wrap.dataset.server = h.server;
+      const card = document.createElement('div');
+      card.className = 'bg-card';
+      const q = document.createElement('section');
+      q.id = `lb-requests-${h.server}`;
+      q.className = 'card requests rq-cell';
+      q.setAttribute('aria-label', `${h.server}: requests`);
+      q.innerHTML = rqCellHtml(h.server);
+      wrap.appendChild(card);
+      wrap.appendChild(q);
+      el.appendChild(wrap);
+      rqChrome(h.server, q);
+    });
+    el.dataset.engines = want;
+    painted.delete(el);                  // a later `paint` of this cell (a "+" again) must write, not match a stale record
+  }
+  // the card, then Unload / Force unload as its footer (box_grid.js `bgCardActs`) — the board's entry of the server
+  const B = typeof fbState !== 'undefined' ? fbState.B : null;
+  const acts = (h) => {
+    const srv = B && Array.isArray(B.servers) ? B.servers.find((x) => x.name === h.server) : null;
+    return srv && typeof bgCardActs === 'function' ? bgCardActs(srv) : '';
+  };
+  // a head not answering while its server loads (or failed loading): the loading module in the card's place — the
+  // engine card takes over once the head answers
+  const loading = (h) => {
+    const srv = !h.live && B && Array.isArray(B.servers) ? B.servers.find((x) => x.name === h.server) : null;
+    return srv ? gridLoadingHtml(s, srv, B) : '';
+  };
+  heads.forEach((h, i) => paint(el.children[i].children[0], loading(h) || serverCard(s, h) + acts(h)));
+}
+
+/** A grid cell that holds no engine: its html, and no engine wrapper left behind. */
+function paintCell(el, html) {
+  if (el.dataset.engines !== undefined) { delete el.dataset.engines; painted.delete(el); }
+  paint(el, html);
+}
+
 function renderMachines(s) {
   const host = $('lb-backends');
   if (!host) return;
-  const have = new Map([...host.children].map((el) => [el.dataset.box, el]));
-  machineBoxes(s).forEach((box, i) => {
-    // THE SLOT: the card and, under it, its flight recorder's strip (recorder.js) — two rows of one subgrid
-    // (recorder.css `.machine-slot`), so a closed strip adds nothing to the card's height and an open one grows only
-    // the strip's row. The power control still finds `#lb-backends article.card`.
-    let slot = have.get(box);
-    have.delete(box);
+  const boxes = machineBoxes(s);
+  const heads = engineHeads(s);
+  const rows = gridRows(s, boxes, heads);
+  const rowKeys = rows.map((r) => r.key).join('|');
+  // every slot spans the same rows (card · strip · one per model · the multi-box engines · Run recipe): a row of the
+  // grid lines up across the boxes (recorder.css `.machine-slot`, a subgrid)
+  host.style.setProperty('--rows', String(rows.length + 4));
+  host.style.setProperty('--cols', String(boxes.length));
+  const have = new Map([...host.children].map((el) => [el.dataset.key, el]));
+  const placed = [];
+  // THE ROW HEADERS (box_grid.js `bgRowHead`; operator 2026-12-05: "on left no information, load balanced model?"):
+  // a first slot spanning the same rows, one header per model row — what it is, where it answers, how many replicas
+  // serve, their measured figures, +1. The board's header text also goes on each row's cells as `data-label`, the
+  // slim line a narrow fleet shows instead of the column (box_grid.css). No model row: no column.
+  const B = typeof fbState !== 'undefined' ? fbState.B : null;
+  const rowHeads = typeof bgRowHead === 'function' ? rows.map((r) => bgRowHead(B, r, boxes, s.backends)) : [];
+  const headed = rowHeads.length > 0;
+  host.classList.toggle('bg-headed', headed);
+  const HEADS = '\u0001heads';
+  if (headed) {
+    let hs = have.get(HEADS);
+    have.delete(HEADS);
+    if (!hs) {
+      hs = document.createElement('div');
+      hs.className = 'machine-slot bg-heads';
+      hs.dataset.key = HEADS;
+      hs.setAttribute('aria-label', 'what each row of the fleet is');
+    }
+    if (host.firstElementChild !== hs) host.insertBefore(hs, host.firstElementChild);
+    // the caps of the rows that are not a model's stay quiet: the box row named, the strip / multi-box / run rows blank
+    paint(hs, '<div class="bg-hcap">Boxes</div><div class="bg-hcap"></div>'
+      + rowHeads.map((h, ri) => bgHeadHtml(h, ri)).join('') + '<div class="bg-hcap"></div><div class="bg-hcap"></div>');
+  }
+  const at = headed ? 1 : 0;
+  machineGroups(s, boxes, heads).forEach((group, gi) => {
+    const i = gi + at;
+    // THE SLOT: each box's card, under it its flight recorder's strip (recorder.js), under that one cell per model row
+    // (box_grid.js), a server across the slot's boxes spanning them, then "+ Run recipe". The power control still
+    // finds `#lb-backends article.card.machine`.
+    const key = group.join('+');
+    let slot = have.get(key);
+    have.delete(key);
     if (!slot) {
       slot = document.createElement('div');
       slot.className = 'machine-slot';
-      slot.dataset.box = box;
-      slot.innerHTML = `<article class="card machine" data-box="${esc(box)}"><div class="card-head"><div class="box-id"></div></div>`
-        + '<div class="machine-body"></div></article><div class="rec"></div>';
+      slot.dataset.key = key;
+      slot.dataset.box = group[0];
+      slot.style.setProperty('--span', String(group.length));
+      slot.innerHTML = group.map((box) => `<article class="card machine" data-box="${esc(box)}"><div class="card-head"><div class="box-id"></div></div>`
+        + '<div class="machine-body"></div></article>').join('')
+        + group.map((box) => `<div class="rec" data-box="${esc(box)}"></div>`).join('');
+    }
+    if (slot.dataset.rows !== rowKeys || !slot.querySelector('.bg-run-cell')) {
+      // the model rows changed: their cells are laid out again, in order after the strips (the cards and strips stay)
+      slot.querySelectorAll('.bg-cell').forEach((el) => el.remove());
+      const cells = rows.flatMap((r, ri) => group.map((box) => `<div class="bg-cell" data-row="${ri}" data-box="${esc(box)}"></div>`))
+        .concat(['<div class="bg-cell span-engines"></div>'])
+        .concat(group.map((box) => `<div class="bg-cell bg-run-cell" data-box="${esc(box)}"></div>`));
+      slot.insertAdjacentHTML('beforeend', cells.join(''));
+      slot.dataset.rows = rowKeys;
     }
     if (host.children[i] !== slot) host.insertBefore(slot, host.children[i] || null);
-    const card = slot.querySelector('article');
-    const h = (s.hardware || {})[box] || {};
-    card.classList.toggle('stale', !!h.stale);
-    // The Fleet section is every box, whichever server is selected; the selected server's boxes are MARKED.
-    const servers = clustersOfBox(s, box);
-    card.classList.toggle('selected', !!(theCluster(s) || {}).name && servers.includes(theCluster(s).name));
-    // The box's name is the FIRST TEXT of .box-name: that is how the power control knows whose card this is.
-    paint(card.querySelector('.box-id'), `<div class="box-name">${esc(box)} <span class="box-host">${esc(h.host && h.host !== box ? h.host : '')}</span></div>`
-      + servers.map((n) => `<span class="tag box-cluster" title="server ${esc(n)} runs a rank here">${esc(n)}</span>`).join('')
-      + (h.stale ? `<span class="stale">no sample for ${Math.round(h.age_s)}s</span>` : ''));
-    paint(card.querySelector('.machine-body'), machineBody(s, box));
-    // The strip also carries the box's health (hwextra.js): its figures on the closed line, its RoCE / disk /
-    // models sections in the open recorder.
-    // `html` is a builder: recorder.js draws the sections with the user's own port toggles, on this status
-    // and on its own repaints between statuses.
-    const hx = typeof hwExtraStrip === 'function'
-      ? { ...hwExtraStrip(h, s, box), html: (ports) => hwExtraHtml(h, s, box, ports) } : null;
-    if (typeof recorderPaint === 'function') recorderPaint(slot.querySelector('.rec'), box, h.recorder || null, hx);
-    // CHECK and HISTORY (observe.js): the card head's two on-demand buttons.
-    if (typeof observePaint === 'function') observePaint(card, box);
+    group.forEach((box) => paintMachine(s, slot, box));
+    rows.forEach((r, ri) => group.forEach((box) => {
+      const cell = slot.querySelector(`.bg-cell[data-row="${ri}"][data-box="${box}"]`);
+      const label = rowHeads[ri] ? bgHeadLine(rowHeads[ri]) : '';
+      if (cell.dataset.label !== label) cell.dataset.label = label;
+      const head = gridCellHead(s, r, box, heads);
+      if (head) { placed.push(head); paintEngines(cell, s, [head]); } else paintCell(cell, gridCellHtml(s, r, box));
+    }));
+    const spans = heads.filter((b) => boxesOfHead(s, b).length > 1 && boxesOfHead(s, b).every((x) => group.includes(x)));
+    placed.push(...spans);
+    paintEngines(slot.querySelector('.span-engines'), s, spans);
+    group.forEach((box) => paint(slot.querySelector(`.bg-run-cell[data-box="${box}"]`),
+      typeof bgRunHtml === 'function' ? bgRunHtml(box) : ''));
   });
   have.forEach((el) => el.remove());
+  gridHeads = placed;
+  if (typeof bgModalPaint === 'function') bgModalPaint();
+}
+
+/** One box's card and its recorder strip, inside its slot. */
+function paintMachine(s, slot, box) {
+  const card = slot.querySelector(`article[data-box="${box}"]`);
+  const h = (s.hardware || {})[box] || {};
+  card.classList.toggle('stale', !!h.stale);
+  // The Fleet section is every box, whichever server is selected; the selected server's boxes are MARKED.
+  const servers = clustersOfBox(s, box);
+  card.classList.toggle('selected', !!(theCluster(s) || {}).name && servers.includes(theCluster(s).name));
+  // The box's name is the FIRST TEXT of .box-name: that is how the power control knows whose card this is.
+  paint(card.querySelector('.box-id'), `<div class="box-name">${esc(box)} <span class="box-host">${esc(h.host && h.host !== box ? h.host : '')}</span></div>`
+    + servers.map((n) => `<span class="tag box-cluster" title="server ${esc(n)} runs a rank here">${esc(n)}</span>`).join('')
+    + (h.stale ? `<span class="stale">no sample for ${Math.round(h.age_s)}s</span>` : ''));
+  paint(card.querySelector('.machine-body'), machineBody(s, box));
+  // The strip also carries the box's health (hwextra.js): its figures on the closed line, its RoCE / disk /
+  // models sections in the open recorder. `html` is a builder: recorder.js draws the sections with the user's own
+  // port toggles, on this status and on its own repaints between statuses.
+  const hx = typeof hwExtraStrip === 'function'
+    ? { ...hwExtraStrip(h, s, box), html: (ports) => hwExtraHtml(h, s, box, ports) } : null;
+  if (typeof recorderPaint === 'function') recorderPaint(slot.querySelector(`.rec[data-box="${box}"]`), box, h.recorder || null, hx);
+  // CHECK and HISTORY (observe.js): the card head's two on-demand buttons.
+  if (typeof observePaint === 'function') observePaint(card, box);
 }
 
 function renderQueued(s) {
@@ -5698,15 +5929,16 @@ function waitCell(r, eng) {
  *  not tokens. No figure for the total is no number here: the reason (`tok_s_why`) in its place. */
 let decodeHow = null;   // the LB's own words for the method (`queue.decode.derived`), set by `renderRequests`
 function decodeCell(r) {
-  const ev = r.deltas ? `Δ${fmtInt(r.deltas)} ev` : '';
+  // the events part is its own span: a narrow card (one box's grid column) drops it, the rate stays (gateway.css)
+  const ev = r.deltas ? `<span class="rq-ev"><i>·</i>Δ${fmtInt(r.deltas)} ev</span>` : '';
   if (!isNum(r.tok_s)) {
     const why = r.tok_s_why || 'not reported';
     return `<span class="rq-num rq-decode" title="${esc(`no tok/s: ${why} · content events since message_start`)}">`
-      + `${esc(shortWhy(why))}${ev ? `<i>·</i>${ev}` : ''}</span>`;
+      + `${esc(shortWhy(why))}${ev}</span>`;
   }
   const title = [decodeHow || 'derived', `${fmtInt(r.window_events)} events in the window`,
     `${fmtInt(r.deltas)} since message_start`].filter(Boolean).join(' · ');
-  return `<span class="rq-num rq-decode" title="${esc(title)}">≈${fig(r.tok_s)} tok/s${ev ? `<i>·</i>${ev}` : ''}</span>`;
+  return `<span class="rq-num rq-decode" title="${esc(title)}">≈${fig(r.tok_s)} tok/s${ev}</span>`;
 }
 
 /** A reason in a cell: its first clause, the whole on hover. */
@@ -5728,7 +5960,9 @@ function requestParts(r, eng, kill) {
   const decode = decodeCell(r);
   const last = `<span class="rq-num rq-last" title="since the last byte · keepalives">${dash(r.last_byte_s, fmtDuration)}`
     + `${r.keepalives ? `<i>·</i>${fmtInt(r.keepalives)} ka` : ''}</span>`;
-  return { title: `age ${fmtDuration(r.age_s) || '—'}`,
+  // why a queued turn waits rides on its state cell's hover too: the narrowest card has no WAIT column (gateway.css)
+  const waits = r.state === 'queued' && waitText(eng) ? ` · waits: ${waitText(eng)}` : '';
+  return { title: `age ${fmtDuration(r.age_s) || '—'}${waits}`,
     state: (kill ? killBadge(kill) : stateBadge(key, r)) + `<span class="rq-phase">${dash(r.phase_s, fmtDuration)}</span>`,
     cells: waitCell(r, eng) + requestCells(r, decode, last, kill && kill.phase === 'refused' ? kill.text : null) };
 }
@@ -5893,7 +6127,7 @@ function finishedCells(r) {
 }
 
 /** The finished table's head: its decode column is the engine's output count, its last the stop reason. */
-const RECENT_HEAD = '<div class="rq-row rq-head" aria-hidden="true"><span class="rq-state">state</span><span>client</span><span class="rq-model">model</span><span class="rq-msgs" title="messages / tools">msg/tool</span><span title="prompt tokens · cached share">prompt</span><span title="time to first byte: queue + prefill">ttft</span><span title="output tokens (the engine count) · decode tok/s">output</span><span class="rq-split" title="thinking share · tool_use blocks">split</span><span class="rq-last" title="stop reason, or why it failed">stop</span><span class="rq-box">box</span><span>text</span></div>';
+const RECENT_HEAD = '<div class="rq-row rq-head" aria-hidden="true"><span class="rq-state">state</span><span>client</span><span class="rq-model">model</span><span class="rq-msgs" title="messages / tools">msg/tool</span><span class="rq-prompt" title="prompt tokens · cached share">prompt</span><span class="rq-ttft" title="time to first byte: queue + prefill">ttft</span><span title="output tokens (the engine count) · decode tok/s">output</span><span class="rq-split" title="thinking share · tool_use blocks">split</span><span class="rq-last" title="stop reason, or why it failed">stop</span><span class="rq-box">box</span><span>text</span></div>';
 
 /** The GATEWAY's count: its relays in flight to the server(s) this card shows — every row state, listed or past the
  *  cap; held turns (sent to no server) are not among them. One definition, for the head and the note. */
@@ -5903,13 +6137,15 @@ const gatewayCount = (q) => (isNum(q.inflight_total) ? q.inflight_total : (q.inf
  *  2026-10-30: "why shows only one request if queue tells 2?" — the QUEUE tile is the engine's read, the rows are
  *  this gateway's, and printing them apart hid that they are two counts), then the gateway's rows per state, the
  *  held as a count, the decode sum. No engine read: a dash, never a 0. */
-function requestCounts(q) {
+function requestCounts(q, compact) {
   const c = q.counts || {};
   const shown = (q.inflight || []).length;
   const total = gatewayCount(q);
   const parts = [`<span class="rq-fig rq-gateway" title="this gateway's relays in flight now (the rows below)">gateway <b>${fmtInt(total)}</b></span>`];
   const e = q.engine;
-  if (e) {
+  if (q.rest) {
+    // the slim card (`restQueue`): no one engine is behind its rows, so no engine figure is claimed
+  } else if (e) {
     const why = isNum(e.waiting_capacity) && isNum(e.waiting_deferred)
       ? ` <span title="vllm:num_requests_waiting_by_reason — capacity: a seat, KV blocks or the step's token budget; deferred: a KV transfer, a LoRA budget, a blocked status">`
         + `<b>${fmtInt(e.waiting_capacity)}</b> capacity <b>${fmtInt(e.waiting_deferred)}</b> deferred</span>` : '';
@@ -5918,13 +6154,16 @@ function requestCounts(q) {
   } else {
     parts.push('<span class="rq-fig rq-engine" title="no /metrics read: running / waiting unknown">engine <b>—</b></span>');
   }
-  ['streaming', 'prefill', 'queued', 'sent'].filter((k) => c[k])
-    .forEach((k) => parts.push(`<span class="rq-fig ${REQUEST_STATES[k].tone}"><b>${fmtInt(c[k])}</b> ${REQUEST_STATES[k].label.toLowerCase()}</span>`));
-  if (total > shown) parts.push(`<span class="rq-fig"><b>+${fmtInt(total - shown)}</b> unlisted</span>`);
-  if (c.held) parts.push(`<span class="rq-fig warn" title="admitted · nothing sent to any backend"><b>${fmtInt(c.held)}</b> held</span>`);
+  const states = ['streaming', 'prefill', 'queued', 'sent'].filter((k) => c[k])
+    .map((k) => `<span class="rq-fig ${REQUEST_STATES[k].tone}"><b>${fmtInt(c[k])}</b> ${REQUEST_STATES[k].label.toLowerCase()}</span>`);
+  if (total > shown) states.push(`<span class="rq-fig"><b>+${fmtInt(total - shown)}</b> unlisted</span>`);
+  if (c.held) states.push(`<span class="rq-fig warn" title="admitted · nothing sent to any backend"><b>${fmtInt(c.held)}</b> held</span>`);
   const d = decodeSum(q.decode);
-  if (d) parts.push(d);
-  return parts.join('<span class="rq-sep">·</span>');
+  // COMPACT (a grid cell's one clipped line, operator 2026-12-05): what the rows are doing first — the gateway's and
+  // the engine's figures after them, the whole line on hover and in the opened card
+  const all = compact ? [...states, ...parts] : [...parts, ...states];
+  if (d) all.push(d);
+  return all.join('<span class="rq-sep">·</span>');
 }
 
 /** WHY THE TWO COUNTS DIFFER, one muted line under the head, or '' when they agree or the engine was not read (no
@@ -5970,7 +6209,7 @@ function recentSummary(recent) {
 /** THE QUEUE AS ONE SERVER'S (`url`, its head): the rows that went to it (`backend` on live and finished rows), its own
  *  per-state counts and engine gauges (`queue.backends[url]`), its decode share (`queue.decode.backends[url]`) — the
  *  same shape `requestCounts` and the rows read, so nothing is drawn twice. HELD turns were sent to no server yet:
- *  they stay in the line, their title says so. No url (no server in the run): the whole queue, as before. */
+ *  not this server's — the slim static card has them (`restQueue`). No url (no server in the run): the whole queue. */
 function scopeQueue(q, url) {
   if (!q || !url) return q;
   const per = (q.backends || {})[url] || null;
@@ -5980,11 +6219,26 @@ function scopeQueue(q, url) {
   return Object.assign({}, q, {
     inflight, recent: (q.recent || []).filter((r) => r.backend === url),
     inflight_total: rows ? Object.values(rows).reduce((a, b) => a + (isNum(b) ? b : 0), 0) : inflight.length,
-    counts: Object.assign({}, rows || {}, { held: (q.counts || {}).held }),
+    // HELD turns were sent to no server: the slim static card counts them, once (`restQueue`) — not every server's
+    counts: Object.assign({}, rows || {}, { held: 0 }),
     engine: per && isNum(per.running) ? { running: per.running, waiting: per.waiting, backends: 1,
       waiting_capacity: per.waiting_capacity, waiting_deferred: per.waiting_deferred } : null,
     decode: d ? Object.assign({}, d, { unmeasured: d.why ? 1 : 0, derived: (q.decode || {}).derived }) : null,
   });
+}
+
+/** WHAT NO GRID CARD SHOWS (the slim static card): the turns HELD (admitted, sent to no server yet) and the rows of a
+ *  server the grid does not show (`urls`: the grid's heads), live and finished, counted by state like a server's. It
+ *  claims no engine figure — no one engine is behind it (`rest`: `requestCounts` leaves the engine out). No grid head:
+ *  the whole queue, as the page always had it. */
+function restQueue(q, urls) {
+  if (!q || !urls || !urls.length) return q;
+  const mine = (r) => !urls.includes(r.backend);
+  const inflight = (q.inflight || []).filter(mine);
+  const counts = { held: (q.counts || {}).held || 0 };
+  inflight.forEach((r) => { counts[r.state] = (counts[r.state] || 0) + 1; });
+  return Object.assign({}, q, { inflight, recent: (q.recent || []).filter(mine), inflight_total: inflight.length,
+    counts, engine: null, decode: null, rest: true });
 }
 
 /** THE JUST-ENDED, kept in the live list (operator 2026-10-30): a ~1 s turn that started and ended between two polls
@@ -6017,60 +6271,97 @@ function columnHeads(s) {
   return names.map((n) => heads.find((b) => b.server === n)).filter(Boolean);
 }
 
-/** The ids of one server's request card: the static card's own (the selected server's), or that server's copy. */
+/** The ids of one server's request card: the slim static card's own, or that server's grid card's. */
 const rqId = (part, name) => (name ? `requests-${part}-${name}` : `requests-${part}`);
-/** The other servers' cards: the static card's parts under their own ids. Rebuilt only when the servers change. */
-function requestsCopy(name) {
+/** THE ROWS A COLLAPSED GRID CARD SHOWS (gateway.css `.rq-cell .rq-scroll` is this many rows and the head high). */
+const RQ_ROWS = 3;
+/** THE OPEN GRID CARDS, by server: the page's state, never the DOM's — a repaint or a rebuilt cell opens from here. */
+const rqOpen = new Set();
+const RQ_CHEVRON = '<svg class="rq-chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+/** A GRID CELL'S QUEUE (inside `section#lb-requests-<server>.rq-cell`, built by `paintEngines`): a header — the toggle
+ *  (chevron + "Requests") and the compact counts on one line —, the two counts' gap, the rows in a box RQ_ROWS rows
+ *  high that fades where rows go on, a "Show all N" bar on its edge, and the server's finished fold. Both buttons open
+ *  the same rows (aria-controls); the static table's header row is the one definition of the columns. */
+function rqCellHtml(name) {
   const n = esc(name);
-  // The static table's own header row: one definition of the columns.
-  const first = $('requests-live').querySelector('.rq-head');
+  const first = $('requests-live') && $('requests-live').querySelector ? $('requests-live').querySelector('.rq-head') : null;
   const headRow = first ? first.outerHTML : '';
-  return `<section id="lb-requests-${n}" class="card requests" aria-label="${n}: requests">
-    <div class="card-head rq-top"><h2 class="rq-title">Requests &middot; ${n}</h2><div id="${rqId('counts', n)}" class="rq-counts"></div></div>
-    <p id="${rqId('gap', n)}" class="rq-gap"></p>
-    <div class="rq-scroll"><div id="${rqId('live', n)}" class="rq-table" aria-label="${n}: requests the engine is working on">${headRow}</div></div>
-    <details id="${rqId('recent', n)}" class="rq-recent" hidden><summary id="${rqId('recent-sum', n)}"></summary>
-      <div class="rq-scroll"><div id="${rqId('recent-list', n)}" class="rq-table rq-finished" aria-label="${n}: finished requests"></div></div></details>
-  </section>`;
+  return `<div class="rq-top"><button id="${rqId('toggle', n)}" class="rq-toggle" type="button" data-rq-toggle="${n}" aria-expanded="false" aria-controls="${rqId('scroll', n)}">`
+      + `${RQ_CHEVRON}<span class="rq-title">Requests</span></button><div id="${rqId('counts', n)}" class="rq-counts"></div></div>`
+    + `<p id="${rqId('gap', n)}" class="rq-gap"></p>`
+    + `<div id="${rqId('scroll', n)}" class="rq-scroll" role="region" aria-label="${n}: requests the engine is working on">`
+      + `<div id="${rqId('live', n)}" class="rq-table">${headRow}</div><p class="rq-none">No requests</p></div>`
+    + `<div class="rq-foot"><button id="${rqId('more', n)}" class="rq-more-btn" type="button" data-rq-toggle="${n}" aria-expanded="false" aria-controls="${rqId('scroll', n)}"></button>`
+    + `<details id="${rqId('recent', n)}" class="rq-recent" hidden><summary id="${rqId('recent-sum', n)}"></summary>`
+      + `<div class="rq-scroll"><div id="${rqId('recent-list', n)}" class="rq-table rq-finished" aria-label="${n}: finished requests"></div></div></details></div>`;
 }
-/** The servers whose request card is a copy, as last drawn. */
+
+/** A grid card's open / clipped state and its buttons' words, from `rqOpen` and its row count (`rows`, kept on the
+ *  card between statuses). */
+function rqChrome(name, card) {
+  const el = card || $(`lb-requests-${name}`);
+  if (!el) return;
+  const open = rqOpen.has(name);
+  const rows = Number(el.dataset.rows || 0);
+  el.classList.toggle('rq-open', open);
+  el.classList.toggle('rq-clipped', rows > RQ_ROWS);
+  el.classList.toggle('rq-empty', rows === 0);
+  const t = (el.querySelector && el.querySelector('.rq-toggle')) || $(rqId('toggle', name));
+  const m = (el.querySelector && el.querySelector('.rq-more-btn')) || $(rqId('more', name));
+  if (t) t.setAttribute('aria-expanded', String(open));
+  if (m) {
+    m.setAttribute('aria-expanded', String(open));
+    // nothing more to show: the bar keeps its slot (gateway.css hides it), so the card never changes height
+    m.textContent = open ? 'Show fewer' : rows > RQ_ROWS ? `Show all ${rows}` : '';
+  }
+}
+
+/** Open or close server `name`'s grid card (its header or its "Show all"; a click or Enter / Space on the button). */
+function rqToggle(name) {
+  if (rqOpen.has(name)) rqOpen.delete(name); else rqOpen.add(name);
+  rqChrome(name);
+}
+
+/** The servers whose request card is in the grid, as last drawn. */
 let rqCopies = [];
-/** A live row by its request, in whichever server's table it is. */
+/** A live row by its request, in whichever card it is. */
 const liveRowOf = (id) => [null, ...rqCopies].flatMap((n) => [...(($(rqId('live', n)) || {}).children || [])])
   .find((el) => el.dataset && el.dataset.id === id);
 
-/** REQUESTS, per server: the selected server's in the static card, every other running one's in its own beside it. */
+/** REQUESTS: every server the grid shows has its queue under its engine card (`gridHeads`, `paintEngines`); the slim
+ *  static card has what none of them shows — the held, a server outside the grid (`restQueue`) — or, with no server in
+ *  the grid, the whole queue. */
 function renderRequests(s) {
-  const selected = headOf(s, theCluster(s));
-  const heads = columnHeads(s);
-  const others = heads.length > 1 ? heads.filter((b) => b !== selected) : [];
-  const names = others.map((b) => b.server);
-  const more = $('lb-requests-more');
-  if (more && names.join('\u0001') !== rqCopies.join('\u0001')) more.innerHTML = names.map(requestsCopy).join('');
-  rqCopies = names;
-  const cols = $('lb-requests-cols');
-  if (cols) cols.dataset.n = String(1 + others.length);
+  const placed = gridHeads.filter((b) => b && b.url);
+  rqCopies = placed.map((b) => b.server);
+  placed.forEach((b) => renderRequestsOf(s, b, b.server));
+  const urls = placed.map((b) => b.url);
   const title = $('requests-title');
-  if (title) title.textContent = others.length && selected ? `Requests · ${selected.server}` : 'Requests';
-  renderRequestsOf(s, selected, null);
-  others.forEach((b) => renderRequestsOf(s, b, b.server));
+  if (title) title.textContent = urls.length ? 'Held & other requests' : 'Requests';
+  renderRequestsOf(s, null, null, urls);
+  const cols = $('lb-requests-cols');
   const card = $('lb-requests');
-  if (cols && card) cols.hidden = card.hidden && !others.length;
+  if (cols && card) cols.hidden = card.hidden;
 }
 
-function renderRequestsOf(s, head, name) {
+function renderRequestsOf(s, head, name, urls) {
   const card = $(name ? `lb-requests-${name}` : 'lb-requests');
   if (!card) return;
-  let q = scopeQueue((s || {}).queue, head ? head.url : null);
-  card.hidden = !q;
-  if (!q) return;
+  const whole = (s || {}).queue;
+  let q = name ? scopeQueue(whole, head.url) : restQueue(whole, urls);
+  // the slim card stands back when it has nothing of its own: no held turn, no row of a server outside the grid
+  card.hidden = !q || !!(q.rest && !(q.inflight || []).length && !(q.recent || []).length && !(q.counts || {}).held);
+  if (card.hidden) return;
   // THE ENGINE'S FIGURES ARE THE QUEUE TILE'S (`engineCount`): the head's server, or every server when the run has
-  // none; the engine's reasons to wait stay the queue's own.
-  const eng = engineCount(head ? [head] : (s.backends || []), s.now);
-  q = Object.assign({}, q, { engine: eng && Object.assign({}, eng, {
-    waiting_capacity: (q.engine || {}).waiting_capacity, waiting_deferred: (q.engine || {}).waiting_deferred }) });
+  // none; the engine's reasons to wait stay the queue's own. The slim card beside grid servers claims none.
+  if (!q.rest) {
+    const eng = engineCount(head ? [head] : (s.backends || []), s.now);
+    q = Object.assign({}, q, { engine: eng && Object.assign({}, eng, {
+      waiting_capacity: (q.engine || {}).waiting_capacity, waiting_deferred: (q.engine || {}).waiting_deferred }) });
+  }
   decodeHow = (q.decode || {}).derived || null;
-  paint($(rqId('counts', name)), requestCounts(q));
+  paint($(rqId('counts', name)), requestCounts(q, !!name));
   const gap = $(rqId('gap', name));
   if (gap) paint(gap, engineGap(q));
   const host = $(rqId('live', name));
@@ -6128,6 +6419,10 @@ function renderRequestsOf(s, head, name) {
   if (fold) fold.hidden = !recent.length;
   paint($(rqId('recent-sum', name)), recentSummary(recent));
   paint($(rqId('recent-list', name)), recent.length ? RECENT_HEAD + recent.map(recentRow).join('') : '');
+  if (name) {
+    card.dataset.rows = String(host.children.length - fixed);
+    rqChrome(name, card);
+  }
 }
 
 /** The cluster card's ONE state. Held (both parks ours, both ranks of this generation up, the
@@ -6480,14 +6775,12 @@ function serverCard(s, b) {
   </article>`;
 }
 
-/** The engine card: the SELECTED server's head in its section (`#lb-servers`, beside its card). The other servers of
- *  the run are their own tabs, drawn nowhere else. Markup that did not change is not written again (`paint`), so a
- *  quiet poll moves nothing. */
+/** The engine cards NO box of the Fleet section carries (`renderMachines` draws the rest under their boxes): a server
+ *  whose boxes the Fleet does not list. Markup that did not change is not written again (`paint`), so a quiet poll
+ *  moves nothing. */
 function renderServers(s) {
-  const head = headOf(s, theCluster(s));
-  const heads = columnHeads(s);
-  const shown = heads.length > 1 ? [head, ...heads.filter((b) => b !== head)].filter((b) => heads.includes(b))
-    : visibleBackends(s).filter((b) => head && b === head);
+  const boxes = machineBoxes(s);
+  const shown = engineHeads(s).filter((b) => !boxesOfHead(s, b).some((x) => boxes.includes(x)));
   const host = $('lb-servers');
   if (host) host.dataset.n = String(shown.length);
   paint(host, shown.map((b) => serverCard(s, b)).join(''));
@@ -7656,6 +7949,14 @@ function keysRender(onKeyRoute) {
   p.keyMsg.classList.toggle('bad', !!cn.keyError);
 }
 
+
+// A grid card's queue opens and closes on its header or its "Show all" (both real buttons: Enter / Space click them).
+if ($('lb-backends') && $('lb-backends').addEventListener) {
+  $('lb-backends').addEventListener('click', (e) => {
+    const t = e.target && e.target.closest ? e.target.closest('[data-rq-toggle]') : null;
+    if (t) rqToggle(t.dataset.rqToggle);
+  });
+}
 
 if ($('cluster-panel')) {
   holdButton($('cluster-toggle'), CLUSTER_HOLD_MS, toggleCluster);

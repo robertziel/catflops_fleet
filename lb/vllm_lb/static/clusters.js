@@ -12,7 +12,6 @@
  *                 engine card, its requests). Set by a tab, or the first server of the run.
  *   KEYED RENDER  the tab buttons are rebuilt only when the run's names change; a changed state repaints its dot; so a
  *                 poll drops no focus.
- *   DEFAULT       the server a request naming no model goes to (fleet `default: true`) is marked on its tab.
  *
  * Self-contained (its own escape, no gateway.js helper at load): tests/server_tabs.node.js loads it alone. Loaded before
  * gateway.js, which hands it every status it polls (`renderClusters`) and redraws on a selection (`renderStatus`).
@@ -23,9 +22,6 @@ const CL_TONE = { off: 'off', running: 'ok', failed: 'bad', stalled: 'warn', unk
 const clEsc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g,
   (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const clById = (id) => document.getElementById(id);
-/** The DEFAULT server's chip (`default: true` in the view / the declared row): where an unnamed request goes. */
-const clDefault = (c) => (c && c.default
-  ? '<span class="cl-default" title="a request naming no model, or a name no server serves, goes here">default</span>' : '');
 const clTabId = (name) => `tab-btn-s-${name}`;
 
 /** The server gateway.js's detail card, engine card and requests draw (`theCluster`); null = the first of the run. */
@@ -85,7 +81,7 @@ function serverTab(c) {
   const state = String(c.state || 'unknown');
   return `<button id="${clTabId(c.name)}" role="tab" type="button" aria-selected="false" aria-controls="cluster-panel" tabindex="-1" `
     + `data-server="${clEsc(c.name)}" data-state="${clEsc(state)}">`
-    + `<i class="diode ${CL_TONE[state] || 'warn'}" aria-hidden="true"></i>${clEsc(c.name)}${clDefault(c)}</button>`;
+    + `<i class="diode ${CL_TONE[state] || 'warn'}" aria-hidden="true"></i>${clEsc(c.name)}</button>`;
 }
 
 /** The server tabs, keyed by the run's names: rebuilt when the names change, each repainted when its markup did. */
@@ -106,7 +102,7 @@ function renderTabs(list) {
       btn.dataset.sig = html;
       const state = String(c.state || 'unknown');
       btn.dataset.state = state;
-      btn.innerHTML = `<i class="diode ${CL_TONE[state] || 'warn'}" aria-hidden="true"></i>${clEsc(c.name)}${clDefault(c)}`;
+      btn.innerHTML = `<i class="diode ${CL_TONE[state] || 'warn'}" aria-hidden="true"></i>${clEsc(c.name)}`;
     });
   }
   list.forEach((c) => { const btn = clById(clTabId(c.name)); if (btn && !btn.dataset.sig) btn.dataset.sig = serverTab(c); });

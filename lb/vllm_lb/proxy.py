@@ -1475,10 +1475,12 @@ class Proxy:
         effective = cluster.get("effective") or {}
         choice = effective.get("model_choice")
         spec = self.catalog.get(choice) if choice else None
-        if spec is not None:
-            spec = spec.at_kv_cache_dtype(effective.get("kv_cache_dtype"))
         profile = spec.profile(CLUSTER_MODE) if spec is not None else None
-        return spec.traffic if profile is not None and profile.engine in ENGINE_MODELED_PERF else None
+        if profile is None or profile.engine not in ENGINE_MODELED_PERF:
+            # NOT MODELED: no traffic, and the run's KV dtype is not read — a vLLM node says `auto` (the model's own
+            # dtype), which no layout names; re-pricing it raised and blanked every /lb/status (2026-12-05, gui)
+            return None
+        return spec.at_kv_cache_dtype(effective.get("kv_cache_dtype")).traffic
 
     def _lb_models_perf(self, cluster: dict) -> bool:
         """Whether the LB models this generation's COMPUTE from the engine's pass counters (catalog

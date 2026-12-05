@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="/health.css">
   <link rel="stylesheet" href="/fleet_board.css">
   <link rel="stylesheet" href="/recipe_runner.css">
+  <link rel="stylesheet" href="/box_grid.css">
   <!-- THE STYLE (styles.js): runs here, in <head>, before the body paints — this browser's stored style, else the
        deployment's default (the fleet's panel.style, which the LB stamps on <html> above), its key on <html> and its
        sheet linked render-blocking, so the page never opens in another style first. A choice is this browser's alone
@@ -487,14 +488,21 @@
       <!-- The selected server's head engine: generated, prompt and queue side by side, memory bandwidth and
            compute under them, then the engine's figures (gateway.js `renderServers`). -->
       <section id="lb-servers" data-ly="engine" data-ly-label="Throughput" class="servers" aria-label="the selected server's engine: throughput"></section>
-      <!-- REQUESTS (gateway.js `renderRequests`, /lb/status `queue`, scoped to the selected server's head by each row's
-           `backend` — `scopeQueue`): one row per turn the ENGINE is working on —
+      <!-- REQUESTS (gateway.js `renderRequests`, /lb/status `queue`). EACH SERVER'S queue is under its engine card in
+           the Fleet grid (gateway.js `paintEngines`, scoped by each row's `backend` — `scopeQueue`); THIS slim card has
+           what no grid card shows — the turns held (sent to no server yet) and the rows of a server the grid does not
+           show (`restQueue`) — or, with no server in the grid, the whole queue. Its table's header row is the one
+           definition of the columns every grid card copies. One row per turn the ENGINE is working on —
            streaming, then prefill, then queued — as one dense table: state and time in it, why a queued turn waits
            (request_queue.admission), client · session, model, messages / tools, prompt tokens · cached share, TTFT
            (queue + prefill), decode events · rate, the thinking
            share and tool_use blocks, the last byte, the box, one line of the prompt (shrinks first). Held turns
            (sent to no server yet) and the finished are counts; the finished fold open from theirs. Hidden until
            /lb/status has a `queue`. -->
+      <!-- Each live row starts with a red × (gateway.js `newRequestRow`): HOLD it 1 s to kill that request
+           (POST /lb/requests/<id>/kill). What the kill did is said here for a screen reader, and in the row — outside
+           the slim card below, which is hidden while every row is in the grid. -->
+      <p id="requests-kill-say" class="vh" role="status" aria-live="polite"></p>
       <div id="lb-requests-cols" data-ly="requests" data-ly-label="Requests" class="rq-cols">
       <section id="lb-requests" class="card requests" aria-labelledby="requests-title" hidden>
         <div class="card-head rq-top">
@@ -504,12 +512,9 @@
         <!-- Why the gateway's count and the engine's differ (gateway.js `engineGap`): one muted line, its slot always
              drawn so the table under it never moves when the two agree again. -->
         <p id="requests-gap" class="rq-gap"></p>
-        <!-- Each live row starts with a red × (gateway.js `newRequestRow`): HOLD it 1 s to kill that request
-             (POST /lb/requests/<id>/kill). What the kill did is said here for a screen reader, and in the row. -->
-        <p id="requests-kill-say" class="vh" role="status" aria-live="polite"></p>
         <div class="rq-scroll">
           <div id="requests-live" class="rq-table" aria-label="requests the engine is working on">
-            <div class="rq-row rq-head" aria-hidden="true"><span class="rq-state">state</span><span title="why a queued turn waits: seats full, KV full, deferred by the engine — or — when its figures prove none">wait</span><span>client</span><span class="rq-model">model</span><span class="rq-msgs" title="messages / tools">msg/tool</span><span title="prompt tokens · cached share">prompt</span><span title="time to first byte: queue + prefill">ttft</span><span title="≈ tok/s: derived — the engine's generated tok/s over its probe window, apportioned by each turn's content events in it · Δ ev: content events since message_start (not tokens)">decode</span><span class="rq-split" title="thinking share · tool_use blocks">split</span><span class="rq-last" title="since the last byte · keepalives">last byte</span><span class="rq-box">box</span><span>text</span></div>
+            <div class="rq-row rq-head" aria-hidden="true"><span class="rq-state">state</span><span class="rq-wait" title="why a queued turn waits: seats full, KV full, deferred by the engine — or — when its figures prove none">wait</span><span>client</span><span class="rq-model">model</span><span class="rq-msgs" title="messages / tools">msg/tool</span><span class="rq-prompt" title="prompt tokens · cached share">prompt</span><span class="rq-ttft" title="time to first byte: queue + prefill">ttft</span><span title="≈ tok/s: derived — the engine's generated tok/s over its probe window, apportioned by each turn's content events in it · Δ ev: content events since message_start (not tokens)">decode</span><span class="rq-split" title="thinking share · tool_use blocks">split</span><span class="rq-last" title="since the last byte · keepalives">last byte</span><span class="rq-box">box</span><span>text</span></div>
           </div>
         </div>
         <details id="requests-recent" class="rq-recent" hidden>
@@ -517,8 +522,6 @@
           <div class="rq-scroll"><div id="requests-recent-list" class="rq-table rq-finished" aria-label="finished requests"></div></div>
         </details>
       </section>
-      <!-- The other running servers' request cards, one each (gateway.js `requestsCopy`). -->
-      <div id="lb-requests-more" class="rq-more"></div>
       </div>
 
       <!-- IS THERE HEADROOM: the verdict word, then the readings it is made of, left to right — what each
@@ -553,6 +556,7 @@
   <script src="/clusters.js"></script>
   <script src="/fleet_board.js"></script>
   <script src="/recipe_runner.js"></script>
+  <script src="/box_grid.js"></script>
   <!-- palette.js: the colours gateway.js computes (the load and rate scales) are read from the style's tokens. -->
   <script src="/palette.js"></script>
   <script src="/status_delta.js"></script>

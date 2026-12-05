@@ -4,7 +4,11 @@
    `.machines` spanning two of its rows as a SUBGRID: every card in a row of the grid shares row one, every strip row
    two. So a closed strip adds nothing to its card's height, and an open recorder grows only the strip row — the
    cards beside it keep theirs. The slot's own gap is the strip's 3px; the grid's row gap still parts the slots. */
-.machine-slot { display: grid; grid-row: span 2; grid-template-rows: subgrid; row-gap: 3px; min-width: 0; }
+.machine-slot { display: grid; grid-row: span var(--rows, 2); grid-template-rows: subgrid; row-gap: 3px; min-width: 0;
+  /* the boxes a multi-box server spans share one slot, one column each; its card spans them (gateway.js `machineGroups`);
+     every slot spans the grid's rows (card · strip · one per model · multi-box · Run recipe: box_grid.js) */
+  grid-column: span var(--span, 1); grid-template-columns: repeat(var(--span, 1), minmax(0, 1fr)); column-gap: var(--gap); }
+.machine-slot > .span-engines { grid-column: 1 / -1; }
 .machine-slot > .card { min-width: 0; }
 .rec { min-width: 0; align-self: start; }
 .rec:empty { display: none; }
