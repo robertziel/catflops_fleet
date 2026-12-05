@@ -40,10 +40,11 @@ MODELS = {"qwen3.8-27b-nvidia-nvfp4": (1_830, -22, 90, range(0, 12)),
 TEMPS = {"box-a": (52.0, 9.0), "box-b": (50.0, 8.0), "box-c": (70.0, 20.0)}
 
 
-def perf(state: str, now: float) -> dict:
-    out = {m: {"last_24h_gen": 0, "peak_tok_s": 0.0} for m in MODELS}
+def perf(state: str, now: float, models: dict = MODELS, cluster_of: dict | None = None,
+         unmeasured: bool = True) -> dict:
+    out = {m: {"last_24h_gen": 0, "peak_tok_s": 0.0} for m in models}
     by_day: dict[str, list[str]] = {}
-    for model, (per_min, slope, minutes, days) in MODELS.items():
+    for model, (per_min, slope, minutes, days) in models.items():
         for d in days:
             # Minutes run in one block, ending 2 h before `now` minus d days: day 0 sits inside the last 24 h.
             end = now - 2 * 3600 - d * DAY
@@ -52,14 +53,14 @@ def perf(state: str, now: float) -> dict:
                 gen = per_min + slope * d + (i % 7) * 11
                 rec = {"v": 1, "t_start": t_end - 60.0, "t_end": t_end, "span_s": 60.0,
                        "config": {"model_choice": model}, "gen_tokens": gen, "prompt_tokens": gen * 3,
-                       "cluster": "node"}
+                       "cluster": (cluster_of or {}).get(model, "node")}
                 by_day.setdefault(day_of(t_end), []).append(json.dumps(rec))
                 if t_end > now - DAY:
                     out[model]["last_24h_gen"] += gen
                 out[model]["peak_tok_s"] = max(out[model]["peak_tok_s"], gen / 60.0)
     # One unmeasured day of the first model: minutes whose engine exposed no token counter.
-    first = next(iter(MODELS))
-    for i in range(20):
+    first = next(iter(models))
+    for i in range(20 if unmeasured else 0):
         t_end = now - 13 * DAY - i * 60.0
         rec = {"v": 1, "t_start": t_end - 60.0, "t_end": t_end, "span_s": 60.0, "config": {"model_choice": first},
                "gen_tokens": None, "prompt_tokens": None, "cluster": "node"}
@@ -70,9 +71,9 @@ def perf(state: str, now: float) -> dict:
     return {"models": out, "total_24h_gen": sum(m["last_24h_gen"] for m in out.values())}
 
 
-def seeded_events(state: str, now: float) -> int:
+def seeded_events(state: str, now: float, plan: list | None = None) -> int:
     t = [now]
-    plan = [
+    plan = plan if plan is not None else [
         (3 * DAY, "cluster.state", "node", "starting → running: 2 ranks up", {"state": "running"}),
         (2.5 * DAY, "request.killed", "box-a", "request 9f3c killed: 412 s queued", {"id": "9f3c", "by": "admin"}),
         (2 * DAY, "cluster.state", "node", "running → failed: rank 1 exited 137", {"state": "failed"}),
@@ -93,10 +94,10 @@ def seeded_events(state: str, now: float) -> int:
     return len(plan)
 
 
-def tiers(state: str, now: float) -> dict:
+def tiers(state: str, now: float, temps: dict = TEMPS) -> dict:
     tf = HwTiers(os.path.join(state, "hw-tiers.json"), clock=lambda: now)
     maxima = {}
-    for box, (base, swing) in TEMPS.items():
+    for box, (base, swing) in temps.items():
         top = -math.inf
         steps = [(now - 30 * DAY + i * 900.0) for i in range(int((30 * DAY - 48 * 3600) / 900))]
         steps += [(now - 48 * 3600 + i * 60.0) for i in range(48 * 60 - 5)]
@@ -166,10 +167,34 @@ def fidelity(state: str, now: float) -> dict:
                                 "nll_b": round(b["mean_nll"], 4), "docs": len(corpus.docs), "tokens": tok}}
 
 
+#: DEMO_SEED=readme (the README's pictures: deploy/readme-images/build): the readme fleet's history — its servers' models
+#: by the names the build's drops give them, its four boxes' hardware, a quiet week of events — and no audit fixture
+#: (no unmeasured day, no fidelity runs: they belong to the audit's `node` server, which that fleet has not).
+README_MODELS = {"qwen3.8-27b-tensorfold-nvfp4": (11_400, -120, 420, range(0, 12)),
+                 "inkling-2-mini-tensorfold-nvfp4": (6_100, 35, 300, range(0, 12, 2))}
+README_CLUSTERS = {"qwen3.8-27b-tensorfold-nvfp4": "qwen27b-tf", "inkling-2-mini-tensorfold-nvfp4": "inkling2"}
+README_TEMPS = {"box-a": (58.0, 7.0), "box-b": (57.0, 7.0), "box-c": (54.0, 6.0), "box-d": (47.0, 3.0)}
+README_EVENTS = [
+    (6 * DAY, "cluster.state", "qwen27b-tf", "starting → running: TP=1 up on box-a", {"state": "running"}),
+    (6 * DAY - 40, "cluster.state", "qwen27b-tf-2", "starting → running: TP=1 up on box-b", {"state": "running"}),
+    (4 * DAY, "cluster.state", "inkling2", "starting → running: TP=1 up on box-c", {"state": "running"}),
+    (2 * DAY, "request.killed", "box-a", "request 4e1a killed: 640 s queued", {"id": "4e1a", "by": "admin"}),
+]
+
+
 def main() -> None:
     state = sys.argv[1]
     os.makedirs(os.path.join(state, "perf"), exist_ok=True)
     now = time.time()
+    if os.environ.get("DEMO_SEED", "audit") == "readme":
+        p = perf(state, now, README_MODELS, README_CLUSTERS, unmeasured=False)
+        n = seeded_events(state, now, README_EVENTS)
+        t = tiers(state, now, README_TEMPS)
+        print(f"[seed] {state}: readme · perf {p['total_24h_gen']:,} tok in 24 h · {n} events · tiers {len(t)} boxes",
+              flush=True)
+        return
+    elif os.environ.get("DEMO_SEED", "audit") != "audit":
+        raise SystemExit(f"DEMO_SEED={os.environ['DEMO_SEED']}: audit or readme")
     expected = {"seeded_at": now, "perf": perf(state, now), "events": seeded_events(state, now),
                 "max_gpu_temp_c": tiers(state, now), "fidelity": fidelity(state, now)}
     with open(os.path.join(state, "expected.json"), "w") as fh:

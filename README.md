@@ -37,11 +37,28 @@ web search itself. **This repository runs no inference engine**: it routes to th
 - **No fallbacks.** No backend live means 503 with the reason — never a stand-in model or a cached number.
 - **No auth built in; everything binds `127.0.0.1`.** You put your own authenticating proxy in front.
 
-![The gateway panel: three boxes drawn as CPU chips and GPU cards with their memory, each with its flight-recorder strip; a TP=2 SGLang pair at full load — generated, prefill and prompt rates, the queue, KV, modeled memory bandwidth and compute per box, network, CUDA cores; the live requests](docs/images/gateway-panel.png)
+![The panel at work, filmed: requests streaming on three one-box TensorFold servers; a Scale onto the free box-d, its start step by step (load, warm up, serve) until it serves; the board opened full size from the dock; box-d's flight recorder opened and expanded](docs/images/fleet.gif)
 
-Each box's **flight recorder** opens under its card — the last hour of power, temperatures, clocks, CPU, network and the containers it runs, from the box's own telemetry sender (`lb/fleet_telemetry`):
+The main page — the **boxes** on top (CPU, GPU and memory, each with its flight-recorder strip), under them the **grid**:
+one row per model, one column per box, each cell that model's server on that box — its engine card when it serves
+(generated, prefill and prompt tok/s, the queue against its seats, KV, its live requests), its start step by step
+while it loads, or a **+** that starts (Scale) it there. The dock at the bottom left counts what is on, per load balancer
+and box:
 
-![Every box's flight recorder open: power peaks and mean, GPU and board temperatures, GPU and CPU clocks, CPU utilisation, network in and out over the last hour, throttle state, and the containers by RAM](docs/images/gateway-hardware.png)
+![The main page: four boxes as CPU and GPU cards with memory rings and their flight-recorder strips; the grid's first row, a model tagged Default on the chat load balancer, serving on box-a and box-b with generated, prefill and prompt tok/s, queue, KV and the live requests streaming; Scale on the free boxes; the dock with 3 of 4 servers on](docs/images/panel.webp)
+
+<table>
+  <tr>
+    <td align="center" width="50%"><a href="docs/images/board.webp"><img src="docs/images/board.webp" alt="The board, opened from the dock: the gateway's box-c with the load balancers chat and agents and its own server inkling2, wired to the pair group's two boxes and box-d; each box's memory, the servers on them with their seats in use, the pair off"></a><br><b>The board</b> — who answers on which load balancer, on which box</td>
+    <td align="center" width="50%"><a href="docs/images/recorder.webp"><img src="docs/images/recorder.webp" alt="A box's flight recorder expanded: GPU and CPU temperature, fan, GPU power, throttle, GPU and CPU clock, CPU utilisation, network in and out over the last hour and the last ten minutes, and the containers by RAM"></a><br><b>Flight recorder</b> — a box's last hour, from its own telemetry sender</td>
+  </tr>
+</table>
+
+Each box's **flight recorder** opens under its card — the last hour of power, temperatures, clocks, CPU, network and
+the containers it runs, from the box's own telemetry sender (`lb/fleet_telemetry`) — and expands to every figure's
+graphs. On a phone the page is one column:
+
+<p align="center"><a href="docs/images/phone.webp"><img src="docs/images/phone.webp" width="300" alt="The main page on a phone: the activity feed, then box-a's card with its CPU, GPU and memory and its recorder strip, the dock below"></a></p>
 
 The panel's arrangement is yours: **Layout** in the header picks a template (`lb/vllm_lb/static/layouts/*.json` —
 `default`, `compact`, `wall`, `column`; `index.json` names them, the first is what a fresh browser gets) or opens
@@ -51,12 +68,15 @@ and the arrangement live in that browser's `localStorage`, and a browser that ke
 
 <table>
   <tr>
-    <td align="center" width="25%"><a href="docs/images/layout-default.png"><img src="docs/images/layout-default.png" alt="Default layout: the boxes on top, the server card in a side column, throughput, requests and saturation beside it"></a><br><b>Default</b></td>
-    <td align="center" width="25%"><a href="docs/images/layout-compact.png"><img src="docs/images/layout-compact.png" alt="Compact layout: tabs first, the server card beside throughput and saturation, requests and the cluster sharing a row"></a><br><b>Compact</b></td>
-    <td align="center" width="25%"><a href="docs/images/layout-wall.png"><img src="docs/images/layout-wall.png" alt="Wall layout: the boxes on top, throughput and saturation beside the requests, no controls"></a><br><b>Wall</b></td>
-    <td align="center" width="25%"><a href="docs/images/layout-column.png"><img src="docs/images/layout-column.png" alt="Column layout: one column in a phone's order"></a><br><b>Column</b></td>
+    <td align="center" width="25%"><a href="docs/images/layout-default.webp"><img src="docs/images/layout-default.webp" alt="Default layout: activity, the fleet's boxes and grid, the server tabs at the foot"></a><br><b>Default</b></td>
+    <td align="center" width="25%"><a href="docs/images/layout-compact.webp"><img src="docs/images/layout-compact.webp" alt="Compact layout: activity, then the server tabs, the fleet below them"></a><br><b>Compact</b></td>
+    <td align="center" width="25%"><a href="docs/images/layout-wall.webp"><img src="docs/images/layout-wall.webp" alt="Wall layout: activity and the fleet's boxes on top, the server tabs at the foot"></a><br><b>Wall</b></td>
+    <td align="center" width="25%"><a href="docs/images/layout-column.webp"><img src="docs/images/layout-column.webp" alt="Column layout: one column in a phone's order: activity, tabs, then the fleet"></a><br><b>Column</b></td>
   </tr>
 </table>
+
+Every picture here is taken by `deploy/readme-images/build` from a demo fleet at work — synthetic boxes, simulated
+engines and clients, nothing reached ([deploy/readme-images/](deploy/readme-images/)).
 
 Your own template — the format, the element ids, and the rules for vibe coding one with an agent:
 [docs/guides/layout-templates.md](docs/guides/layout-templates.md).

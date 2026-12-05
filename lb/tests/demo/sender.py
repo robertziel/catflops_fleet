@@ -4,6 +4,9 @@ WHY THE REAL MODEL. The datagram is built by lb/fleet_telemetry itself — `mode
 `sampler.envelope` — so the gateway reads precisely what a box's hw-sender sends; only the readings are invented. A
 change to the wire breaks this sender the same day it breaks the real one.
 
+SIGNED like a box's: DEMO_HW_SECRET is the demo gateway's LB_HW_SECRET (up.sh draws a fresh one per instance), and
+`envelope` signs each datagram with it (fleet_telemetry/signing.py) — an unsigned one is dropped by the gateway.
+
 WHAT IT SENDS, every DEMO_SEND_EVERY_S, to DEMO_LB_HOST:DEMO_LB_HW_PORT (unicast on loopback: up.sh runs it in the gateway's network namespace — the real
 sender broadcasts; the gateway does not care how a datagram arrived):
 
@@ -22,6 +25,12 @@ sender broadcasts; the gateway does not care how a datagram arrived):
   box-d  an amdgpu iGPU box, telemetry only: its hwmon states no `temp1_crit`, so the headroom is absent with the
          amdgpu reader's why (GPU TEMP is no data, never a guess); no RDMA.
 
+DEMO_SENDER=readme (the README's pictures, deploy/readme-images/build): instead of the faults above, every box of the
+fleet file DEMO_FLEET_FILE healthy — unified memory, two RoCE ports ACTIVE, the node containers it runs and the sender —
+its load read off the simulated boxes (stand.box_load over DEMO_BOXES_DIR: a box serving a model holds its weights and
+works as busy as its engine), its NIC counters rising monotonically. Any other DEMO_SENDER than audit or readme is
+refused at start.
+
 THE INPUTS FILE. After each send the last sample per box is written whole to DEMO_INPUTS (JSON: box → the datagram
 dict) so the Playwright audit (audit.mjs) compares what the panel shows against what was sent — not against the
 gateway's own status, which would check the gateway against itself.
@@ -29,15 +38,17 @@ gateway's own status, which would check the gateway against itself.
 from __future__ import annotations
 
 import json
+import math
 import os
 import socket
 import sys
 import time
 
 sys.path.insert(0, "/app")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from fleet_telemetry.model import (DiskUsage, GpuReading, KernelReading, MemoryReading, ModelsRoot, NetCounters,  # noqa: E402
-                                   RdmaPort, Sample)
+from fleet_telemetry.model import (ContainerSet, ContainerUsage, DiskUsage, GpuReading, KernelReading,  # noqa: E402
+                                   MemoryReading, ModelsRoot, NetCounters, RdmaPort, Sample)
 from fleet_telemetry.readers.rdma import COUNTERS, PHY, PHY_COUNTERS  # noqa: E402
 from fleet_telemetry.sampler import envelope  # noqa: E402
 
@@ -156,17 +167,76 @@ BOXES = (("box-a-host", box_a), ("box-b-host", box_b), ("box-c-host", box_c), ("
 EVERY = float(os.environ.get("DEMO_SEND_EVERY_S") or 2)
 
 
+def readme_box(k: int, now: float, t0: float, *, seed: int, load: dict, pair: bool, net: tuple[int, int]) -> Sample:
+    """DEMO_SENDER=readme: a HEALTHY unified-memory box (nothing for a finding to fire on), as busy as the stand says
+    (stand.box_load): its node's weights and caches held in RAM while one runs, the GPU and its power following how full
+    the node's seats are, a small wobble so the strips move; its node containers by RAM; its two RoCE ports up and quiet
+    (a pair box's pausing a little: PFC at work, not a fault)."""
+    busy, loaded = load["busy"], load["loaded"]
+    wob = math.sin(now / 7.0 + seed)
+    use = round(min(98.0, 4 + (88 * busy + 6 * wob if loaded else 0) + (8 if loaded else 0)), 1)
+    temp = round(44 + 0.28 * use + 1.5 * wob, 1)
+    power = round(9 + 0.62 * use, 1)
+    used = 9_800 + (68_500 if loaded else 0) + int(900 * wob)
+    rdma = [port("mlx5_0", 1, state="ACTIVE", counters={"rx_pause_ctrl_phy": 2_000 + (9 * k if pair else 0)},
+                 pfc=[3], dscp=8, now=now),
+            port("mlx5_1", 1, state="ACTIVE", counters={}, pfc=[3], dscp=8, now=now)]
+    node_mb = (used - 9_800) * 0.97
+    containers = ContainerSet([ContainerUsage(name=c, image=None, ram_mb=int(node_mb))
+                               for c in load["containers"]]
+                              + [ContainerUsage(name="fleet-hw-sender", image="fleet-hw-sender:latest", ram_mb=48)])
+    return Sample(
+        cpu_percent=round(6 + 18 * busy + 2 * wob, 1), cpu_per_core=[round(6 + 18 * busy, 1)] * 20,
+        memory=MemoryReading(total_mb=121_684, used_mb=used, percent=round(100 * used / 121_684, 1), swap_used_mb=0),
+        gpus=[unified_gpu(use, temp, power, round(96 - temp, 1))], cpu_temp_c=round(temp - 6, 1), cpu_mhz=3400,
+        fan_rpm_max=1700 + int(9 * use),
+        net=NetCounters(rx_bytes=net[0], tx_bytes=net[1], speed_mbps=10000),
+        rdma=rdma, containers=containers,
+        kernel=KernelReading(xid_total=0, oom_kills_total=0, last_xid=None, xid_since=t0 - 86400, xid_complete=True,
+                             why=None),
+        disks=[DiskUsage(path="/", total_bytes=3_841 * GB, used_bytes=(1_210 + 40 * seed) * GB,
+                         free_bytes=(2_631 - 40 * seed) * GB)],
+        models=[models_root(now)])
+
+
+def readme_boxes(fleet: dict, boxes_dir: str):
+    """DEMO_SENDER=readme: the fleet file's boxes, each sampled by `readme_box` from the stand's work."""
+    import stand
+    store = stand.Boxes(stand.Path(boxes_dir))
+    pair = {b for g in fleet.get("box_groups", {}).values() if len(g["boxes"]) > 1 for b in g["boxes"]}
+    names = list(fleet["boxes"])
+
+    sent = {n: [2_000_000_000, 1_500_000_000] for n in names}     # each box's NIC counters: they only grow
+
+    def make(name):
+        def sample(k, now, t0):
+            load = stand.box_load(fleet["boxes"], store.all(), store.activity())[name]
+            sent[name][0] += int(EVERY * (250_000 + 3_800_000 * load["busy"]))
+            sent[name][1] += int(EVERY * (190_000 + 2_700_000 * load["busy"]))
+            return readme_box(k, now, t0, seed=names.index(name), load=load, pair=name in pair,
+                              net=(sent[name][0], sent[name][1]))
+        return sample
+    return tuple((fleet["boxes"][n]["hostname"], make(n)) for n in names)
+
+
 def main() -> None:
     host, hw_port, out = os.environ["DEMO_LB_HOST"], int(os.environ["DEMO_LB_HW_PORT"]), os.environ["DEMO_INPUTS"]
+    secret = os.environ["DEMO_HW_SECRET"]     # the gateway's LB_HW_SECRET (up.sh draws one per instance)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     t0 = time.time()
     k = 0
-    print(f"[sender] {len(BOXES)} boxes -> {host}:{hw_port} every {EVERY:g} s", flush=True)
+    boxes = BOXES
+    if os.environ["DEMO_SENDER"] == "readme":
+        import yaml
+        boxes = readme_boxes(yaml.safe_load(open(os.environ["DEMO_FLEET_FILE"])), os.environ["DEMO_BOXES_DIR"])
+    elif os.environ["DEMO_SENDER"] != "audit":
+        raise SystemExit(f"DEMO_SENDER={os.environ['DEMO_SENDER']}: audit or readme")
+    print(f"[sender] {len(boxes)} boxes -> {host}:{hw_port} every {EVERY:g} s", flush=True)
     while True:
         now = time.time()
         inputs = {}
-        for hostname, make in BOXES:
-            payload = envelope(make(k, now, t0), host=hostname, now=now)
+        for hostname, make in boxes:
+            payload = envelope(make(k, now, t0), host=hostname, now=now, secret=secret)
             try:
                 sock.sendto(payload.encode(), (host, hw_port))
             except OSError as exc:            # the gateway not up yet: the next send tries again

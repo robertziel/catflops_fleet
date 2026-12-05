@@ -23,7 +23,12 @@ and its provisioning job runs and fails where build.sh reaches no host (provisio
 
 Every other verb (`up`, `down`, `halt`, `availability`, …) exits 255 naming that no box stands behind the demo, so a Start
 held in the demo fails where a Start against an unreachable box fails, in the loop's own words. The reply's shape is
-tp-rank's `status` (vllm_lb/cluster_exec.py `_is_status`): nothing is filled in that the planner reads as more."""
+tp-rank's `status` (vllm_lb/cluster_exec.py `_is_status`): nothing is filled in that the planner reads as more.
+
+SIMULATED BOXES (DEMO_BOXES_DIR set: up.sh DEMO_STAND=boxes, for the README's pictures): a one-box recipe server's pass
+(vllm_lb/node_remote.py) is played instead of refused — its bundle's `up.sh node | node-stop` records the node container
+and `docker inspect` / `logs` / `stop` answer from that record (stand.py), which engine.py serves from once it has
+"loaded". Still no socket is opened here and no host is reached."""
 import json
 import os
 import re
@@ -34,19 +39,69 @@ import sys
 STORE_COMMANDS = ("ls -a -- ", "python3 -I -c ",
                   "exec 3<&0; python3 -I -c ")   # the last: a verify or receive run watched (provision.box_argv)
 if len(sys.argv) > 2 and sys.argv[-1].startswith(STORE_COMMANDS):
+    if os.environ.get("DEMO_BOXES_DIR"):
+        # simulated boxes: the fleet's checkpoints are on every box's store (stand.stage_checkpoints), staged by hand
+        sys.path.insert(0, "/demo")
+        import stand
+        stand.stage_checkpoints(os.environ["LB_FLEET"])
     home = "/tmp/demo-homes/" + re.sub(r"[^A-Za-z0-9_.-]", "_", sys.argv[-2])
     os.makedirs(home, exist_ok=True)
     sys.exit(subprocess.run(["bash", "-c", sys.argv[-1]], env={**os.environ, "HOME": home}).returncode)
-sys.stdin.buffer.read()                                # tp-rank's bytes arrive on stdin (SshExecutor._run): drained
+stdin = sys.stdin.buffer.read()                        # tp-rank's bytes arrive on stdin (SshExecutor._run): drained
 command = shlex.split(sys.argv[-1]) if len(sys.argv) > 1 else []
 words = command[command.index("--") + 1:] if "--" in command else []
+target = sys.argv[-2] if len(sys.argv) > 2 else "?"
+if os.environ.get("DEMO_BOXES_DIR"):
+    # SIMULATED BOXES (up.sh DEMO_STAND=boxes; stand.py): a recipe node's pass runs here as on a box — the bundle's
+    # `up.sh node | node-stop`, `docker inspect`, `docker logs`, `docker stop` — against the node files engine.py serves.
+    sys.path.insert(0, "/demo")
+    import time
+    import stand
+    boxes = stand.Boxes(stand.Path(os.environ["DEMO_BOXES_DIR"]))
+    if len(words) == 2 and words[1] in ("node", "node-stop"):
+        try:
+            env = stand.bundle_env(stdin.decode("utf-8", "replace"))
+        except ValueError as exc:
+            print(f"demo stand: {exc}", file=sys.stderr)
+            sys.exit(1)
+        if words[1] == "node":
+            boxes.record_up(target, words[0], env, time.time())
+        else:
+            boxes.stop(env["EDGE_NODE_NAME"], target, time.time())
+        sys.exit(0)
+    if command[:2] == ["docker", "inspect"]:
+        line = stand.inspect_line(boxes.read(command[-1], target))
+        if line is None:
+            print(f"Error: No such object: {command[-1]}", file=sys.stderr)
+            sys.exit(1)
+        print(line)
+        sys.exit(0)
+    if command[:2] == ["docker", "logs"]:
+        name = command[-2] if command[-1] == "2>&1" else command[-1]
+        node = boxes.read(name, target)
+        if node is None:
+            print(f"Error: No such container: {name}")
+            sys.exit(1)
+        done = boxes.done_count(node)
+        sys.stdout.write(stand.startup_log(node, time.time(), done))
+        sys.exit(0)
+    if command[:2] == ["docker", "stop"]:
+        sys.exit(0 if boxes.stop(command[-1], target, time.time()) else 1)
 if words[:1] == ["status"]:
     print(json.dumps({"rank": {"present": False, "running": False, "gen": None, "exit_code": None, "model_choice": None},
                       "broker_vllm_running": False, "mem_available_gib": 110.0}))
     sys.exit(0)
-target = sys.argv[-2] if len(sys.argv) > 2 else "?"
 env = dict(w.split("=", 1) for w in command[:command.index("bash")] if "=" in w) if "bash" in command else {}
 identity = f"/tmp/demo-box-identity-{re.sub(r'[^A-Za-z0-9_.-]', '_', target)}.json"
+if words[:1] == ["probe"] and os.environ.get("DEMO_BOXES_DIR"):
+    # A SIMULATED BOX BOOTS WITH THE GATEWAY: it answers box setup's probe only BOOT_S after the gateway started (its
+    # process, pid 1 here), so box setup's first contact — which also checks the box's telemetry, and then not again
+    # for minutes (box_setup recheck_s) — comes after the demo sender's datagrams are arriving (up.sh starts it second).
+    import time
+    BOOT_S = 6.0
+    if time.time() - os.stat("/proc/1").st_ctime < BOOT_S:
+        print(f"demo stand: {target} is still booting", file=sys.stderr)
+        sys.exit(255)
 if words[:1] == ["probe"]:
     seen = json.load(open(identity)) if os.path.exists(identity) else None
     dirs = [d for d in env.get("BOX_STORAGE_DIRS", "").split(":") if d]
@@ -56,7 +111,10 @@ if words[:1] == ["probe"]:
     sys.exit(0)
 if words[:1] == ["stock"]:
     disks = [d for d in env.get("BOX_DISK_DIRS", "").split(":") if d]
-    print(json.dumps({"ok": True, "docker": {"ok": True, "root": "/var/lib/docker", "images": []},
+    # a simulated box (DEMO_BOXES_DIR) holds every image it is asked for, under a stand-in id; the idle box holds none
+    held = [{"tag": t, "id": "sha256:" + "d" * 64, "bytes": 21_000_000_000}
+            for t in env.get("BOX_STOCK_TAGS", "").split()] if os.environ.get("DEMO_BOXES_DIR") else []
+    print(json.dumps({"ok": True, "docker": {"ok": True, "root": "/var/lib/docker", "images": held},
                       "disk": [{"dir": d, "used_pct": 10} for d in disks + ["/var/lib/docker"]]}))
     sys.exit(0)
 if words[:1] == ["claim"] and len(words) == 3:

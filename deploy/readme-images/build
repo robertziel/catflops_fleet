@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# THE README'S PICTURES, from a demo fleet at work — one command, hermetic in Docker, nothing reached:
+#
+#   deploy/readme-images/build
+#     → docs/images/panel.webp · board.webp · recorder.webp · phone.webp · layout-{default,compact,wall,column}.webp
+#       · fleet.gif   (README.md's image section cites each; deploy/tests/test_readme_images.py checks they exist)
+#
+# WHAT IT DOES, in order — any step failing stops it, and docs/images/ is written ONLY after every one passed:
+#   1. the demo (lb/tests/demo/up.sh) on the scene's fleet (scene.json `fleet`) with SIMULATED BOXES (DEMO_STAND=boxes:
+#      the gateway's ssh plays each box, engine.py serves what they start), healthy telemetry (DEMO_SENDER=readme), the
+#      fleet's history (DEMO_SEED=readme) and `traffic` clients streaming through the gateway (DEMO_TRAFFIC);
+#   2. the stage (lb/tests/demo/stage.py): the scene's servers dropped through the gateway's own routes, the default
+#      model tagged, and READY read off /lb/board and /lb/status (every drop running, live and streaming);
+#   3. the screenshots (capture.mjs) and then the film (film.mjs: it Scales, so it runs last) in the pinned Playwright
+#      image, in the demo gateway's network namespace — each refused on a console error, another skin than Aurora, a
+#      missing box, engine or control, no traffic, or an empty state (checks.mjs);
+#   4. every word they showed checked against the publishability guard (lb/tests/publishable_words.py `offenders`);
+#   5. the encodes (pinned ffmpeg): stills to WebP, the film to a palette GIF — each under its byte cap;
+#   6. the images copied into docs/images/; then (always, on success or failure) the demo torn down (down.sh: its
+#      containers and labelled volumes, Playwright's included) and the work dir removed.
+#
+# Wiring (env, optional): README_DEMO_PORT — the demo instance's loopback port (default 28699, its own instance id, so
+# it runs beside an audit's demo on 28676); README_WORK — a directory to keep the raw shots, the film's frames and the
+# encodes in (default: a temporary one, removed). The pictures' pixels are read by no gate: look at every image before a push.
+set -euo pipefail
+
+PLAYWRIGHT=mcr.microsoft.com/playwright:v1.65.0-noble     # the demo audits' pin (lb/tests/demo/board_audit.sh)
+PLAYWRIGHT_NPM=playwright@1.65.0
+FFMPEG=jrottenberg/ffmpeg:7.1-alpine@sha256:8ec1ee1f6a0fcd37c97725827b6b7832795c9596e3439b8da56d7700d61ae778
+STILL_MAX_BYTES=1048576       # a still's cap (GitHub serves README images as they are)
+GIF_MAX_BYTES=4194304         # the film's: a few MB (dither none: the panel's flat colours compress, a dithered gradient does not)
+GIF_WIDTH=1080                # the film is shot at 1440 and scaled to this
+GIF_FPS=8
+
+here="$(cd "$(dirname "$0")" && pwd)"
+repo="$(cd "$here/../.." && pwd)"
+demo="$repo/lb/tests/demo"
+export DEMO_PORT="${README_DEMO_PORT:-28699}"
+unset DEMO_ID
+. "$demo/demo-env.sh"
+image=fleet-lb:demo
+if [ -n "${README_WORK:-}" ]; then        # kept for a look at the raw shots and the film's frames
+  mkdir -p "$README_WORK" && work="$(cd "$README_WORK" && pwd)" && rm -rf "$work/raw" "$work/frames" "$work/out"
+else
+  work="$(mktemp -d "${TMPDIR:-/tmp}/readme-images.XXXXXX")"
+fi
+cleanup() {
+  local rc=$?
+  "$demo/down.sh" >/dev/null || rc=1
+  # the containers wrote as this user (-u below): plain files, removed here
+  [ -n "${README_WORK:-}" ] || rm -rf "$work"
+  exit "$rc"
+}
+trap cleanup EXIT
+mkdir -p "$work/raw" "$work/frames" "$work/out"
+
+scene() { docker run --rm -v "$here":/s:ro "$image" python -I -c "import json; print(json.load(open('/s/scene.json'))['$1'])"; }
+
+# 1 · the demo (up.sh builds $image from this checkout first; the scene is read with it, after)
+docker build -q -t "$image" --build-context pins="$repo/deploy/images" --build-context standalone="$repo/deploy/standalone" \
+  "$repo/lb" >/dev/null
+DEMO_FLEET="$(scene fleet)" DEMO_STAND=boxes DEMO_SENDER=readme DEMO_SEED=readme DEMO_TRAFFIC="$(scene traffic)" \
+  "$demo/up.sh"
+boxes="$(docker run --rm -v "$demo":/demo:ro -v "$here":/s:ro "$image" python -I -c "import json, yaml
+f = json.load(open('/s/scene.json'))['fleet']
+print(json.dumps(list(yaml.safe_load(open('/demo/' + f))['boxes'])))")"
+
+# 2 · the stage
+docker run --rm --label "$label" --label "$ilabel" --network "container:$lbname" -v "$demo":/demo:ro -v "$here":/s:ro \
+  "$image" python -I /demo/stage.py /s/scene.json
+
+# 3 · the screenshots, then the film — Playwright installed once into the instance's labelled volume (down.sh removes it)
+docker volume create --label "$label" --label "$ilabel" "$pwvol" >/dev/null
+docker run --rm --label "$label" --label "$ilabel" -v "$pwvol":/pw -w /pw "$PLAYWRIGHT" \
+  sh -c "[ -d node_modules/playwright ] || { npm init -y >/dev/null && npm install --no-audit --no-fund $PLAYWRIGHT_NPM >/dev/null; }"
+pw() {
+  docker run --rm --label "$label" --label "$ilabel" --network "container:$lbname" -u "$(id -u):$(id -g)" -e HOME=/tmp \
+    -e NODE_PATH=/pw/node_modules -e SCENE=/s/scene.json -e SCENE_BOXES="$boxes" -e RAW=/w/raw -e FRAMES=/w/frames \
+    -v "$pwvol":/pw:ro -v "$here":/s:ro -v "$work":/w "$PLAYWRIGHT" node "/s/$1"
+}
+pw capture.mjs
+pw film.mjs
+
+# 4 · no deployment's word in anything the pictures show (the file is named, never the word)
+docker run --rm -v "$repo/lb":/lbsrc:ro -v "$work/raw":/raw:ro -w /lbsrc "$image" python -I -c "import pathlib, sys
+sys.path.insert(0, '/lbsrc')
+from tests.publishable_words import offenders
+bad = [p.name for p in sorted(pathlib.Path('/raw').glob('*.txt')) if offenders(p.read_text())]
+sys.exit(f'build: a deployment word is shown in {bad}: docs/images/ left as it was' if bad else 0)"
+
+# 5 · the encodes
+ff() { docker run --rm --network none -u "$(id -u):$(id -g)" -v "$work":/w "$FFMPEG" -hide_banner -loglevel error -y "$@"; }
+for png in "$work"/raw/*.png; do
+  n="$(basename "$png" .png)"
+  ff -i "/w/raw/$n.png" -c:v libwebp -quality 82 -compression_level 6 "/w/out/$n.webp"
+done
+ff -f concat -safe 0 -i /w/frames/list.txt -filter_complex \
+  "fps=$GIF_FPS,scale=$GIF_WIDTH:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=256:stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" \
+  -loop 0 /w/out/fleet.gif
+big="$(find "$work/out" -name '*.webp' -size +"$STILL_MAX_BYTES"c; find "$work/out" -name '*.gif' -size +"$GIF_MAX_BYTES"c)"
+[ -z "$big" ] || { echo "build: over its cap: $big; docs/images/ left as it was" >&2; exit 1; }
+want="panel board recorder phone layout-default layout-compact layout-wall layout-column"
+for n in $want; do [ -s "$work/out/$n.webp" ] || { echo "build: $n.webp was not made; docs/images/ left as it was" >&2; exit 1; }; done
+[ -s "$work/out/fleet.gif" ] || { echo "build: fleet.gif was not made; docs/images/ left as it was" >&2; exit 1; }
+
+# 6 · into docs/images/, all at once
+cp "$work"/out/*.webp "$work"/out/fleet.gif "$repo/docs/images/"
+secs="$(awk '/^duration/ {s += $2} END {printf "%.1f", s}' "$work/frames/list.txt")"
+echo "build: docs/images/ ← $(cd "$work/out" && for f in *; do printf '%s %s KiB · ' "$f" $(( $(stat -c %s "$f") / 1024 )); done)film ${secs} s"

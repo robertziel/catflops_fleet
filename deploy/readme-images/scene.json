@@ -1,0 +1,12 @@
+{
+  "fleet": "fleet.readme.demo.yml",
+  "traffic": 12,
+  "drops": [
+    {"recipe": "qwen3.8-27b-tensorfold-nvfp4", "box": "box-a"},
+    {"recipe": "qwen3.8-27b-tensorfold-nvfp4", "box": "box-b"},
+    {"recipe": "inkling-2-mini-tensorfold-nvfp4", "box": "box-c"}
+  ],
+  "default": {"load_balancer": "chat", "recipe": "qwen3.8-27b-tensorfold-nvfp4"},
+  "scale": {"recipe": "qwen3.8-27b-tensorfold-nvfp4", "box": "box-d"},
+  "ready_s": 120
+}

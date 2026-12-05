@@ -1,0 +1,99 @@
+# THE README'S DEMO FLEET (deploy/readme-images/build: lb/tests/demo/up.sh with DEMO_FLEET=fleet.readme.demo.yml and
+# DEMO_STAND=boxes): what the README's screenshots and film show — a small fleet AT WORK, every name synthetic. Four
+# unified-memory boxes — four columns fit the panel's grid at 1440 px: two that are also a tensor-parallel pair (its
+# group, off while they serve alone), three running one-box recipe servers once the build drops them (two replicas of
+# one model, one of another), one free for the film's Scale; two load balancers. (Every one-box recipe the library tests
+# targets one unified-memory card: a box of another type has no recipe to run, so it would stand empty.)
+# Nothing is reached: ssh is ssh-stand-in on simulated boxes (stand.py), every engine is engine.py's simulation, the
+# hardware is sender.py's (DEMO_SENDER=readme: healthy boxes, so the health block below finds nothing to fire on).
+# Each box's store is /tmp/demo-store in the gateway's container, where ssh-stand-in runs a store question: every
+# checkpoint below is staged there (stand.stage_checkpoints), so a drop finds its weights and provisions nothing.
+# Each box answers on its own loopback address (api_address 127.0.0.x), so two boxes' nodes share a port as on a LAN.
+
+health:
+  hold_s: 20
+  temp_margin_c: 5
+  low_ram_fraction: 0.05
+  busy_gpu_pct: 99
+  low_power_margin_w: 2
+  counter_window_s: 3600
+  backend_down_s: 3600
+  disk_full_pct: 95
+
+boxes:
+  box-a:
+    hostname: box-a-host
+    label: box-a-gpu
+    platform: linux/arm64
+    ssh: demo@192.0.2.10
+    cards:
+      - {index: 0, type: gb10, serves: true}
+    interconnect: 198.51.100.1
+    api_address: 127.0.0.1
+    node_limits: {memory_gib: 110, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}
+    node_ports: {first: 8300, last: 8303}
+    storage: {models: /tmp/demo-store/models, images: /tmp/demo-store/images}
+  box-b:
+    hostname: box-b-host
+    label: box-b-gpu
+    platform: linux/arm64
+    ssh: demo@192.0.2.11
+    cards:
+      - {index: 0, type: gb10, serves: true}
+    interconnect: 198.51.100.2
+    api_address: 127.0.0.2
+    node_limits: {memory_gib: 110, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}
+    node_ports: {first: 8300, last: 8303}
+    storage: {models: /tmp/demo-store/models, images: /tmp/demo-store/images}
+  box-c:
+    hostname: box-c-host
+    label: box-c-gpu
+    platform: linux/arm64
+    ssh: demo@192.0.2.12
+    cards:
+      - {index: 0, type: gb10, serves: true}
+    api_address: 127.0.0.3
+    node_limits: {memory_gib: 110, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}
+    node_ports: {first: 8300, last: 8303}
+    storage: {models: /tmp/demo-store/models, images: /tmp/demo-store/images}
+  box-d:
+    hostname: box-d-host
+    label: box-d-gpu
+    platform: linux/arm64
+    ssh: demo@192.0.2.13
+    cards:
+      - {index: 0, type: gb10, serves: true}
+    api_address: 127.0.0.4
+    node_limits: {memory_gib: 110, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}
+    node_ports: {first: 8300, last: 8303}
+    storage: {models: /tmp/demo-store/models, images: /tmp/demo-store/images}
+
+gateway: {box: box-c}                  # the box the load balancers run on (its group is the root cluster)
+memory_free: {ram_gib: 5, vram_gib: 0.5}
+box_groups:
+  pair:
+    boxes: [box-a, box-b]
+    link: roce
+    iface: eth0
+    ram_usable_fraction: 0.98
+    api_port: 8102
+    roce: {hcas: [mlx5_0, mlx5_1], gid_index: 3}
+  box-c: {boxes: [box-c], api_port: 8102}   # a group a recipe can be placed on states its api_port (the placement asks for one)
+  box-d: {boxes: [box-d], api_port: 8102}
+
+load_balancers:                        # the gateway's routes (lb/fleet.example.yml documents every key)
+  chat: {port: none, task: chat, default: true, names: [], loose: []}
+  agents: {port: none, task: chat, default: false, names: [], loose: [pair]}
+
+servers:
+  pair:
+    load_balancer: agents
+    control: ssh
+    max_num_batched_tokens: 8192
+    boxes: [box-a, box-b]
+
+checkpoints:
+  qwen3.8-27b-tensorfold-nvfp4: {path: Qwen3.8-27B-NVFP4, draft: Qwen3.8-27B-DFlash2}
+  qwen3.8-27b-nvidia-nvfp4: {path: Qwen3.8-27B-NVFP4}
+  qwen3.8-flash-next-sglang: {path: qwen38-flash-next-cluster/Qwen3.8-Flash-Next-hibrid48}
+  inkling-2-mini-tensorfold-nvfp4: {path: Inkling-2-Mini, draft: Inkling-2-Mini-DFlash2}
