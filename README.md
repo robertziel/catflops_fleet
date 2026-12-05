@@ -226,6 +226,10 @@ The diagrams here and in [Recipes](#recipes) are drawn by `docs/images/fleet_dia
 
 - **Replicas.** Servers declaring one model (`<id>[@variant]`) answer as one: a loose entry brings in every attached
   server declaring the same model; a named request reaches all of them.
+- **The cache stays with its conversation** (`lb/vllm_lb/affinity.py`). Each replica keeps its own prompt cache. A
+  conversation's next turn goes back to the replica that served its last one while that replica has room; full, the
+  ordinary choice sends it elsewhere. A conversation is its client's session id, else a hash of its opening messages,
+  remembered 30 min after its last turn.
 - **Failover** only before the response headers; after that a failure ends the stream (no request is sent twice).
   A backend answering 5xx 3 times in a row is penalised too; a penalty lapses by itself.
 - **No fallback.** A model the fleet knows but nobody serves is refused, never walked loose: another model

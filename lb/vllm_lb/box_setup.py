@@ -317,8 +317,12 @@ class BoxSetup:
                  heard: Callable[[object], tuple[bool, str]], ssh_bin: str = "ssh", control_dir: str = "/tmp",
                  script_path: str | Path = SCRIPT, clock: Callable[[], float] = time.time,
                  timeout_s: float = 30.0, recheck_s: float = 300.0, retry_s: float = 30.0,
-                 survey: Callable[[object, object], None] | None = None) -> None:
+                 survey: Callable[[object, object], None] | None = None,
+                 contact: Callable[[str, str], None] | None = None) -> None:
         self.ledger = ledger
+        #: THE BOOT WATCH (box_power.py): called with (box, its boot id) after every contact that reached the box — a
+        #: new boot id, or a contact while the box is marked off, brings its servers back.
+        self.contact = contact
         #: THE STORE SURVEY (Phase A F2): called with (fleet, box) after every contact that reached the box — what its
         #: models store holds at the standard paths (inventory.survey_models), so a plan knows before any drop.
         self.survey = survey
@@ -431,7 +435,13 @@ class BoxSetup:
                 with self._lock:
                     if self._fleet is fleet:
                         self._reports[name] = report
-                if self.survey is not None and report.steps and report.steps[0].step == "ssh" and report.steps[0].ok:
+                reached = bool(report.steps) and report.steps[0].step == "ssh" and report.steps[0].ok
+                if self.contact is not None and reached:
+                    try:
+                        self.contact(name, report.boot_id)
+                    except Exception as exc:              # never takes the tick down: logged, heard next contact
+                        log.error("[boxes] %s: the boot watch failed: %s: %s", name, type(exc).__name__, exc)
+                if self.survey is not None and reached:
                     try:
                         self.survey(fleet, box)
                     except Exception as exc:              # a survey never takes the tick down: logged, retried

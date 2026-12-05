@@ -840,3 +840,14 @@ def test_a_survey_that_raises_is_logged_never_out_of_the_tick(world, caplog):
     setup.tick()
     assert setup.view()["boxes"]["node-1"]["state"] == "ready"
     assert "store probe broke" in caplog.text
+
+
+def test_every_contact_that_reached_a_box_reports_its_boot_id_to_the_power_record(world):
+    """box_power.py: each contact's boot id is handed on (`contact`) so a boot brings its servers back; a box that did
+    not answer hands nothing on (it may be off, not booted)."""
+    seen = []
+    world.down("operator@192.0.2.11")
+    setup = world.setup(fleet_of(), contact=lambda box, boot_id: seen.append((box, boot_id)))
+    setup.tick()
+    assert [b for b, _ in seen] == ["node-1"], seen
+    assert seen[0][1] == setup._reports["node-1"].boot_id

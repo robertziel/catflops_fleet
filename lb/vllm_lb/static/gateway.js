@@ -5210,7 +5210,15 @@ async function postCluster(body, c) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    if (!r.ok) throw new Error(await refusal(r));
+    if (!r.ok) {
+      // INFORM, NEVER REFUSE (lb inform.py): a guard's refusal the operator may override is sent again at once with
+      // `anyway: true` — no dialog (operator 2026-12-05); the warnings travel in the answer
+      const err = ((await r.clone().json().catch(() => ({}))) || {}).error;
+      if (body.enabled === true && !body.anyway && err && err.overridable === true) {
+        return postCluster(Object.assign({}, body, { anyway: true }), c);
+      }
+      throw new Error(await refusal(r));
+    }
     // Accepted: the values are in the desired state now, and the re-poll shows them from there.
     CLUSTER_FIELDS.concat(LOCAL_FIELDS).forEach((f) => { const el = $(f.id); if (el) delete el.dataset.dirty; });
     document.querySelectorAll('[id^="cluster-set-"]').forEach((el) => { delete el.dataset.dirty; });

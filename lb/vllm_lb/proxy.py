@@ -42,7 +42,7 @@ import urllib.parse
 from dataclasses import asdict, dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from vllm_lb import (events, health, messages_via_chat, multipart, panel_styles, prompt_count, protocols, roles, router,
+from vllm_lb import (affinity, events, health, inform, messages_via_chat, multipart, panel_styles, prompt_count, protocols, roles, router,
                      status_delta, topology, websearch)
 from vllm_lb.bench import BenchStore
 from vllm_lb.benchswarm import CAP_MIN_RANGE, BenchSwarm, SwarmRefused
@@ -268,7 +268,7 @@ class _Turn:
     `kill_answered`, set where the relay or a hold acted on it (the client told, the engine's connection closed). A
     kill that lands after the turn ended on its own leaves `kill_answered` False: its outcome stays its own."""
     __slots__ = ("method", "path", "client", "started", "backend", "sent", "holding",
-                 "id", "started_at", "client_kind", "client_detail", "session", "facts", "box", "sent_at",
+                 "id", "started_at", "client_kind", "client_detail", "session", "conversation", "facts", "box", "sent_at",
                  "first_at", "last_at", "keepalives", "tap", "status", "error", "client_gone", "ended",
                  "anthropic_sse", "killed", "kill_answered", "counted", "priority", "requeue", "committed",
                  "_upstream", "_lock")
@@ -286,6 +286,8 @@ class _Turn:
         self.client_kind, self.client_detail = request_queue.client_of(
             headers.get("User-Agent") if headers is not None else None)
         self.session = request_queue.session_of(headers, body)
+        #: the conversation it belongs to (affinity.key_of): its next turn is preferred onto the box this one used
+        self.conversation = affinity.key_of(self.session, body)
         self.facts = request_queue.request_facts(body)
         self.box: str | None = None
         self.sent_at: float | None = None
@@ -1100,6 +1102,8 @@ class Proxy:
         self.fleet_followers: list = []
         #: THE GATEWAY'S BOX SETUP (box_setup.BoxSetup) — /lb/status `box_setup`; None without a fleet file.
         self.box_setup = None
+        #: what the gateway knows of each box's power (box_power.py; main sets it with box setup) — None without
+        self.box_power = None
         #: How many requests each load balancer routed and refused in this run (`/lb/status.load_balancers`).
         self._lb_routed: collections.Counter = collections.Counter()
         self._lb_refused: collections.Counter = collections.Counter()
@@ -1113,6 +1117,8 @@ class Proxy:
         #: THE FLEET BOARD'S SERVER WRITES (vllm_lb/servers_api.py): a recipe dropped on a lane, a bin with its Undo,
         #: retry, label, move — and the removal deadline it keeps after every cluster tick (`run.loops.followers`).
         self.servers_api = ServersApi(self)
+        #: which backend last served each conversation (affinity.py): the router prefers it while it has room
+        self.affinity = affinity.Affinity()
         if run is not None:
             run.loops.followers.append(self.servers_api.tick)
         #: The LAN hardware listener (`hw.HwCollector`), or None when it never started. The
@@ -2237,6 +2243,9 @@ class Proxy:
         # THE FLEET BOARD (servers_api.py, board.py): a server started from a recipe, and the board's one document.
         if path == "/lb/servers":
             return self.servers_api.create(h)
+        # A QUEUED START (inform.WAIT): dropped before its place is free
+        if path.startswith("/lb/waiting-starts/"):
+            return self.servers_api.cancel_waiting(h, path[len("/lb/waiting-starts/"):])
         if path == "/lb/board":
             return board.request(self, h)
         # A BOX'S FOLDERS (box_storage.py): the board's box drawer writes where models and images are kept on it.
@@ -2426,7 +2435,7 @@ class Proxy:
                                                    f"{'whole number' if kind is int else 'number'}"}})
         return h.send_json(200, topology.local_fit(cfg, overrides))
 
-    def _local_switch(self, h: _Handler, body: dict, cfg: Config) -> None:
+    def _local_switch(self, h: _Handler, body: dict, cfg: Config, *, anyway: bool = False) -> None:
         """POST /lb/servers/<name> for a node the LB REQUESTS and its host APPLIES (control `local`, node_control.py):
         `{enabled, force?, <fleet.MOVABLE key>?…}` becomes the node's WISH — the stored one's figures, moved by what
         the body names — after the fleet's ONE validator took it (`fleet.validate_launch`: the launch block's own rules,
@@ -2476,12 +2485,14 @@ class Proxy:
             return h.send_json(400, {"error": {"type": "invalid_launch", "message": str(exc),
                                                "movable": list(MOVABLE)}})
         why = self._start_memory(cluster, launch, cfg) if body["enabled"] else ""
+        if why and not anyway:
+            return h.send_json(*inform.overridable(409, "box_memory_short", why, [why]))
         if why:
-            return h.send_json(409, {"error": {"type": "box_memory_short", "message": why}})
+            log.warning("cluster: %s started anyway (the operator's choice): %s", cluster.name, why)
         wish = store.write(nc.UP if body["enabled"] else nc.DOWN, launch, now=now, force=force)
         log.info("cluster: node wish #%d %s %s%s", wish["id"], wish["state"], wish["launch"],
                  " (force)" if force else "")
-        return h.send_json(200, {"desired": wish})
+        return h.send_json(200, {"desired": wish, **({"warnings": [why]} if why else {})})
 
     #: The views of a node whose engine HOLDS its loaded memory on the box (counted as used in the box's report) — never
     #: `starting`: a node still loading, or crash-looping between attempts, holds nothing it would free.
@@ -2976,6 +2987,13 @@ class Proxy:
         cfg = self.hub.cluster_cfgs.get(name)
         if cfg is None:
             return self._not_in_run(h, name)
+        # INFORM, NEVER REFUSE (inform.py): `anyway` is the request's, never a switch or launch key
+        try:
+            anyway = inform.anyway_of(body)
+        except ValueError as exc:
+            return h.send_json(400, {"error": {"type": "invalid_request", "message": str(exc)}})
+        body = {k: v for k, v in body.items() if k != inform.ANYWAY}
+        warnings: list[str] = []
         switch = self._switch_for(name)
         # A BLUEPRINT IS NO SWITCH KEY (operator, 2026-10-30: "Blueprints meant to be only for agent to build their own
         # fleet settings, not something user chooses"): the reference setups are the setup wizard's, prefilled into a
@@ -2994,9 +3012,17 @@ class Proxy:
                 why = self._redescribed(name, cfg)
                 if why:
                     return h.send_json(409, {"error": {"type": "server_changed", "message": why}})
-                if blocked:
-                    return h.send_json(409, {"error": {"type": "server_blocked", "message": (
-                        f"server {cfg.cluster_name!r} cannot start: " + "; ".join(b["reason"] for b in blocked))}})
+                soft, hard = inform.by_server(blocked)
+                if hard or (soft and not anyway):
+                    message = f"server {cfg.cluster_name!r} cannot start: " + "; ".join(b["reason"] for b in blocked)
+                    if hard:
+                        return h.send_json(409, {"error": {"type": "server_blocked", "message": message}})
+                    return h.send_json(*inform.overridable(409, "server_blocked", message,
+                                                           [b["reason"] for b in soft]))
+                if soft:
+                    warnings = [b["reason"] for b in soft]
+                    log.warning("cluster: %s started anyway (the operator's choice): %s", cfg.cluster_name,
+                                "; ".join(warnings))
                 # A START DISARMS A PENDING REMOVAL (servers_api.py `disarm`; review r22): only the Remove flow
                 # deletes, so a Start after a bin — inside its Undo window or past it — is that bin's Keep, and a
                 # later ordinary Stop never takes the entry out.
@@ -3017,14 +3043,14 @@ class Proxy:
                     return h.send_json(503, {"error": {"type": "state_unwritable", "message": (
                         f"server {cfg.cluster_name!r} cannot start: the boxes it takes cannot be recorded ({exc})")}})
                 try:
-                    return self._switch_apply(h, body, cfg, switch)
+                    return self._switch_apply(_Warned(h, warnings), body, cfg, switch, anyway=anyway)
                 finally:
                     if not had and not self.run.wants_up(cfg.cluster_name):
                         self.run.forget_boxes(cfg.cluster_name)
         if body.get("enabled") is False and self.run is not None:
             # A STOP CANCELS A RUNNING PROVISIONING JOB (provision.py `stop`): it never switches the server up after.
             self.servers_api.provisioner.stop(name)
-        return self._switch_apply(h, body, cfg, switch)
+        return self._switch_apply(h, body, cfg, switch, anyway=anyway)
 
     def _not_in_run(self, h: _Handler, name: str) -> None:
         """409 server_inactive for declared server `name`, which is not in the run: DECLARED, NOT RUN — the fleet
@@ -3051,13 +3077,13 @@ class Proxy:
                     f"for the server as it is now")
         return ""
 
-    def _switch_apply(self, h: _Handler, body: dict, cfg: Config, switch) -> None:
+    def _switch_apply(self, h: _Handler, body: dict, cfg: Config, switch, *, anyway: bool = False) -> None:
         """`cluster_switch_request` past the box check: the switch for THIS cluster (`cfg`, `switch`), written — for a
         Start, while the caller holds the run's lock."""
         if cfg.cluster_configured and cfg.cluster_control == topology.NONE:
             return self._refuse_observed(h)
         if cfg.cluster_configured and cfg.cluster_control == topology.LOCAL:
-            return self._local_switch(h, body, cfg)
+            return self._local_switch(h, body, cfg, anyway=anyway)
         # THE ONE PARSER of a selection's settings (cluster.parse_settings): the switch's and the saved default's.
         settings, problem = parse_settings(body)
         if problem:
@@ -3705,7 +3731,8 @@ class Proxy:
         while (left := deadline - time.monotonic()) > 0 and turn.killed is None:
             time.sleep(min(_CLAIM_POLL_S, left))
             snap, backend = self.hub.route(turn, lambda s: router.choose(
-                s, self.cfg, exclude=frozenset(excluded), **route.asks(), catalog=self.catalog))
+                s, self.cfg, exclude=frozenset(excluded), **route.asks(), catalog=self.catalog,
+                prefer=self.affinity.prefer(turn.conversation)))
             if backend is not None or not snap.db_ok:
                 return backend
         return None
@@ -3826,7 +3853,8 @@ class Proxy:
                 if self._draining:
                     return None, _DRAINING        # still holding: the drain does not wait for it
                 _, backend = self.hub.route(turn, lambda s: router.choose(
-                    s, cfg, exclude=frozenset(excluded), **route.asks(), catalog=self.catalog))
+                    s, cfg, exclude=frozenset(excluded), **route.asks(), catalog=self.catalog,
+                    prefer=self.affinity.prefer(turn.conversation)))
                 if backend is not None:
                     turn.holding = False          # in flight from here on: a drain waits for it
             if backend is not None:
@@ -3942,7 +3970,8 @@ class Proxy:
             if turn.killed is not None:
                 return self._answer_killed(h, turn)
             snap, backend = self.hub.route(turn, lambda s: router.choose(
-                s, self.cfg, exclude=frozenset(excluded), **route.asks(), catalog=self.catalog))
+                s, self.cfg, exclude=frozenset(excluded), **route.asks(), catalog=self.catalog,
+                prefer=self.affinity.prefer(turn.conversation)))
             if inference and not tried:
                 # STARVED ADMISSION, decided on the first choice for this request: nothing
                 # leased (shape 1), or settling for a demoted vLLM while the broker reports a box
@@ -3995,6 +4024,8 @@ class Proxy:
                     return h.send_json(400, _anthropic_error("invalid_request_error",
                                                              "/v1/messages takes a JSON object"))
             turn.backend = backend.url
+            if inference:
+                self.affinity.served(turn.conversation, backend.url)
             turn.box = backend.box or self._cluster_boxes(backend)
             turn.sent_at = time.monotonic()
             out_body = body
@@ -4399,3 +4430,19 @@ class Proxy:
                     retry_after_header(refusal.retry_after_s), "" if refusal.retry else ", no retry",
                     refusal.message)
         self._refuse(h, "no_backend", refusal.message, refusal.retry_after_s, retry=refusal.retry)
+
+
+class _Warned:
+    """A handler stand-in that adds the warnings a Start went past (inform.py) to a 2xx JSON answer — merged with any
+    the answer already says — and passes everything else through to the real handler."""
+
+    def __init__(self, h, warnings: list[str]) -> None:
+        self._h, self._warnings = h, list(warnings)
+
+    def send_json(self, status: int, obj: dict) -> None:
+        if self._warnings and status < 300 and isinstance(obj, dict):
+            obj = {**obj, "warnings": self._warnings + [w for w in obj.get("warnings", []) if w not in self._warnings]}
+        return self._h.send_json(status, obj)
+
+    def __getattr__(self, name):
+        return getattr(self._h, name)

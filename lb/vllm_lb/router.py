@@ -394,8 +394,12 @@ def cluster_models(cfg: Config, catalog, name: str | None) -> frozenset[str]:
 def choose(snap: Snapshot, cfg: Config, exclude: frozenset[str] = frozenset(),
            *, require_lease: bool = True, model: str | None = None, exact: bool = False,
            task: str = CHAT, protocol: str | None = None, path: str | None = None, catalog=None,
-           lb: str | None = None) -> Backend | None:
+           lb: str | None = None, prefer: str | None = None) -> Backend | None:
     """`exclude` = backends already tried for THIS request (failover walks the tiers).
+
+    `prefer`: the url that last served this request's conversation (affinity.py) — taken first WITHIN the tier it is
+    in, so a box holding the conversation's prompt cache gets the turn while it has room; full (a lower tier), gone or
+    excluded, it is no preference and the ordinary choice stands.
 
     `require_lease=False` answers the SCALER's counterfactual — "would this be chosen if we
     held it?" — and is never passed by the proxy.
@@ -491,8 +495,10 @@ def choose(snap: Snapshot, cfg: Config, exclude: frozenset[str] = frozenset(),
     def pick(tiers: list[list[Backend]]) -> Backend | None:
         for tier in tiers:
             if tier:
-                # Shallowest queue first; inflight and url keep it deterministic.
-                return min(tier, key=lambda b: (depth(b), b.inflight + b.routed, b.url))
+                # The conversation's own box first (its prompt cache), then the shallowest queue; inflight and url
+                # keep it deterministic.
+                own = next((b for b in tier if prefer is not None and b.url == prefer), None)
+                return own or min(tier, key=lambda b: (depth(b), b.inflight + b.routed, b.url))
         return None
 
     cands = [b for b in pool

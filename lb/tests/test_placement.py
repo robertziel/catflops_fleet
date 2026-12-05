@@ -385,7 +385,8 @@ def test_the_head_held_by_a_broker_engine_refuses_a_build_in_plain_words(placed)
         b = next(b for b in hub.backends() if b.kind == VLLM and b.box == "node-1")
         b.live = True
     p, _, _ = placed(images=(), empty=("node-1", "node-2"), prep=classic_live)
-    assert p.reason == "node-1 is busy with node-1-classic and is needed to prepare this recipe", p.reason
+    assert p.reason == ("node-1 has no image for this recipe: it is built there, which needs the box whole — it is busy "
+                        "with node-1-classic"), p.reason
     assert p.kind == "box_busy"
 
 
@@ -521,3 +522,44 @@ def test_a_named_target_that_fits_is_the_one_placed_even_beside_a_larger_one(tmp
     assert placement.place(run, NATIVE, "pair", **kw).target == "2x-gb10", "unnamed: the largest that fits"
     p = placement.place(run, NATIVE, "pair", box="node-2", target="1x-gb10", **kw)
     assert p.target == "1x-gb10" and p.boxes == ("node-2",) and p.fits is True, p
+
+
+# ── THE IMAGE COMES FROM THE FLEET (operator 2026-12-05: "it shouldn't have been blocked in the first place") ──────────
+# A box that lacks the image is sent it from ANY box of the same card type that holds it — its images store's archive,
+# else its docker's copy stored first — never built while another box has those bits. A build is for an image no box has.
+
+def _one_box_on_node_2(tmp_path):
+    cfg, hub, run = _run(tmp_path)
+    return placement.image_steps(*_native_target(), ("node-2",), fleet=cfg.fleet,
+                                 inventory=inventory.Inventory(str(tmp_path / "inventory")), pins_dir=pins(tmp_path))
+
+
+def test_a_box_lacking_the_image_is_sent_another_boxs_stored_archive_never_a_build(tmp_path):
+    stock(tmp_path, "node-1", {native_tag(): {"id": "sha256:" + "a" * 64, "bytes": 21_000_000_000}}, stored=True)
+    stock(tmp_path, "node-2", {}, stored=False)
+    steps = _one_box_on_node_2(tmp_path)
+    assert [(s["phase"], s["box"], s.get("from")) for s in steps] == [("send", "node-2", "node-1")], steps
+    assert "node-1" in steps[0]["why"] and not any(s.get("refused") for s in steps), steps
+
+
+def test_a_box_lacking_the_image_gets_another_boxs_docker_copy_stored_there_then_sent(tmp_path):
+    stock(tmp_path, "node-1", {native_tag(): {"id": "sha256:" + "a" * 64, "bytes": 21_000_000_000}}, stored=False)
+    stock(tmp_path, "node-2", {}, stored=False)
+    steps = _one_box_on_node_2(tmp_path)
+    assert [(s["phase"], s["box"], s.get("from")) for s in steps] == [("store", "node-1", None),
+                                                                      ("send", "node-2", "node-1")], steps
+
+
+def test_an_image_no_box_holds_is_built_on_the_head(tmp_path):
+    stock(tmp_path, "node-1", {}, stored=False)
+    stock(tmp_path, "node-2", {}, stored=False)
+    assert [(s["phase"], s["box"]) for s in _one_box_on_node_2(tmp_path)] == [("build", "node-2")]
+
+
+def test_a_held_box_receiving_a_sent_image_is_never_refused_as_needed_whole(placed):
+    """The +-on-a-running-recipe case: node-2 held by a server, node-1 holding the image — the place warns of nothing
+    about a build, because nothing is built (a send writes beside the holder)."""
+    def held(hub, run):
+        hub.set_cluster({**hub.cluster_views["pair"], "state": "running"}, "pair")
+    p, _, _ = placed(images=("node-1",), empty=("node-2",), off=(), prep=held)
+    assert "built there" not in (p.reason or ""), p.reason

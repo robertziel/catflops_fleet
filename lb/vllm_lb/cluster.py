@@ -1669,7 +1669,7 @@ def plan_node_hold(*, up: bool, start: str | None, current: Reservation | None, 
 
 
 def plan_local(*, desired: dict | None, intent: dict | None, report: dict, live: bool, error: str, busy: int,
-               box: str) -> Plan:
+               box: str, refused_s: float = 0.0) -> Plan:
     """THE PLAN FOR A NODE THE LB REQUESTS AND ITS HOST APPLIES (control `local`, vllm_lb/node_control.py) — pure.
 
     `desired`: the operator's wish (the node's switch; None = never set: the fleet's boot default, observed). `intent`:
@@ -1685,7 +1685,8 @@ def plan_local(*, desired: dict | None, intent: dict | None, report: dict, live:
     never strands a node that serves: it stays routed to, and the detail says what is not applied and why."""
     from vllm_lb.node_control import UP, same_intent
     if desired is None:
-        return plan_observed(live=live, error=error, box=box)
+        # `refused_s`: how long its host has refused it without a break (the loop's count) — settles to off
+        return plan_observed(live=live, error=error, box=box, refused_s=refused_s)
     up = desired["state"] == UP
     # RELEASED: the intent says what the wish says — and, for an UP wish, was written after it: an up wish asked again
     # at the same launch (a retry, servers_api.retry) is newer than the intent, so it is released and applied again

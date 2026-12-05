@@ -379,6 +379,17 @@ class ClusterLoop:
         self._record_boot(p, now, desired, start_id, hang)
         self._publish(desired, observed, p, now, start_id)
 
+    def _refused_for(self, live: bool, error: str, now: float) -> float:
+        """How long the node's host has ACTIVELY refused it without a break (Phase A F3: the settle window): its first
+        refusing tick starts the run, and an answer, a timeout or no route ends it — so only a host that keeps
+        refusing settles to off (cluster.plan_observed). An observed node and a never-asked local one alike."""
+        if live or not actively_refused(error):
+            self._refused_since = None
+            return 0.0
+        if self._refused_since is None:
+            self._refused_since = now
+        return now - self._refused_since
+
     def _tick_observed(self, now: float) -> None:
         """One tick for a node this LB ONLY OBSERVES (control `none`): its head is the cluster backend the probe phase
         has just read — whether it answers, what it serves, when its engine process started — and nothing else is
@@ -391,13 +402,7 @@ class ClusterLoop:
         box = self.hosts[0].box
         # refused since: the first tick of an UNBROKEN run of active refusals (Phase A F3: the settle window) — an
         # answer, a timeout or no route ends the run, so only a host that keeps refusing settles to off
-        refused = not live and actively_refused(error)
-        if not refused:
-            self._refused_since = None
-        elif self._refused_since is None:
-            self._refused_since = now
-        p = plan_observed(live=live, error=error, box=box,
-                          refused_s=now - self._refused_since if self._refused_since is not None else 0.0)
+        p = plan_observed(live=live, error=error, box=box, refused_s=self._refused_for(live, error, now))
         self._note_state(p, now)
         # HOW LONG IT HAS BEEN UP: the engine's own process start, off the /metrics the probe read
         # (`process_start_time_seconds`) — the node's clock is this box's, so no offset is taken.
@@ -443,7 +448,9 @@ class ClusterLoop:
         # only a stored wish — its switch — starts one. The loop never writes a wish of its own (the fleet's
         # `run_at_boot` did, until it was retired: being in the run is no longer a wish to be up).
         box = self.hosts[0].box
-        p = plan_local(desired=wish, intent=released, report=report, live=live, error=error, busy=busy, box=box)
+        refused_s = self._refused_for(live, error, now)
+        p = plan_local(desired=wish, intent=released, report=report, live=live, error=error, busy=busy, box=box,
+                       refused_s=refused_s)
         # THE BOX IS HELD THROUGH broker_parrot FIRST (`Control.reserves`, the broker on): the pair's reservation
         # contract for this node's one box — an `up` reaches the host only once the box's lane holds it
         # (`plan_node_hold`), and the reservation is returned once the node is off.
@@ -453,7 +460,8 @@ class ClusterLoop:
         if RELEASE in p.actions:
             released = released_store.write(wish["state"], wish["launch"], now=now, force=wish["force"])
             log.info("cluster: released %s intent #%d %s", wish["state"], released["id"], released["launch"])
-            p = plan_local(desired=wish, intent=released, report=report, live=live, error=error, busy=busy, box=box)
+            p = plan_local(desired=wish, intent=released, report=report, live=live, error=error, busy=busy, box=box,
+                           refused_s=refused_s)
             hold = self._node_hold(wish, released, live, box, p, now, report)
             if hold is not None:
                 p = hold

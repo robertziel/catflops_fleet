@@ -120,7 +120,7 @@ function rrOptions(B, r) {
     const need = Object.values(p.memory_gib || {}).filter((v) => v != null);
     add({ key: fbKey(p), target: p.target, span: p.span, group: p.group, boxes: p.boxes, label: label(p.boxes, p.span, p.target),
       ok: true, place: p, need: need.length ? Math.max(...need) : null, of: p.boxes.length === 1 ? rrOf(B, p.boxes[0]) : null,
-      memory_reason: p.memory_reason || '', share: p.shares || null });
+      memory_reason: p.memory_reason || '', share: p.shares || null, warning: p.warning || '' });
   });
   (r.blocked || []).forEach((b) => add({ key: fbKey(b), target: b.target, span: b.span, group: null, boxes: b.boxes,
     label: label(b.boxes, b.span, b.target), ok: false, reason: b.reason, kind: b.kind == null ? null : b.kind }));
@@ -202,6 +202,11 @@ function rrTopHtml(B, st, now) {
     h += `<div class="rr-tabs" role="tablist" aria-label="Load balancers">${tabs.map((t) => `<button class="rr-tab" role="tab" type="button" aria-selected="${tab && t.key === tab.key}" data-act="tab" data-v="${rrE(t.key)}">${rrE(t.label || t.name)} <span class="rr-count">${t.count}</span></button>`).join('')}${fbLbs(B).length ? '<button class="rr-tab rr-new" type="button" data-act="newLb">+ New</button>' : ''}</div>`;
   }
   if (st.newLb) h += rrNewLbHtml(B, st);
+  // STARTS QUEUED UNTIL THEIR PLACE IS FREE (lb inform.WAIT): what each waits on, droppable
+  const waiting = B.waiting || [];
+  if (waiting.length) {
+    h += `<ul class="rr-rows rr-waiting">${waiting.map((x) => `<li class="rr-row"><span>⏳ ${rrE(x.recipe || x.id)} — ${rrE(x.error ? `refused: ${x.error}` : `waits: ${(x.waits_on || []).join('; ')}`)}</span> <button class="rr-btn" type="button" data-act="dropWait" data-v="${rrE(x.id)}">Drop</button></li>`).join('')}</ul>`;
+  }
   if (!tab) return h;
   const rows = rrServersOf(B, tab.key, now);
   const on = rows.filter((x) => x.phase.cls === 'serving').length;
@@ -408,6 +413,9 @@ function rrOptionsHtml(B, st) {
       say = open ? `can't run: <span class="rr-full">${rrE(o.reason)}</span> <button class="rr-link" type="button" data-act="why" data-v="o:${rrE(o.key)}" aria-expanded="true">hide</button>`
         : `<span class="rr-clamp">can't run: ${rrE(o.reason || label)}</span><button class="rr-link" type="button" data-act="why" data-v="o:${rrE(o.key)}" aria-expanded="false">why</button>`;
     } else if (clash) say = `${rrE(clash)} is already picked`;
+    // INFORM, NEVER REFUSE (lb inform.py): a busy place is a subtle mark, its reason a hover title (operator 2026-12-05:
+    // "small subtle info on button hover is enough") — Start queues it until the box is free, no dialog
+    else if (o.warning) say = `<span class="rr-wait" title="${rrE(o.warning)}">waits for the box</span>`;
     else if (o.need == null) say = `${o.span > 1 ? `across ${o.span} boxes` : '1 box'} · ${rrE(o.memory_reason || 'memory not estimated yet')}`;
     else if (o.span > 1) say = `across ${o.span} boxes · needs ${fbGb(o.need)} GB each`;
     else say = `1 box · needs ${fbGb(o.need)}${o.of == null ? ' GB · the box states no memory' : ` of ${fbGb(o.of)} GB`}`;
@@ -440,7 +448,9 @@ function rrStartHtml(B, st) {
   if (n) h += `<p class="rr-line">${rrE(rrSettingsLine(d.r, d.picks))}</p>`;
   if (prov) h += `<p class="rr-line">${rrE(`First: ${prov.replace(/^ · first: /, '')}`)}</p>`;
   if (w.refused) h += `<p class="rr-bad"><b>${rrE(w.refused.head)}</b>${w.refused.rest ? ` ${rrE(w.refused.rest)}` : ''}</p>`;
-  h += `<div class="rr-go"><button class="rr-btn rr-pri" type="button" data-act="go"${n && !w.busy ? '' : ' disabled'}>${label}</button><button class="rr-btn" type="button" data-act="close">Cancel</button></div>`;
+  const waits = d.picks.filter((o) => o.warning).map((o) => o.warning);
+  const tip = waits.length ? ` title="${rrE(`Starts once free — ${waits.join(' · ')}`)}"` : '';
+  h += `<div class="rr-go"><button class="rr-btn rr-pri" type="button" data-act="go"${tip}${n && !w.busy ? '' : ' disabled'}>${label}</button><button class="rr-btn" type="button" data-act="close">Cancel</button></div>`;
   return h;
 }
 
@@ -457,6 +467,7 @@ function rrAct(act, d) {
   const v = d.v;
   const w = st.wiz;
   if (act === 'tab') { st.lb = v; st.wiz = null; st.menu = null; return rrRender(); }
+  if (act === 'dropWait') return fbSend('DELETE', `/lb/waiting-starts/${encodeURIComponent(v)}`, null, 'Queued start dropped');
   if (act === 'select') { if (typeof selectTab === 'function') selectTab(v, false); return rrRender(); }
   if (act === 'menu') { st.menu = st.menu === v ? null : v; return rrRender(); }
   if (act === 'newLb') {

@@ -457,7 +457,8 @@ def test_two_drops_on_one_box_with_room_for_both_are_two_servers_on_two_ports_be
     its loose order — two replicas of one model on one box. A third, whose need would exceed the box's
     pool, is refused, and the refusal carries the GiB sum against the bound (the blockers' full sentences)."""
     _room_for_two(library)
-    g = _gateway(tmp_path, text(port="").replace(TF_ENTRY, ""))
+    # three ports on node-1: the third drop, past the pool, starts only once the operator says anyway
+    g = _gateway(tmp_path, text(port="").replace(TF_ENTRY, "").replace("last: 8201}", "last: 8202}"))
     try:
         drop = {"recipe": TF27, "group": "pair", "box": "node-1", "target": "1x-gb10", "load_balancer": "chat"}
         made = [g.call("POST", "/lb/servers", drop) for _ in range(2)]
@@ -474,6 +475,13 @@ def test_two_drops_on_one_box_with_room_for_both_are_two_servers_on_two_ports_be
         said = " ".join(body["error"]["blockers"])
         assert "box node-1's 114.21 GiB (128 GB of RAM (gb10) less 5 GiB kept free (memory_free.ram_gib))" in said and all(n in said for n in names) and "GiB >" in said, body
         assert "qwen27b-tf-3" not in g.fleet()["servers"], "a refused drop writes nothing"
+        # INFORM, NEVER REFUSE (operator 2026-12-05): the refusal says it may be overridden, and the operator's
+        # `anyway: true` starts it, the warnings said beside the answer
+        assert body["error"]["overridable"] is True and body["error"]["warnings"] == body["error"]["blockers"], body
+        status, body = g.call("POST", "/lb/servers", {**drop, "anyway": True})
+        assert status == 201 and body["server"] == "qwen27b-tf-3", body
+        assert any("GiB >" in w for w in body["warnings"]), body
+        assert g.fleet()["servers"]["qwen27b-tf-3"]["boxes"] == ["node-1"]
     finally:
         g.proxy.stop()
 
@@ -778,6 +786,10 @@ class _StagedJob:
                                      f"their memory is not stated" if holders else ""),
                                  record=lambda box, rel: self.recorded.append((box, rel)),
                                  remote=SimpleNamespace(probe=lambda box, ssh, paths: {x: there for x in paths}))
+
+    def past(self, why):
+        from vllm_lb.provision import StepFailed      # no `anyway` on this job: a guard fails the step (inform.py)
+        raise StepFailed(why)
 
     def say(self, name, said, *a, **kw):
         self.said.append(said)

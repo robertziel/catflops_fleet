@@ -227,3 +227,24 @@ def test_a_start_on_a_box_whose_clock_is_off_says_the_clock(switch):
     node_, proxy = switch(Hw({}, {"node-a": said}))
     status, out = post(proxy, {"enabled": True})
     assert status == 409 and said in out["error"]["message"] and "not reporting" not in out["error"]["message"], out
+
+
+def test_a_start_short_of_memory_says_it_may_be_overridden_and_anyway_writes_it_with_the_warning(switch):
+    """INFORM, NEVER REFUSE (operator 2026-12-05): the 409 is overridable, and `anyway: true` — the operator's own
+    click past the warning — writes the wish, the warning said in the answer."""
+    from vllm_lb import node_control as nc
+    node, proxy = switch(Hw({"node-a": sample(90.0)}))
+    status, out = post(proxy, {"enabled": True})
+    assert status == 409 and out["error"]["overridable"] is True, out
+    assert out["error"]["warnings"] == [out["error"]["message"]]
+    status, out = post(proxy, {"enabled": True, "anyway": True})
+    assert status == 200 and out["desired"]["state"] == "up", out
+    assert any("90.0 GiB available" in w for w in out["warnings"]), out
+    assert nc.IntentStore(node.cfg.cluster_state_path).read()["state"] == "up"
+    assert "anyway" not in out["desired"]["launch"], "anyway is the request's, never a launch key"
+
+
+def test_anyway_must_be_a_boolean(switch):
+    node, proxy = switch(Hw({"node-a": sample(100.0)}))
+    status, out = post(proxy, {"enabled": True, "anyway": "yes"})
+    assert status == 400 and "`anyway` must be true or false" in out["error"]["message"], out

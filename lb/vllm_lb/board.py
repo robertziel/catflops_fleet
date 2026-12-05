@@ -42,6 +42,7 @@ edit (POST /lb/load-balancers/<name> {loose}); the board reads both here.
 """
 from __future__ import annotations
 
+import time
 import urllib.parse
 
 from vllm_lb import inventory as inv
@@ -90,7 +91,8 @@ def document(proxy) -> dict:
             continue
         places = _places(proxy, rid, recipe)
         lit = any(p.lit for p in places)
-        open_ = [p for p in places if p.lit and not p.reason]
+        # a place a Start may go past (inform.py: a box other servers hold) is offered too, its `warning` said
+        open_ = [p for p in places if p.lit and (not p.reason or p.overridable)]
         fitting = [p for p in places if p.fits and p.target is not None and p.reason]
         # grey: a fitting place's reason; else the first place's true misfit (placement.why_not), else what it needs
         reason = "" if lit else (fitting[0].reason if fitting
@@ -112,7 +114,9 @@ def document(proxy) -> dict:
             "load_balancers": proxy._load_balancers_view(),
             # THE RANGE A LOAD BALANCER'S PORT IS CHOSEN FROM (endpoints.py), and the lowest free port in it.
             "endpoints": proxy.endpoints_view(),
-            "servers": _servers(proxy)}
+            "servers": _servers(proxy),
+            # STARTS QUEUED UNTIL THEIR PLACE IS FREE (inform.WAIT): what each waits on, or why it was refused
+            "waiting": proxy.servers_api.waiting()}
 
 
 def _targets(recipe) -> tuple[dict, str]:
@@ -207,7 +211,7 @@ def _servers(proxy) -> list[dict]:
         out.append({"name": s.name, "label": s.label, "recipe": s.recipe, "target": s.target,
                     "control": s.control, "boxes": [b.name for b in s.boxes], "group": s.group,
                     "port": _port(s.url), "load_balancer": attached.get(s.name, s.load_balancer),
-                    "phase": provisioning or {
+                    "phase": provisioning or _box_off(proxy, s, view, wish) or {
                         "name": view.get("state") or ("declared, not run" if s.unlaunchable else "unknown"),
                         "reason": view.get("reason") or s.unlaunchable or _failed_why(view), **_start(view)},
                     **_model(rows, (wish.model_choice if wish is not None and wish.model_choice
@@ -227,6 +231,28 @@ def _servers(proxy) -> list[dict]:
                     "seats": run.cfg.vllm_max_depth, "removing_at": None, "protocols": spoken(live),
                     **_may(api, b.name)})
     return out
+
+
+def _box_off(proxy, server, view: dict, wish) -> dict | None:
+    """A server on a box the power panel switched off (box_power.py) and not serving: `box off`, who and when, and
+    whether it comes back by itself — never `failed` for a node the shutdown killed. None otherwise."""
+    power = getattr(proxy, "box_power", None)
+    if power is None or view.get("state") == "running":
+        return None
+    for b in server.boxes:
+        off = power.off(b.name)
+        if off is not None:
+            when = time.strftime("%H:%M", time.localtime(off["at"]))
+            back = "starts again when it boots" if wish is not None and _wished_up(proxy, server.name) else "stays off"
+            return {"name": "box off", "reason": f"{b.name} {off['action']} from the power panel at {when}"
+                                                 f"{' by ' + off['by'] if off.get('by') else ''} — {back}",
+                    "step": None, "percent": None}
+    return None
+
+
+def _wished_up(proxy, name: str) -> bool:
+    run = getattr(proxy, "run", None)
+    return bool(run is not None and run.wants_up(name))
 
 
 #: The states a server has FAILED in (fleet_board.js FB_BAD): its loop's detail is then its reason on the board.
