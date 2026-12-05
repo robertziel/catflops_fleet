@@ -15,7 +15,7 @@ def test_a_live_vllm_reports_its_own_ids_and_window():
                  last_request_at=None, last_pressure_at=None, db_ok=True)
     out = models_payload(s, Config(listen_host="0.0.0.0", listen_port=8010, endpoint_bind=""))
     assert out["object"] == "list"
-    assert [m["id"] for m in out["data"]] == ["qwen3.8:latest"]
+    assert [m["id"] for m in out["data"]] == ["qwen3.8:latest", "default"]
     assert out["data"][0]["max_model_len"] == 32768
 
 
@@ -41,11 +41,13 @@ def test_every_model_a_running_server_serves_is_listed_once_the_defaults_first(t
     cfg = replace(_two(tmp_path), broker_enabled=False)
     out = models_payload(_snap(gui, pair, extra={"cluster": HELD, "clusters": {"pair": HELD, "gui": HELD}}), cfg)
     assert [(m["id"], m["max_model_len"], m["server"]) for m in out["data"]] == [
-        ("Qwen/Qwen3.8-27B", 131072, "pair"), ("Tongyi-MAI/MAI-UI-2B", 32768, "gui")]
+        ("Qwen/Qwen3.8-27B", 131072, "pair"), ("Tongyi-MAI/MAI-UI-2B", 32768, "gui"),
+        ("default", 131072, "pair")], "the default alias last, carrying the model it reaches"
     assert all(m["object"] == "model" and m["owned_by"] == "vllm-lb" for m in out["data"])
     off = {"configured": True, "held": False, "max_depth": 8, "desired": {"mode": "off"}}
     out = models_payload(_snap(gui, pair, extra={"cluster": HELD, "clusters": {"pair": HELD, "gui": off}}), cfg)
-    assert [m["id"] for m in out["data"]] == ["Qwen/Qwen3.8-27B"], "a server not held: nothing a client could reach"
+    assert [m["id"] for m in out["data"]] == ["Qwen/Qwen3.8-27B", "default"], \
+        "a server not held: nothing a client could reach"
     both = replace(gui, served_models=("Tongyi-MAI/MAI-UI-2B", "Qwen/Qwen3.8-27B"))
     out = models_payload(_snap(both, pair, extra={"cluster": HELD, "clusters": {"pair": HELD, "gui": HELD}}), cfg)
     assert [m["id"] for m in out["data"]].count("Qwen/Qwen3.8-27B") == 1, "each model once"

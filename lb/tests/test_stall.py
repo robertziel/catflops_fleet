@@ -10,6 +10,8 @@ second one deserves a quick failure.
 """
 from __future__ import annotations
 
+from tests.error_word import code_of, said
+
 import http.client
 import json
 import threading
@@ -124,5 +126,5 @@ def test_a_backend_that_never_answers_ends_at_the_first_byte_budget(stack):
     r = _post(proxy, {"model": "qwen3.8:latest"})
     took = time.monotonic() - t0
     assert r.status == 504
-    assert json.loads(r.read())["error"]["type"] == "backend_timeout"
+    assert code_of(json.loads(r.read())) == "backend_timeout"
     assert took < 20, f"must end at the first-byte budget, took {took:.1f}s"

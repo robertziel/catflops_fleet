@@ -7,6 +7,8 @@ the gateway refuses the write, naming why, with the file unchanged.
 """
 from __future__ import annotations
 
+from tests.error_word import code_of, said
+
 import http.client
 import json
 import socket
@@ -85,7 +87,7 @@ def test_a_request_naming_no_model_on_a_load_balancers_port_walks_that_one_only(
 def test_a_model_another_load_balancer_serves_is_refused_on_this_port_naming_no_other(side):
     _, (p1, p2, _), a, b, _ = side
     status, body = _call(p2, "POST", "/v1/messages", {"model": "A", "max_tokens": 1})
-    assert status == 503 and body["error"]["type"] == "model_not_served"
+    assert status == 503 and body["error"]["details"]["error_code"] == "model_not_served"
     assert "chat" not in body["error"]["message"] and str(p1) not in body["error"]["message"]
     assert _models(a) == [] and _models(b) == [], "never relayed across"
 
@@ -98,9 +100,9 @@ def test_the_main_port_still_routes_every_load_balancer_by_the_model_named(side)
 
 def test_models_on_a_load_balancers_port_lists_its_servers_models_only(side):
     proxy, (p1, p2, _), _, _, _ = side
-    assert [m["id"] for m in _call(p2, "GET", "/v1/models")[1]["data"]] == ["B"]
-    assert [m["id"] for m in _call(p1, "GET", "/v1/models")[1]["data"]] == ["A"]
-    assert sorted(m["id"] for m in _call(proxy.port, "GET", "/v1/models")[1]["data"]) == ["A", "B"]
+    assert [m["id"] for m in _call(p2, "GET", "/v1/models")[1]["data"]] == ["B", "default"]
+    assert [m["id"] for m in _call(p1, "GET", "/v1/models")[1]["data"]] == ["A", "default"]
+    assert sorted(m["id"] for m in _call(proxy.port, "GET", "/v1/models")[1]["data"]) == ["A", "B", "default"]
 
 
 @pytest.mark.parametrize("method, path", [("GET", "/lb/status"), ("GET", "/"), ("POST", "/lb/load-balancers"),
@@ -108,7 +110,7 @@ def test_models_on_a_load_balancers_port_lists_its_servers_models_only(side):
 def test_a_load_balancers_port_answers_the_inference_api_only(side, method, path):
     _, (_, p2, _), _, _, _ = side
     status, body = _call(p2, method, path, {} if method == "POST" else None)
-    assert status in (404, 405) and body["error"]["type"] in ("endpoint_inference_only", "method_not_allowed")
+    assert status in (404, 405) and code_of(body) in ("endpoint_inference_only", "method_not_allowed")
 
 
 def test_a_load_balancers_port_answers_only_to_its_own_names(side):
@@ -135,7 +137,7 @@ def test_a_port_set_on_the_board_listens_at_once_and_the_old_one_stops(side):
     status, body = _call(proxy.port, "POST", "/lb/load-balancers/side", {"port": p3})
     assert status == 200, body
     assert f"port: {p3}" in open(path).read()
-    assert [m["id"] for m in _call(p3, "GET", "/v1/models")[1]["data"]] == ["B"]
+    assert [m["id"] for m in _call(p3, "GET", "/v1/models")[1]["data"]] == ["B", "default"]
     assert _refused(p2), "the old port is closed"
     status, _ = _call(proxy.port, "POST", "/lb/load-balancers/side", {"port": None})
     assert status == 200 and _refused(p3)
@@ -161,7 +163,7 @@ def test_a_port_the_host_will_not_give_refuses_the_write_and_changes_nothing(sid
         wide = replace(proxy.cfg, endpoint_ports=(min(port, p1), max(port, p3)))
         proxy.cfg = wide
         status, body = _call(proxy.port, "POST", "/lb/load-balancers/side", {"port": port})
-        assert status == 409 and body["error"]["type"] == "port_unavailable", body
+        assert status == 409 and code_of(body) == "port_unavailable", body
         assert str(port) in body["error"]["message"]
         assert open(path).read() == before, "nothing written"
         assert _call(p2, "GET", "/v1/models")[0] == 200, "the old listener still answers"
@@ -295,9 +297,9 @@ def test_a_priority_from_a_load_balancers_port_is_refused_naming_it(side):
                  headers={"Content-Type": "application/json", "X-Priority": "-5"})
     r = conn.getresponse()
     body = json.loads(r.read())
-    assert r.status == 400 and body["error"]["type"] == "priority_not_allowed" and "X-Priority" in body["error"]["message"]
+    assert r.status == 400 and code_of(body) == "priority_not_allowed" and "X-Priority" in body["error"]["message"]
     status, body = _call(p2, "POST", "/v1/messages", {"model": "B", "max_tokens": 1, "priority": -5})
-    assert status == 400 and body["error"]["type"] == "priority_not_allowed" and "priority" in body["error"]["message"]
+    assert status == 400 and code_of(body) == "priority_not_allowed" and "priority" in body["error"]["message"]
     assert _models(b) == [], "never sent"
 
 
@@ -324,7 +326,7 @@ def test_a_504_on_a_load_balancers_port_names_no_backend_address(side):
     assert status == 504 and "backend" not in body["error"] and b.url not in json.dumps(body)
     a.first_byte_delay_s = 3
     status, body = _call(proxy.port, "POST", "/v1/messages", {"model": "A", "max_tokens": 1})
-    assert status == 504 and body["error"]["backend"] == a.url, "the main port's answer is unchanged"
+    assert status == 504 and said(body)["backend"] == a.url, "the main port's answer is unchanged"
 
 
 def test_a_swap_that_fails_while_applied_gives_its_bound_port_back(side, monkeypatch):
@@ -445,7 +447,7 @@ def test_a_503_on_a_load_balancers_port_is_plain_words(side):
     proxy.hub.update_backend(b.url, live=False, served_models=(), max_model_len=4096, depth_known=True)
     proxy.cfg = replace(proxy.cfg, cluster_hold_s=0)
     status, body = _call(p2, "POST", "/v1/messages", {"max_tokens": 1})
-    assert status == 503 and body["error"]["type"] == "no_backend"
+    assert status == 503 and body["error"]["details"]["error_code"] == "no_backend"
     said = body["error"]["message"]
     for leak in ("gui", "pair", b.url, a.url, "cluster", "box", "broker", "LB_"):
         assert leak not in said, (leak, said)

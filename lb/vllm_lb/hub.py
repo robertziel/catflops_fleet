@@ -119,6 +119,10 @@ class Hub:
         self.cluster_stopped_at: float | None = None
         #: Declared clusters NOT in this run whose stored wish wants them up (`set_wanted_off_run`).
         self.wanted_off_run: list[str] = []
+        #: THE TAGGED DEFAULT MODELS (default_model.py): load balancer -> its tagged model, set by the proxy at boot and
+        #: on every tag write — in each snapshot (`extra["default_tags"]`), so every routing question reads the same.
+        self.default_tags: dict[str, str] = {}
+        self.default_tags_error = ""
         #: Per server: was its view last SEEN holding (observed, not off) — kept across a later `unknown`, cleared by
         #: `off` (`set_cluster`). An `unknown` that hides what was seen holding still holds (ClusterRun.holding).
         self.seen_holding: dict[str, bool] = {}
@@ -238,10 +242,20 @@ class Hub:
                                     for n, v in self.cluster_views.items()},
                        # Declared clusters NOT in this run whose stored wish wants them up (cluster_run.publish_wanted):
                        # their engines may run, so "a cluster is wanted" counts them (Snapshot.cluster_wanted).
-                       "wanted_off_run": list(self.wanted_off_run)},
+                       "wanted_off_run": list(self.wanted_off_run),
+                       "default_tags": dict(self.default_tags),
+                       "default_tags_error": self.default_tags_error},
             )
 
     # ── writes ─────────────────────────────────────────────────────────────
+
+    def set_default_tags(self, tags: dict[str, str], error: str = "") -> None:
+        """The tagged default models now (default_model.DefaultTags.tags) and why the tag file could not be read
+        ("" when it could) — a held turn may now be routable."""
+        with self._lock:
+            self.default_tags = dict(tags)
+            self.default_tags_error = error
+            self._changed_now()
 
     def set_leases(self, leases: list[Lease]) -> None:
         with self._lock:

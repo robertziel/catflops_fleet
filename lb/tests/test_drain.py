@@ -103,7 +103,7 @@ def test_a_stream_in_flight_finishes_and_a_turn_arriving_meanwhile_is_answered_d
     assert out["streaming"]["status"] == 200
     assert out["streaming"]["body"] == b"".join(CHUNKS), "the stream in flight must reach its end"
     late = out["late"]
-    assert late["status"] == 503 and json.loads(late["body"])["error"]["type"] == "draining"
+    assert late["status"] == 503 and json.loads(late["body"])["error"]["details"]["error_code"] == "draining"
     assert late["retry_after"] == "5"
     # HELD, not bounced: answered only once the stream it waited behind was over.
     assert late["done"] >= out["streaming"]["done"] - 0.05
@@ -154,7 +154,7 @@ def test_a_turn_held_for_the_cluster_when_the_drain_begins_is_answered_draining_
         assert proxy.drain(10.0) == 0, "a held turn has no backend: nothing is in flight"
         _wait(lambda: "held" in out, timeout=5)
         assert out["held"]["status"] == 503 and out["held"]["retry_after"] == "5"
-        assert json.loads(out["held"]["body"])["error"]["type"] == "draining"
+        assert json.loads(out["held"]["body"])["error"]["details"]["error_code"] == "draining"
         assert out["held"]["done"] - t0 < 3.0
         assert not head.requests
     finally:
@@ -193,7 +193,7 @@ def test_a_turn_that_reaches_the_cluster_hold_just_as_the_drain_begins_does_not_
         go_on.set()
         _wait(lambda: drained and "late" in out, timeout=12)
         assert drained == [0] and time.monotonic() - t0 < 3.0
-        assert out["late"]["status"] == 503 and json.loads(out["late"]["body"])["error"]["type"] == "draining"
+        assert out["late"]["status"] == 503 and json.loads(out["late"]["body"])["error"]["details"]["error_code"] == "draining"
     finally:
         go_on.set()
         proxy.stop()
@@ -263,7 +263,7 @@ def test_sigterm_lets_a_stream_in_flight_finish_and_then_the_process_exits():
         log = proc.communicate(timeout=5)[0].decode(errors="replace")
     assert out["streaming"].get("body") == b"".join(CHUNKS), (out["streaming"], log)
     assert out["late"].get("status") == 503, (out["late"], log)
-    assert json.loads(out["late"]["body"])["error"]["type"] == "draining"
+    assert json.loads(out["late"]["body"])["error"]["details"]["error_code"] == "draining"
     assert out["late"]["retry_after"] and int(out["late"]["retry_after"]) > 0
     assert code == 0, log
     assert "draining" in log and "Traceback" not in log, log

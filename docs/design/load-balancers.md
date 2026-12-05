@@ -214,7 +214,9 @@ Known today: TensorFold `py066` and `mia27b` (the 27B, v0.6.0) — `openai_chat`
 
 | route | does |
 |---|---|
-| `GET /v1/models` | every model a live ATTACHED server serves: `id, server, load_balancer, protocols, max_model_len`, and `default: true` on the one an unnamed request of its task reaches now |
+| `GET /v1/models` | every model a live ATTACHED server serves: `id, object, created, owned_by` (OpenAI's Model) `+ server, load_balancer, protocols, max_model_len`, `default: true` on the one an unnamed request of its task reaches now, `default_tagged` on its load balancer's tagged model — and LAST the `default` alias (`default_of`, `default_reason`, `default_tag`; §6a). With `anthropic-version`: Anthropic's page (`data[{type, id, display_name, created_at}], has_more, first_id, last_id`; `limit`, `after_id`, `before_id`) |
+| `GET /v1/models/<id>` | one listed model in the client's API shape; 404 `model_not_found` / `not_found_error` |
+| `POST /lb/load-balancers/<n>/default-model {"model"}` · `/default-model/clear` | tags / clears L's default model (§6a): 404 unknown L, 409 `loose: refuse`, 400 a model no attached server can run or serves; admin-only; one audit line |
 | `GET /lb/status` | `+ load_balancers[]: {name, task, default, names, loose, servers, routed, refused, declared}`; `servers[]` = today's views + `load_balancer, protocols, active, blocked_by` |
 | `POST /lb/servers/<n>` · `/kv/clear` · `/default` · `GET …/estimate` | today's `/lb/clusters/<n>…`, unchanged bodies (`/activate`, `/deactivate`: 410 since 2026-12-03 — every launchable server is in the run) |
 | `POST /lb/servers/<n>/attach {"load_balancer": "<name>"}` · `/detach` | moves the attachment; in-flight turns finish where they are |
@@ -226,6 +228,29 @@ Known today: TensorFold `py066` and `mia27b` (the 27B, v0.6.0) — `openai_chat`
 | `DELETE /lb/servers/<n>` · `POST …/keep` | Remove: 202 `{removing_at, then: "remove"}`, a 10 s server-side Undo (`keep`, or a Start — a Start always cancels a pending removal, also past the deadline); at the deadline the server — from a recipe or written by hand, one path — is stopped, then removed from the file once off, its state archived to `lb/state/removed/<n>.<UTC>Z/`; broker / observed servers: 409. Stop is the switch's off (`POST /lb/servers/<n> {"enabled": false}`): the entry stays |
 | `POST /lb/servers/<n>/retry` · `/label {"label"}` · `/move {"group","box"?}` | a failed/stalled server restarted at its selection; its display name (in place, no restart); a recipe server moved to another lane with its settings, the old one binned with Undo (`keep` on it bins the new one) |
 | `POST /lb/fleet/reload` | reads the fleet file again after a hand edit and takes it live, no restart: `{changed}`; 409 in the loader's words, or the swap's refusal (a running server's launch changed, a classic server or the catalog's checkpoints changed: a restart's) |
+
+### 6a. The default model tag (vllm_lb/default_model.py; operator 2026-12-05)
+
+"Tag would be nice, once tagged, it should be default forever till changed or offline, then take first not offline
+one." One tag per load balancer, kept in the LB's state directory (`<state>/default-model.json`), set from the grid's
+row head ("Make default" / "Default ★"). Step 5 asks it first:
+
+| case | the request goes to | said as |
+|---|---|---|
+| tagged model READY (live, held) on an attached server, speaking the protocol | that server | `X-Fleet-Default: tagged; model=<m>` |
+| tagged, and offline | the first ready server of `loose` (the operator's written order) | `substitute; model=<served>; tagged=<tag>` + `/v1/models` `default_reason`, `/lb/status` `default_model`, the row head's title |
+| no tag | the first ready server of `loose` | `rule; model=<served>` |
+| tag file unreadable | the first ready server of `loose` | `tag_unreadable; model=<served>` + `/lb/status` `error`, a clear control in the grid |
+| nothing ready | waited for (the tagged model's servers first; a member's alias turn too), then 503 in the API's error shape (vllm_lb/api_errors.py): OpenAI `{"error":{"message","type","param","code"}}`, Anthropic `{"type":"error","error":{"type","message","details":{"error_code"}}}` — `overloaded_error` only when worth retrying (`no_backend`/`draining` without `x-should-retry: false`), else `api_error` | — |
+
+The header is sent for every LOOSE choice (no model, the alias, a claimed name, a name nothing knows such as `claude-*`),
+from the Route that chose the backend (kept on the turn), values quoted RFC 8941-style where needed. The alias follows
+the client's protocol (an Anthropic listing: a server answering `anthropic_messages`); `/lb/status`
+`default_model.<lb>.protocols` says it per protocol. A tag goes with its load balancer (cleared when it is deleted or
+leaves the fleet file).
+
+The `default` alias is a request naming no model; the engine is sent its own served name, so the answer's `model` is
+the real one, streamed or not. A member's alias turn is held to their grant as the model it reaches.
 
 Every write runs `load_balancers.check` on the whole resulting set and answers 409 with its words. Writes are admin-only
 (`roles`), as the switch is.

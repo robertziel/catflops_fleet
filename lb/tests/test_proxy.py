@@ -8,6 +8,8 @@ nothing is live; 502 when every candidate refused.
 """
 from __future__ import annotations
 
+from tests.error_word import code_of, said
+
 import http.client
 import json
 import logging
@@ -264,7 +266,7 @@ def test_a_backend_that_took_the_body_then_hung_up_is_NOT_retried_elsewhere(stac
     r = _post(proxy, "/v1/messages", {"model": "qwen3.8:latest"}, timeout=10)
     assert r.status == 502
     body = json.loads(r.read())
-    assert body["error"]["type"] == "backend_dropped_request"
+    assert code_of(body) == "backend_dropped_request"
     assert len(v.requests) == 1 and not o.requests
 
 
@@ -273,7 +275,7 @@ def test_nothing_live_answers_503_json_not_a_hang(stack):
     r = _post(proxy, "/v1/messages", {"model": "x"}, timeout=5)
     assert r.status == 503
     body = json.loads(r.read())
-    assert body["error"]["type"] == "no_backend"
+    assert body["error"]["details"]["error_code"] == "no_backend"
 
 
 # ── a claim on its way is waited for, not bounced ────────────────────────────
@@ -299,7 +301,7 @@ def test_a_claim_that_does_not_come_is_still_a_503_once_the_wait_is_over(stack):
     proxy, _ = stack(other=o, admission_wait_s=0.6)
     t0 = time.monotonic()
     r = _post(proxy, "/v1/messages", {"model": "x"}, timeout=10)
-    assert r.status == 503 and json.loads(r.read())["error"]["type"] == "no_backend"
+    assert r.status == 503 and json.loads(r.read())["error"]["details"]["error_code"] == "no_backend"
     assert time.monotonic() - t0 >= 0.5 and not o.requests
 
 
@@ -359,8 +361,8 @@ def test_every_candidate_refusing_answers_502_with_who_was_tried(stack):
     r = _post(proxy, "/v1/messages", {"model": "x"}, timeout=10)
     assert r.status == 502
     body = json.loads(r.read())
-    assert body["error"]["type"] == "all_backends_failed"
-    assert set(body["error"]["tried"]) == {v.url, o.url}
+    assert code_of(body) == "all_backends_failed"
+    assert set(said(body)["tried"]) == {v.url, o.url}
 
 
 # ── accounting + the LB's own endpoints ──────────────────────────────────────

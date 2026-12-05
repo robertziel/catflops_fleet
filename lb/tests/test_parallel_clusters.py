@@ -796,8 +796,10 @@ def test_every_routing_decision_of_a_request_carries_the_model_it_names(two_live
     router with the request's model — a held turn for gui is never released onto the pair."""
     from vllm_lb import router
     proxy, hub, a, b, post = two_live
-    seen, real = [], router.choose
+    seen, real, real_routed = [], router.choose, router.choose_routed
     monkeypatch.setattr(router, "choose", lambda *args, **kw: seen.append(kw.get("model")) or real(*args, **kw))
+    monkeypatch.setattr(router, "choose_routed",
+                        lambda *args, **kw: seen.append(kw.get("model")) or real_routed(*args, **kw))
     hub.update_backend(b.url, live=False)
     hub.set_cluster({**hub.cluster_views["gui"], "held": False, "state": "starting"}, "gui")
     threading_timer = __import__("threading").Timer(0.5, lambda: (

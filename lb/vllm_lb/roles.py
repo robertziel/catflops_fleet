@@ -71,6 +71,8 @@ MEMBER_POSTS = frozenset({"/v1/messages", "/v1/messages/count_tokens", "/v1/chat
 #: `/legacy/` too: proxy.py serves both spellings as legacy.html (nginx and the gate accept both), and this list is read
 #: against the RAW path — an exact name, matched before `plain_path` (whose empty-segment rule refuses a trailing slash).
 MEMBER_READS = frozenset({"/", "/index.html", "/legacy", "/legacy/", "/lb/status", "/lb/stream", "/v1/models", "/auth/session"})
+#: GET /v1/models/<id> (both APIs' Retrieve): a member reads one model of THEIR listing.
+MODEL_READ = "/v1/models/"
 #: Pages that are an admin's even though they are static files (the run history: everyone's requests, every box).
 ADMIN_PAGES = ("/benchmarks", "/sessions")
 
@@ -89,6 +91,10 @@ def member_may(method: str, path: str, is_static) -> bool:
     the admin's pages, and POSTs MEMBER_POSTS. Everything else is the admin's."""
     if method in ("GET", "HEAD") and path in MEMBER_READS:
         return True                                  # an exact listed name: nothing to normalise
+    if method in ("GET", "HEAD") and isinstance(path, str) and path.startswith(MODEL_READ) and path.isprintable():
+        # ONE MODEL (GET /v1/models/<id>): answered from their own narrowed listing only (proxy.models_request), so
+        # no spelling reaches anything else — an id may hold `/` and an SDK url-encodes it (`%2F`).
+        return True
     if not plain_path(path):
         return False
     if method in ("GET", "HEAD"):
@@ -156,9 +162,13 @@ def routed_elsewhere(model: str) -> tuple[int, dict]:
 
 
 def member_models(payload: dict, member: Member, covered=None) -> dict:
-    """/v1/models for a member: the models their grants cover (`coverage`), as listed for an admin."""
+    """/v1/models for a member: the models their grants cover (`coverage`), as listed for an admin — the `default`
+    alias (models_view) only while the model it reaches now (`default_of`) is theirs."""
     covered = covered or coverage(member)
-    return {**payload, "data": [d for d in payload.get("data", []) if covered(d.get("id"))]}
+    out = [d for d in payload.get("data", []) if covered(d.get("default_of") if "default_of" in d else d.get("id"))]
+    # THE TAG of the alias names a model too: outside the grant it is not theirs to learn (null).
+    return {**payload, "data": [{**d, "default_tag": d["default_tag"] if covered(d["default_tag"]) else None}
+                                if d.get("default_tag") else d for d in out]}
 
 
 def _cluster_models(cluster) -> set[str]:

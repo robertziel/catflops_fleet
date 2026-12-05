@@ -44,6 +44,18 @@ def write_bytes(path: str, data: bytes, *, owner: tuple[int, int] | None = None,
         except OSError:
             pass
         raise
+    # THE RENAME DURABLE TOO: the new name lives in the directory, so the directory is fsynced after the replace — a
+    # power cut right after must not bring back the old file. A directory that cannot be opened (a platform without
+    # O_DIRECTORY) leaves the rename as durable as the filesystem makes it — said in the log; the content is safe.
+    try:
+        dfd = os.open(os.path.dirname(path) or ".", os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    except OSError as exc:
+        log.warning("[atomic] %s written; its directory could not be fsynced (%s)", path, exc)
+        return
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
 
 
 def write_json(path: str, obj) -> None:

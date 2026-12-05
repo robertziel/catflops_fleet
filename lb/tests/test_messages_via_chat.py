@@ -12,6 +12,8 @@ finish chunk, `data: [DONE]`).
 """
 from __future__ import annotations
 
+from tests.error_word import code_of, said
+
 import http.client
 import json
 
@@ -527,7 +529,7 @@ def test_a_field_with_no_mapping_is_refused_before_any_engine(translated_gui):
     proxy, a, b = translated_gui
     status, _, raw = _post(proxy, "/v1/messages", {**_tool_turn(False), "stop_sequences": ["STOP"]})
     body = json.loads(raw)
-    assert status == 400 and body["type"] == "error" and body["error"]["type"] == "invalid_request_error", body
+    assert status == 400 and body["type"] == "error" and code_of(body) == "invalid_request_error", body
     assert "stop_sequences" in body["error"]["message"]
     assert _posts(b) == [] and _posts(a) == []
 
@@ -545,7 +547,7 @@ def test_a_backend_refusal_reaches_the_client_in_anthropics_shape(translated_gui
     b.reply_status, b.reply_json = 400, {"error": {"message": "this server accepts text parts only"}}
     status, headers, raw = _post(proxy, "/v1/messages", _tool_turn(False))
     body = json.loads(raw)
-    assert status == 400 and body["error"]["type"] == "invalid_request_error", body
+    assert status == 400 and code_of(body) == "invalid_request_error", body
     assert body["error"]["message"].startswith("this server accepts text parts only")
     assert int(headers["content-length"]) == len(raw)
 
@@ -571,7 +573,7 @@ def test_without_the_opt_in_the_same_server_is_refused_as_before(two_live):
     gui = replace(fleet.servers["gui"], protocols={"qwen3.8-27b-nvidia-nvfp4": ("openai_chat",)})
     object.__setattr__(fleet, "servers", {**fleet.servers, "gui": gui})
     status, _, raw = _post(proxy, "/v1/messages", _tool_turn(False))
-    assert status == 400 and json.loads(raw)["error"]["type"] == "protocol_not_served"
+    assert status == 400 and code_of(json.loads(raw)) == "protocol_not_served"
     assert "the gateway translates no protocol" in json.loads(raw)["error"]["message"], "its words unchanged"
 
 
@@ -880,7 +882,7 @@ def test_a_completion_that_cannot_be_stated_is_a_502_status():
     r = mvc.TranslatedResponse(_FakeResp(200, "application/json", json.dumps(
         _completion({"role": "assistant", "content": "x"}, finish="eaten")).encode()))
     body = json.loads(r.read1(1 << 20))
-    assert (r.status, r.reason, body["error"]["type"]) == (502, "Bad Gateway", "api_error"), body
+    assert (r.status, r.reason, code_of(body)) == (502, "Bad Gateway", "api_error"), body
 
 
 def test_a_completion_that_cannot_be_stated_is_a_502_through_the_proxy(translated_gui):
