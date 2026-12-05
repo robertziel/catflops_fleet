@@ -33,6 +33,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Callable
 
+from fleet_power import ssh_link
 from fleet_power.boxes import Box
 from fleet_power.host_guard import Authority, HostGuard
 from fleet_power.wol import WolError
@@ -576,8 +577,11 @@ class PowerApp:
         return key
 
     def ssh_argv(self, box: Box, action: str = "poweroff") -> list[str]:
+        """THE ONE ssh COMMAND LINE of the panel: the action's own key, pinned host keys, nothing forwarded, a dead box
+        noticed within ~6 s, and one shared connection per (key, box) (ssh_link.mux_options: per KEY, since each key's
+        forced command is its action). ssh_link.CONTROL_DIR is read per call: proven at start (__main__)."""
         key = self._key_for(action)
-        return ["ssh", "-i", key, "-F", "none",
+        return ["ssh", "-i", key, "-F", "none", *ssh_link.mux_options(ssh_link.CONTROL_DIR, key),
                 "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes",
                 "-o", "StrictHostKeyChecking=yes",
                 "-o", f"UserKnownHostsFile={self.settings.known_hosts}",

@@ -280,7 +280,12 @@ def test_the_copy_streams_the_bytes_over_ssh_and_never_points_the_box_at_the_dow
     assert len(copies) == 1, g.ssh_calls()
     assert len([c for c in g.ssh_calls() if " held --dest " in c[-1]]) == 1, "asked first what the head holds"
     head_ssh = g.api.provisioner.fleet().boxes["node-1"].ssh
-    assert copies[0][:-1] == g.api.provisioner.remote.argv(head_ssh, "")[1:-1], "the gateway's own ssh words, unchanged"
+    assert copies[0][:-1] == provision.box_argv(g.api.provisioner.remote, head_ssh, "")[1:-1], \
+        "the gateway's own ssh words, on a connection of their own (a cancel must end the box's receive)"
+    for c in g.ssh_calls():
+        if " receive --dest " in c[-1] or " held --dest " in c[-1]:
+            assert c[:4] == ["-o", "ControlMaster=no", "-o", "ControlPath=none"], c
+            assert c[-1].startswith("exec 3<&0; ") and c[-1].endswith(provision.BOX_WATCH), c[-1]
     for c in g.ssh_calls():
         assert str(tmp_path / "download") not in c[-1], f"the box is never pointed at the gateway's download: {c}"
         assert " stage " not in c[-1], c
@@ -600,7 +605,9 @@ def test_a_boxs_stamps_are_read_in_one_call_whatever_they_hold(tmp_path):
     empty.mkdir()
     (empty / ".verified").write_text("")
     said = remote.markers("node-1", "u@node-1", [str(good), str(odd), str(empty), str(none)])
-    assert len((tmp_path / "ssh" / "ssh-calls.jsonl").read_text().splitlines()) == 1
+    from tests.fakes import dialled
+    calls = [json.loads(line) for line in (tmp_path / "ssh" / "ssh-calls.jsonl").read_text().splitlines()]
+    assert len(dialled(calls)) == 1
     want = {"repo": WEIGHTS.repo, "revision": WEIGHTS.revision}
     assert marker_problem(said[str(good)], want) == ""
     assert "repo" in marker_problem(said[str(odd)], want)
@@ -935,8 +942,13 @@ def test_an_unstamped_copy_at_the_standard_path_is_verified_in_place_and_nothing
     assert (snap / ".verified").is_file(), "stamped in place"
     assert g.hubsrv.gets == [] and not (tmp_path / "download" / REL).exists(), "no byte downloaded"
     assert g.run.switches["flash-next"].load().mode == "cluster"
-    (verify,) = [c[-1] for c in g.ssh_calls() if "--verify-only" in c[-1]]
+    (call,) = [c for c in g.ssh_calls() if "--verify-only" in c[-1]]
+    verify = call[-1]
     assert "--manifest -" in verify and "--endpoint" not in verify and g.hubsrv.url not in verify, verify
+    # A cancel ends the box's hashing too (review 2026-12-05): watched on a connection of its own, as builds run.
+    from vllm_lb import provision
+    assert call[:4] == ["-o", "ControlMaster=no", "-o", "ControlPath=none"], call
+    assert verify.startswith("exec 3<&0; ") and verify.endswith(provision.BOX_WATCH), verify
 
 
 def test_a_copy_brought_with_its_own_manifest_is_judged_against_the_pinned_one_and_refused(gateway, tmp_path):
@@ -1063,6 +1075,9 @@ def test_the_demo_ssh_runs_the_verify_command_as_a_store_question():
     node = next(n for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Assign)
                 and getattr(n.targets[0], "id", "") == "STORE_COMMANDS")
     assert BOX_WITH_INPUT.startswith(tuple(ast.literal_eval(node.value))), BOX_WITH_INPUT
+    from vllm_lb.provision import watched
+    assert watched(BOX_WITH_INPUT).startswith(tuple(ast.literal_eval(node.value))), \
+        "the verify runs watched (box_argv): the demo takes that form as a store question too"
     from vllm_lb.inventory import _fresh
     assert _fresh("/x/y").startswith(tuple(ast.literal_eval(node.value))), "the presence probes and stamps too"
 
@@ -1180,3 +1195,19 @@ def test_the_bootstrap_is_read_from_the_script_without_running_it_and_a_broken_o
             provision.box_with_input(bad)
     with pytest.raises(provision.StepFailed, match="cannot be read"):
         provision.box_with_input(tmp_path / "missing")
+
+
+def test_a_stream_whose_command_floods_stderr_still_ends(tmp_path):
+    """`stream` reads stderr beside stdout: a command writing more than a pipe holds to stderr before it closes stdout
+    must not wedge the job (review 2026-12-05)."""
+    import sys
+    import threading
+    _p, job = _job(tmp_path)
+    code = "import sys; sys.stderr.write('e' * 400000); sys.stderr.flush(); print('{\"ok\": true}')"
+    out = []
+    t = threading.Thread(target=lambda: out.append(job.stream([sys.executable, "-c", code], stdin=None, env=None,
+                                                              phase=lambda d, t: None)), daemon=True)
+    t.start()
+    t.join(20)
+    assert not t.is_alive(), "stream wedged on a full stderr pipe"
+    assert out == [{"ok": True}]

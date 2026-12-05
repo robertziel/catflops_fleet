@@ -252,7 +252,9 @@ class Job:
                ) -> dict:
         """Run `argv` (fetch-checkpoint, locally or over ssh), feeding `phase(done, total)` from its `progress` lines;
         its closing JSON line — or StepFailed with its words. A cancelled job starts nothing, and a cancel that lands
-        between the check and the start ends what was started (`cancel` terminates a running one)."""
+        between the check and the start ends what was started (`cancel` terminates a running one). Over ssh, `argv` is
+        `box_argv` / `box_dial`'s: the box's command ends with the client a cancel terminates. stderr is read beside
+        stdout, so a command that fills the stderr pipe before closing stdout cannot wedge the job."""
         if self.cancelled.is_set():
             raise StepFailed("cancelled")
         try:
@@ -268,6 +270,9 @@ class Job:
                 self.proc.stdin.close()
             except OSError:
                 pass
+        errs: list[bytes] = []
+        drain = threading.Thread(target=lambda proc=self.proc: errs.append(proc.stderr.read()), daemon=True)
+        drain.start()
         last: dict = {}
         for raw in self.proc.stdout:
             line = raw.decode("utf-8", "replace").strip()
@@ -280,8 +285,9 @@ class Job:
                     last = json.loads(line)
                 except ValueError:
                     pass
-        err = self.proc.stderr.read().decode("utf-8", "replace").strip().splitlines()
         rc = self.proc.wait()
+        drain.join()
+        err = b"".join(errs).decode("utf-8", "replace").strip().splitlines()
         self.proc = None
         if self.cancelled.is_set():
             raise StepFailed("cancelled")
@@ -459,7 +465,8 @@ class ModelStep:
         command = (box_with_input(job.p.script) + " fetch --verify-only --repo " + shlex.quote(item.source.repo) + " --revision "
                    + shlex.quote(item.source.revision) + " --dest " + on_box(path) + " --manifest -")
         script = job.p.script.read_bytes()
-        job.stream(job.p.remote.argv(b.ssh, command),
+        # watched, on a connection of its own (box_argv): a cancel that ends the ssh ends the box's hashing with it
+        job.stream(box_argv(job.p.remote, b.ssh, command),
                    stdin=b"%d\n" % len(script) + script + json.dumps(manifest).encode(), env=None,
                    phase=lambda d, t: job.say("verifying", f"verifying {item.said} on {head} {_pct(d, t)}%", d, t,
                                               "bytes"))
@@ -502,7 +509,7 @@ class ModelStep:
             raise StepFailed(f"box {head} names no ssh: the gateway cannot copy the checkpoint onto it "
                              f"(boxes.{head}.ssh)")
         argv = [sys.executable, "-I", str(job.p.script), "push", "--src", src, "--dest", dest, "--repo",
-                item.source.repo, "--revision", item.source.revision, "--", *job.p.remote.dial(b.ssh)]
+                item.source.repo, "--revision", item.source.revision, "--", *box_dial(job.p.remote, b.ssh)]
         job.say("copying", f"copying {item.said} to {head} 0%", force=True)
         job.stream(argv, stdin=None, env=None,
                    phase=lambda d, t: job.say("copying", f"copying {item.said} to {head} {_pct(d, t)}%", d, t,
@@ -597,6 +604,20 @@ def watched(command: str) -> str:
     its stdin handed on through fd 3 (a background command's stdin is otherwise /dev/null — dash applies that before a
     plain `<&0`), then BOX_WATCH."""
     return f"exec 3<&0; {command} <&3 3<&- & {BOX_WATCH}"
+
+
+def box_dial(remote: Remote, ssh: str) -> list[str]:
+    """The gateway's ssh words to `ssh` on a connection of ITS OWN (`_unshared`), `--` and the target, no command: for
+    a program that adds a watched box command itself (fetch-checkpoint `push`, whose `held` / `receive` it watches with
+    this same line). Unshared because the watch looks for its session's sshd to go, and a shared master's sshd stays."""
+    return [*_unshared(remote.options()), "--", ssh]
+
+
+def box_argv(remote: Remote, ssh: str, command: str) -> list[str]:
+    """`command` on the box at `ssh` the way build.sh runs its box commands: watched, on a connection of its own — so
+    killing the client (a cancel, a timeout, a dead gateway) stops the command on the box. A fresh login each, so only
+    for job steps (a load, a send, a verify, a copy), never a poll."""
+    return [*box_dial(remote, ssh), watched(command)]
 #: The bytes one read of a send moves.
 CHUNK = 4 * 2 ** 20
 
@@ -666,7 +687,7 @@ class ImageStep:
         b = job.p.fleet().boxes[box]
         if not b.ssh:
             raise StepFailed(f"box {box} names no ssh: the gateway cannot reach it (boxes.{box}.ssh)")
-        return _unshared(job.p.remote.argv(b.ssh, watched(command)))
+        return box_argv(job.p.remote, b.ssh, command)
 
     def _build_sh(self, job: Job, phase: str, said: str, engine: str, build: str, accelerator: str, action: str,
                   *args: str) -> None:

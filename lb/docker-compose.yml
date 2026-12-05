@@ -24,6 +24,9 @@ services:
         pins: ../deploy/images
         standalone: ../deploy/standalone
     image: vllm-lb:latest
+    # A REAPER AT PID 1 (tini): the shared ssh connections' masters (vllm_lb/cluster_exec.py) are daemons — an ended one
+    # is reparented to PID 1, and the gateway's python never waits on it: two zombies per ended master without this.
+    init: true
     container_name: vllm-lb
     restart: unless-stopped
     # A stop DRAINS (vllm_lb/proxy.py `drain`): turns in flight stream to their end for up to LB_DRAIN_S, while
@@ -203,7 +206,9 @@ services:
       # The operator's switches (each cluster's): small files written atomically, so a restart or a redeploy resumes what the operator last chose
       # instead of inventing a state.
       - ./state:/data
-      # The cluster executor's key and the GB10 boxes' pinned host keys (gitignored; README).
+      # The cluster executor's key and the GB10 boxes' pinned host keys (gitignored; README). Its shared connections'
+      # control sockets are NOT here: they live in the container's own /tmp/fleet-ssh (vllm_lb/cluster_exec.py
+      # CONTROL_DIR), proven at boot — never mount /tmp from the host or NFS, where a socket may not bind.
       - ./cluster-ssh:/run/cluster-ssh:ro
       # THE FLEET FILE'S DIRECTORY (LB_FLEET above names the file in it), READ-WRITE: the gateway saves every
       # board change to lb/fleet/fleet.yml and keeps the old file as lb/fleet/backups/fleet.<UTC>.yml, both owned

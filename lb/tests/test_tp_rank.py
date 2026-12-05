@@ -64,6 +64,16 @@ FLASH, DENSE = "qwen3.8-flash-next-hibrid48", "qwen3.8-27b-nvidia-nvfp4"
 IMAGE_DIR = "myllmbox_Sqwen38-flash-next-cluster-vllm_Cv5"
 
 
+def _control_path(control_dir: str, key: str) -> str:
+    """The control socket a key's calls name (cluster_exec.control_path), spelled out here — never built by the
+    function under test: `cm-` + the key path's sha256, 8 hex, + ssh's `%C`."""
+    return f"{control_dir}/cm-{hashlib.sha256(key.encode()).hexdigest()[:8]}-%C"
+
+
+def _control_dir() -> str:
+    return "/tmp/fleet-ssh"
+
+
 #: Where a rank keeps FlashInfer's autotune results: a tmpfs of the container's own, so they NEVER outlive
 #: the start that made them (the 2026-09-18 hang: a cache written by rank 0 alone, keyed by tp_rank).
 AUTOTUNE_DIR = "/flashinfer-autotune"
@@ -680,7 +690,7 @@ class FakeSsh:
                     "options": ["BatchMode=yes", "IdentitiesOnly=yes", "StrictHostKeyChecking=yes",
                                 f"UserKnownHostsFile={self.known_hosts}", "ConnectTimeout=5",
                                 "ServerAliveInterval=5", "ServerAliveCountMax=2",
-                                "ControlMaster=auto", f"ControlPath={self.root}/cm-%C",
+                                "ControlMaster=auto", f"ControlPath={_control_path(str(self.root), self.key)}",
                                 "ControlPersist=120"]}
         self.set()
 
@@ -689,7 +699,9 @@ class FakeSsh:
         (self.root / "ssh.json").write_text(json.dumps(self.cfg))
 
     def calls(self) -> list[list[str]]:
-        return _jsonl(self.root / "ssh-calls.jsonl")
+        """What the gateway dialled, without the shared link's upkeep (tests.fakes.dialled)."""
+        from tests.fakes import dialled
+        return dialled(_jsonl(self.root / "ssh-calls.jsonl"))
 
     def stdin(self) -> bytes:
         """What the last forwarded call carried on stdin."""
@@ -2505,11 +2517,11 @@ def test_executor_argv_pins_the_key_and_host_keys_and_reuses_one_connection(ssh)
                             "-o", "StrictHostKeyChecking=yes",
                             "-o", f"UserKnownHostsFile={ssh.known_hosts}", "-o", "ConnectTimeout=5",
                             "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
-                            "-o", "ControlMaster=auto", "-o", f"ControlPath={ssh.root}/cm-%C",
+                            "-o", "ControlMaster=auto", "-o", f"ControlPath={_control_path(str(ssh.root), ssh.key)}",
                             "-o", "ControlPersist=120", "--", TARGET,
                             "env CLUSTER_PORT=8100 CLUSTER_MASTER_ADDR=192.0.2.201 "
                             "CLUSTER_HOST_IP=192.0.2.201 bash -s -- status"]]
-    assert inspect.signature(type(ex)).parameters["control_dir"].default == "/tmp"
+    assert inspect.signature(type(ex)).parameters["control_dir"].default == _control_dir()
 
 
 def test_the_target_follows_a_double_dash_so_ssh_never_reads_it_as_an_option():

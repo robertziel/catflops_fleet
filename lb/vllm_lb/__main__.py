@@ -89,6 +89,15 @@ def main() -> int:
         format="%(asctime)s %(levelname)s %(message)s",
         stream=sys.stdout,
     )
+    # THE SHARED ssh CONNECTIONS' DIRECTORY (cluster_exec.prepare_control_dir), proven before anything dials a box: an
+    # unusable one makes ssh log in afresh on every call (a logind session and a scope per login on the box — the
+    # 2026-12-05 churn), so it is refused like a configuration the LB cannot mean, one line naming it.
+    from vllm_lb import cluster_exec
+    try:
+        cluster_exec.prepare_control_dir(cluster_exec.CONTROL_DIR)
+    except cluster_exec.ControlDirError as exc:
+        log.error("[ssh] refused: %s", exc)
+        return 78
     try:
         cfg = Config.from_env()
         # THE RECIPES ROOT (LB_RECIPES_ROOT, required): every recipe server, the board and the catalog read it, so a

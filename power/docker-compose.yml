@@ -7,6 +7,9 @@ services:
     build: .
     image: vllm-power:latest
     container_name: vllm-power
+    # A REAPER AT PID 1 (tini): the shared ssh connections' masters (fleet_power/ssh_link.py) are daemons — an ended one
+    # is reparented to PID 1, and the panel's python never waits on it: two zombies per ended master without this.
+    init: true
     restart: unless-stopped
     # Host network: ssh over the direct cables to the boxes (their addresses are in POWER_BOXES), sshd on
     # 127.0.0.1 for the host itself, and the WoL broadcast on the cables. It binds 127.0.0.1 only.

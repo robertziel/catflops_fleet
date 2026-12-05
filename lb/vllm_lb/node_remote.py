@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Callable
 
 from vllm_lb import node_control as nc
-from vllm_lb.cluster_exec import ERROR_MAX_CHARS, remote_command, ssh_argv
+from vllm_lb.cluster_exec import CONTROL_DIR, LINKS, ERROR_MAX_CHARS, remote_command, ssh_argv
 from vllm_lb.node_applier import DOCKER_TIMEOUT_S, Unreachable, pass_on, safe_line
 
 log = logging.getLogger("vllm_lb.node_remote")
@@ -123,7 +123,7 @@ class RemoteHost:
     no route, refused, a host key that changed) raises Unreachable naming the box, never read as a docker answer."""
 
     def __init__(self, box: str, ssh: str, server: str, wiring: list[str], *, key_path: str, known_hosts: str,
-                 ssh_bin: str = "ssh", control_dir: str = "/tmp", standalone: Path = STANDALONE_DIR) -> None:
+                 ssh_bin: str = "ssh", control_dir: str = CONTROL_DIR, standalone: Path = STANDALONE_DIR) -> None:
         self.name, self.ssh, self.server, self.wiring = box, ssh, server, wiring
         self.key_path, self.known_hosts, self.ssh_bin, self.control_dir = key_path, known_hosts, ssh_bin, control_dir
         self.standalone = standalone
@@ -131,7 +131,7 @@ class RemoteHost:
     def _run(self, command: str, *, stdin: bytes | None, timeout: float) -> subprocess.CompletedProcess:
         argv = ssh_argv(self.ssh_bin, self.key_path, self.known_hosts, self.control_dir, self.ssh, command)
         try:
-            r = subprocess.run(argv, input=stdin if stdin is not None else b"", capture_output=True, timeout=timeout)
+            r = LINKS.run(argv, input=stdin if stdin is not None else b"", capture_output=True, timeout=timeout)
         except OSError as exc:
             raise Unreachable(f"box {self.name} cannot be reached over ssh {self.ssh}: {exc}"[:ERROR_MAX_CHARS]) from None
         out, err = r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
@@ -178,7 +178,7 @@ class GatewayApplier:
     None = no box setup runs, so nothing is applied and every pass says so."""
 
     def __init__(self, fleet, state_path: Callable[[str], str], identity, *, key_path: str, known_hosts: str,
-                 ssh_bin: str = "ssh", control_dir: str = "/tmp", standalone: Path = STANDALONE_DIR,
+                 ssh_bin: str = "ssh", control_dir: str = CONTROL_DIR, standalone: Path = STANDALONE_DIR,
                  period_s: float = 2.0, clock: Callable[[], float] = time.time) -> None:
         self._fleet, self.state_path, self.identity = fleet, state_path, identity
         self.key_path, self.known_hosts, self.ssh_bin, self.control_dir = key_path, known_hosts, ssh_bin, control_dir

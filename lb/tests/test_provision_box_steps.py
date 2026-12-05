@@ -128,6 +128,30 @@ def test_the_box_watch_is_build_shs_own_line():
     assert provision.watched("docker load") == f"exec 3<&0; docker load <&3 3<&- & {provision.BOX_WATCH}"
 
 
+def test_fetch_checkpoint_watches_its_box_commands_with_the_same_line():
+    """push's `held` / `receive` and the gateway's verify end with their ssh: fetch-checkpoint carries the watch line
+    word for word (its own copy: the script runs with no gateway beside it)."""
+    import ast
+    tree = ast.parse((Path(provision.__file__).parents[1] / "cluster" / "fetch-checkpoint").read_text())
+    [watch] = [n.value for n in ast.walk(tree) if isinstance(n, ast.Assign)
+               and any(getattr(t, "id", None) == "WATCH" for t in n.targets)]
+    assert ast.literal_eval(watch) == provision.BOX_WATCH
+
+
+def test_a_box_command_whose_client_is_terminated_stops_on_the_box(stand):
+    """What a cancel does to a verify or a copy (Job.cancel → terminate the ssh client): the box's command stops with
+    it, because box_argv runs it watched on a connection of its own."""
+    import subprocess
+    got = hang(stand, "node-1")
+    proc = subprocess.Popen(provision.box_argv(stand.job.p.remote, "operator@192.0.2.10", "docker load"),
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    until(lambda: said(got) == "running", "the box's command started")
+    proc.terminate()
+    proc.wait(10)
+    until(lambda: said(got) == "TERM", "the box's command stopped once its client was ended")
+    until(lambda: not box_pids(stand), "nothing on the box runs on")
+
+
 def test_a_load_and_a_send_run_watched_on_connections_of_their_own(stand):
     path = archive(stand)
     provision.ImageStep()._load(stand.job, "node-1", path)
