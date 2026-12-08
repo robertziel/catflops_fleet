@@ -77,13 +77,13 @@ _SSH_NEVER_GOT_IN = ("Permission denied", "Host key verification failed", "Conne
                      "Too many authentication failures", "Connection reset")
 
 CLOCK_NOTE = ("The driver reports no lock state, so this is what this panel last applied since the "
-              "service started; an nvidia-smi typed on the box itself does not show up here.")
+              "box last came up; an nvidia-smi typed on the box itself does not show up here.")
 # Said once for every clock action, instead of three times over.
 CLOCK_APPLIES_NOTE = ("A clock change applies in place: the server keeps serving, with no restart "
                       "and no dropped request. A benchmark running right now would measure the new "
-                      "clock. A lock does not survive a reboot: whenever the box comes back (or "
-                      "this service restarts) the service applies its configured clock again, so a "
-                      "change made here holds only until then.")
+                      "clock. A lock does not survive a reboot, so whenever the box comes back the "
+                      "service applies this setting again; when this service restarts it applies the "
+                      "configured clock.")
 
 
 @dataclass(frozen=True)
@@ -213,6 +213,9 @@ class PowerApp:
         self.clock_applied: dict[str, dict] = {}     # box -> what the last clock click set
         # box -> its clock was set (by config or by hand) since this service last saw it come up
         self.clock_settled: dict[str, bool] = {}
+        # box -> the clock action it should run at: the last click here, else its configured clock. A reboot
+        # drops the lock but not this: the box gets it back when it comes up.
+        self.clock_wanted: dict[str, dict] = {}      # box -> {"action", "by"}
         host, port = settings.bind.rsplit(":", 1)
         self.listening_on(host, int(port))
 
@@ -506,6 +509,7 @@ class PowerApp:
             with self.lock:
                 if spec.kind == "clock":
                     self._record_clock(box, spec, now, ctx["user"])
+                    self.clock_wanted[box.name] = {"action": action, "by": ctx["user"]}
                 else:
                     self.pending[box.name] = {"action": action, "since": now}
         self.audit("execute", ctx, result, box=box.name, action=action, rc=rc,
@@ -543,26 +547,33 @@ class PowerApp:
         `default_gpu_clock_mhz`, or released when that is absent. The driver reports no lock state,
         so the trigger is the box's uptime as this service sees it (the sshd probe): a box seen down
         — a lock dies with a reboot or a power cut — or not yet handled since this service started
-        gets its configured clock as soon as its sshd answers, and a failed apply (the driver may not
-        be up yet) is retried every pass. A manual clock click is left alone while the box stays up: it
-        holds until the box is next seen down or this service restarts, then the config wins again."""
+        gets its setting back as soon as its sshd answers, and a failed apply (the driver may not
+        be up yet) is retried every pass. What is applied is what the box was set to: a manual click
+        holds across a reboot (the box keeps the setting it had); only a restart of this
+        service goes back to the config, since the click lives in its memory. A box seen down forgets
+        what was APPLIED: the pill says "GPU clk" (nothing set) until the setting lands again, never
+        a cap the rebooted GPU no longer has."""
         gpu = [b for b in self.boxes.values() if b.gpu_clock]
         up = self._probe_all(gpu)
         for box in gpu:
             with self.lock:
                 if not up.get(box.name, False):
+                    # The lock died with the box: what was applied is no longer true.
                     self.clock_settled[box.name] = False
+                    self.clock_applied.pop(box.name, None)
                     continue
                 if self.clock_settled.get(box.name):
                     continue
+                want = self.clock_wanted.get(box.name)
             mhz = box.default_gpu_clock_mhz
-            action = clock_action(mhz) if mhz else "clock_release"
+            action = want["action"] if want else (clock_action(mhz) if mhz else "clock_release")
+            by = want["by"] if want else "config"
             ok, output, rc = self._clock(box, action)
             with self.lock:
                 self.clock_settled[box.name] = ok
                 if ok and not self.settings.dry_run:
-                    self._record_clock(box, ACTION_SPECS[action], self.clock(), "config")
-            self.audit("reconcile", {"user": "config", "ip": None}, "sent" if ok else "failed",
+                    self._record_clock(box, ACTION_SPECS[action], self.clock(), by)
+            self.audit("reconcile", {"user": by, "ip": None}, "sent" if ok else "failed",
                        box=box.name, action=action, rc=rc, output=output[-500:])
 
     def _key_for(self, action: str) -> str:
