@@ -412,7 +412,7 @@
     const applied = c.applied
       ? `This panel last set: ${(CLK_LABEL[c.applied] || (() => c.applied))(c)}`
         + (c.applied_at ? ` (${ago(now, c.applied_at)}` + (c.applied_by ? `, by ${c.applied_by})` : ')') : '')
-      : `This panel has set no clock on ${box} since the service started.`;
+      : `This panel has set no clock on ${box} since it last came up.`;
     dlg.replaceChildren(...[
       el('h2', { id: 'pw-title', text: `GPU clock — ${box}` }),
       state.dry_run ? el('p', { class: 'pw-dry', text: 'DRY RUN — the service uses its test key: the box runs a harmless check instead of setting a clock.' }) : null,
