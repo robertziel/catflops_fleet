@@ -162,6 +162,7 @@ checkpoints:
   qwen3.8-27b-tensorfold-mlx: {path: Qwen3.8-27B-MLX-4bit, draft: Qwen3.8-27B-DFlash2}
   inkling-2-mini-tensorfold-nvfp4: {path: Inkling-2-Mini, uncensored: Inkling-2-Mini-Derisked, draft: Inkling-2-Mini-DFlash2}
   qwen4-35b-a3b-tensorfold-mlx: {path: Qwen4-35B-A3B-MLX-4bit}
+  qwen4-35b-a3b-tensorfold-nvfp4: {path: Qwen4-35B-A3B-NVFP4, draft: Qwen4-35B-A3B-Dflash2}
   qwen3.8-27b-nvidia-nvfp4: {path: Qwen3.8-27B-NVFP4, uncensored: Qwen3.8-27B-NVFP4_uncensored}
   qwen3.8-27b-nvfp4: {path: base.qwen3.8-dense-nvfp4-vllm}
   qwen3.8-27b-dflash2: {path: dflash2-27b-tp2/Qwen3.8-27B-NVFP4-bf16head, draft: dflash2-27b-tp2/Qwen3.8-27B-DFlash2}

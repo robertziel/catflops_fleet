@@ -565,6 +565,21 @@ def test_the_27b_reserve_is_a_tenth_of_the_gb10s_128_gib_and_the_inkling_image_s
     assert startup_reserve_gib("tensorfold", ("Inkling2LoopForConditionalGeneration",), gb10)[0] == pytest.approx(9)
 
 
+def test_the_reserve_counts_only_builds_with_an_image_for_the_cards_accelerator():
+    """2026-12-09: the GB10-only Qwen4 NVFP4 build (qwen4nv12, stock reserve) also serves Qwen4MoeForConditionalGeneration,
+    and the reserve took the largest over EVERY build of that architecture — so the Radeon 8060S MLX server (hip141,
+    which states 12.5 GiB) was refused for want of the Radeon's memory_gb, the GB10 build's rule, and left the gateway
+    "declared, not run". A build with no image for the card's accelerator cannot run there: it bounds nothing."""
+    from vllm_lb.hardware.profiles import profile
+    radeon, gb10 = profile("radeon8060s"), profile("gb10")
+    assert startup_reserve_gib("tensorfold", ("Qwen4MoeForConditionalGeneration",), radeon) == \
+        (12.5, "hip141: its image's TENSORFOLD_MEMORY_RESERVE_GIB 12.5")
+    assert startup_reserve_gib("tensorfold", ("Qwen4MoeForConditionalGeneration",), gb10)[0] == pytest.approx(12.8)
+    with pytest.raises(ValueError, match=r"no tensorfold build serves Qwen4MoeForConditionalGeneration on "
+                                         r"rtx5090's accelerator"):
+        startup_reserve_gib("tensorfold", ("Qwen4MoeForConditionalGeneration",), profile("rtx5090"))
+
+
 def test_a_pool_whose_reserve_does_not_fit_beside_it_is_refused_in_numbers():
     """That node's own launch: 62 GiB pool + 28 GiB engine + 12.8 reserve = 102.8 > its box's 95."""
     with pytest.raises(ValueError, match=r"62 GiB pool \+ 28 GiB engine \+ 12\.8 GiB startup reserve = 102\.8 GiB > "

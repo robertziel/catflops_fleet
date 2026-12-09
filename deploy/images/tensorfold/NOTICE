@@ -14,3 +14,12 @@ this directory:
   zig/src/server/anthropic.zig                0013-anthropic-merge-late-system
   zig/src/server/root.zig                     0013-anthropic-merge-late-system
   zig/src/server/stream_preflight_test.zig    0013-anthropic-merge-late-system
+
+BUILD qwen4nv12 (Qwen4 35B-A3B NVFP4 on one GB10) is not rebuilt here: it is the release binary of the drowzeys recipe
+(github.com/drowzeys/keys-TF-Qwen4-35B-NVFP4-DFlash2-DGX-Spark, release v1.2 at ee5c8696a461), which is TensorFold
+(github.com/ashhart/TensorFold @ c05d9ff3b879) plus that recipe's nine patches, used unmodified and held to its sha256
+(qwen4nv12.nvidia-sm121.env). TensorFold and the recipe's patches are licensed under the Apache License, Version 2.0;
+third-party components in the binary are under their own licences (among them MIT, BSD-3-Clause, zlib and model
+licences such as Kimi K3, LFM Open 1.0, Tencent Hy 1.0 and NVIDIA OpenMDW 1.1), listed in the bundle's
+THIRD_PARTY_NOTICES.md. The bundle's LICENSE, LICENSES/, NOTICE and THIRD_PARTY_NOTICES.md ship in the image under
+/opt/tensorfold/share/doc/tensorfold.

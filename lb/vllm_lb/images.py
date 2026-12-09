@@ -183,7 +183,8 @@ def build_of(engine: str, build: str, library: Mapping[str, EngineImages] | None
 def startup_reserve_gib(engine: str, architectures, card, library: Mapping[str, EngineImages] | None = None
                         ) -> tuple[float, str]:
     """THE MEMORY A START OF `engine` KEEPS FREE beside what it loads, for a model of `architectures` on a card of type
-    `card` — `(GiB, why)`: the LARGEST reserve among the engine's builds that serve one of those architectures.
+    `card` — `(GiB, why)`: the LARGEST reserve among the engine's builds that serve one of those architectures AND have
+    an image for the card's accelerator (a build that cannot run on the card bounds nothing).
 
     WHY BY THE MODEL'S BUILDS AND NOT THE LAUNCH'S IMAGE: a fleet launch pins its image by id, which names no build
     (an id the matrix never lists), while the builds that can serve the model are known — and the largest of their
@@ -198,11 +199,15 @@ def startup_reserve_gib(engine: str, architectures, card, library: Mapping[str, 
     if m is None:
         raise ImageMissing(f"no image matrix for engine {engine!r} (vllm_lb/library/images/<engine>.yml)")
     archs = set(architectures or ())
-    serving = [b for b in m.builds.values() if b.capabilities.architectures.known
+    # ONLY BUILDS THAT CAN RUN ON THIS CARD: a build with no image for the card's accelerator never starts there, so
+    # its reserve bounds nothing (2026-12-09: a GB10-only build's tenth-of-memory rule refused a Radeon server).
+    on_card = {e.build for e in m.entries if e.accelerator == card.accelerator.key}
+    serving = [b for b in m.builds.values() if b.name in on_card and b.capabilities.architectures.known
                and archs & set(b.capabilities.architectures.value)]
     if not serving:
         raise ValueError(f"no {engine} build serves {', '.join(sorted(archs)) or 'an unknown architecture'} "
-                         f"(vllm_lb/library/images/{engine}.yml), so its startup reserve is unknown")
+                         f"on {card.key}'s accelerator {card.accelerator.key} (vllm_lb/library/images/{engine}.yml), "
+                         f"so its startup reserve is unknown")
     found = []
     for b in serving:
         r = b.startup_reserve

@@ -49,6 +49,7 @@
     "qwen3.8-27b-tensorfold-nvfp4": "alibaba-qwen3.8-27b-sg",
     "qwen3.8-27b-tensorfold-mlx": "alibaba-qwen3.8-27b-sg",
     "qwen4-35b-a3b-tensorfold-mlx": "alibaba-qwen4-35b-a3b-sg",
+    "qwen4-35b-a3b-tensorfold-nvfp4": "alibaba-qwen4-35b-a3b-sg",
     "inkling-2-mini-tensorfold-nvfp4": {"unpriced": "Inkling 2 Mini (Thinking Machines' open-weights looped MoE, thinkingmachines/Inkling-2-Mini) is on no vendor's published API price list (read 2026-11-30): it is run only on this fleet, so there is no hosted price to compare its tokens to, and none is substituted."},
     "qwen3.8-27b-dflash2": "alibaba-qwen3.8-27b-sg",
     "qwen3.8-27b-sglang-dflash2": "alibaba-qwen3.8-27b-sg",

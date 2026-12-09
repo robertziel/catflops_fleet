@@ -254,6 +254,126 @@ class TensorFoldImage(unittest.TestCase):
                            cwd=REPO, capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "tensorfold-hip141:v1.4.1-gfx1151-fleet.1"))
 
+    def test_the_qwen4nv12_tag_is_the_image_matrixs_qwen4nv12_build(self):
+        r = subprocess.run(["bash", "deploy/images/image-tag.sh", "tensorfold", "qwen4nv12", "nvidia-sm121", "linux/arm64"],
+                           cwd=REPO, capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "tensorfold-qwen4nv12:c05d9ff3-v1.2-fleet.1"))
+
+    def test_the_qwen4nv12_image_is_the_release_bundle_checked_on_the_build_host_and_runs_no_step(self):
+        """The GB10 image is the recipe's release bundle, never a compile: fetched and held to the pin's sha256 and then
+        to the bundle's own SHA256SUMS.txt in a stage on the BUILD host's platform, and copied into the arm64 image,
+        which runs no step itself — so it builds on any box with Docker, never on the boxes it serves (no emulation)."""
+        st = stages(IMAGE / "Dockerfile")
+        fetch = " ".join(st["qwen4nv12_fetch"])
+        # the pin is checked by name BEFORE the ADD that uses it
+        self.assertLess(fetch.index('RUN : "${BUNDLE_URL:?}" "${BUNDLE_SHA256:?}"'), fetch.index("ADD --checksum"))
+        self.assertIn("ADD --checksum=sha256:${BUNDLE_SHA256} ${BUNDLE_URL}", fetch)
+        self.assertIn('echo "${BUNDLE_SHA256} /tmp/bundle.tar.gz" | sha256sum -c -', fetch)
+        self.assertIn("sha256sum --quiet -c SHA256SUMS.txt", fetch)
+        self.assertIn("test -x bin/tensorfold-native", fetch)   # the bundle holds the engine the wrapper execs
+        self.assertRegex((IMAGE / "Dockerfile").read_text(), r"FROM --platform=\$BUILDPLATFORM \S+ AS qwen4nv12_fetch")
+        image = st["qwen4nv12"]
+        self.assertFalse([i for i in image if i.startswith("RUN")], image)
+        joined = " ".join(image)
+        self.assertIn("COPY --from=qwen4nv12_fetch /opt/tf /opt/tensorfold/native", joined)
+        self.assertIn("COPY --chmod=0755 qwen4nv12-serve.sh /opt/tensorfold/native/bin/tensorfold", joined)
+        # The prompt cache the measurement ran with (off) is the image's default, stated once here and read back.
+        cache = re.search(r'EDGE_NODE_TF_FLAGS="--prompt-cache-gib (\d+)"', joined).group(1)
+        measured = json.loads((REPO / "lb/vllm_lb/library/measurements.json").read_text())["measurements"]
+        source = next(m for m in measured if m["model"] == "qwen4-35b-a3b-tensorfold-nvfp4")["engine_memory"]["source"]
+        self.assertIn(f"--prompt-cache-gib {cache}", source)
+
+    def test_the_qwen4nv12_image_ships_the_bundles_licences_where_every_tensorfold_image_does(self):
+        """The bundle is third-party Apache-2.0 code (TensorFold + the recipe's patches) with its own LICENSE, LICENSES/,
+        NOTICE and THIRD_PARTY_NOTICES.md: the fetch stage refuses a bundle without them and the image carries them under
+        /opt/tensorfold/share/doc/tensorfold, the path deploy/images/tensorfold/NOTICE names for every build."""
+        st = stages(IMAGE / "Dockerfile")
+        fetch = " ".join(st["qwen4nv12_fetch"])
+        for name in ("LICENSE", "LICENSES", "NOTICE", "THIRD_PARTY_NOTICES.md"):
+            self.assertIn(f"test -e {name}", fetch)
+        self.assertIn("COPY --from=qwen4nv12_fetch /opt/doc /opt/tensorfold/share/doc/tensorfold", " ".join(st["qwen4nv12"]))
+        notice = (IMAGE / "NOTICE").read_text()
+        self.assertIn("drowzeys/keys-TF-Qwen4-35B-NVFP4-DFlash2-DGX-Spark", notice)
+        self.assertIn("c05d9ff3", notice)
+        self.assertRegex(notice, r"qwen4nv12[\s\S]*TensorFold and the recipe's patches are licensed under the Apache "
+                                 r"License, Version 2\.0;\s+third-party components in the binary are under their own licences")
+
+    def test_the_qwen4nv12_grammar_limit_cites_the_pinned_recipes_own_readme(self):
+        """The bundle has no grammar library, so `tool_choice: required` and structured output answer 400. The build's
+        source cites where that is stated: the upstream recipe's README at the pinned RECIPE_REF (section Limits) and
+        the model row. It once named a "Known limits" section of the generated README, which has none."""
+        pin = dict(l.split("=", 1) for l in (IMAGE / "qwen4nv12.nvidia-sm121.env").read_text().splitlines()
+                   if "=" in l and not l.startswith("#"))
+        lib = (REPO / "lb/vllm_lb/library/images/tensorfold.yml").read_text()
+        row = next(l for l in lib.splitlines() if l.strip().startswith("qwen4nv12: {source:"))
+        self.assertIn(f"README at {pin['RECIPE_REF'][:8]}, section Limits", row)
+        self.assertIn("library/models.json chat.source", row)
+        self.assertNotIn("Known limits", row)
+
+    def _serve(self, tmp: Path, *argv: str) -> tuple[subprocess.CompletedProcess, Path]:
+        """qwen4nv12-serve.sh run with a stand-in `tensorfold-native` that prints its argv and the overlay it was given."""
+        bin_dir = tmp / "bin"
+        bin_dir.mkdir()
+        fake = bin_dir / "tensorfold-native"
+        fake.write_text('#!/bin/sh\necho "argv: $*"\n[ "$1" = serve ] && ls -l "$2" | sed 1d | awk \'{print $9, $11}\'\nexit 0\n')
+        fake.chmod(0o755)
+        env = {"PATH": f"{bin_dir}:/usr/bin:/bin"}
+        r = subprocess.run(["sh", str(IMAGE / "qwen4nv12-serve.sh"), *argv], env=env, capture_output=True, text=True)
+        return r, bin_dir
+
+    def test_the_qwen4nv12_serve_lays_tokenizer_compat_over_the_checkpoint_root(self):
+        """Qwen4 ships its Hugging Face tokenizer.json in tokenizer-compat/ and the engine reads one at the root: the
+        image's `tensorfold serve` serves links to the root's files with tokenizer-compat's laid over them, and passes
+        every other argument through unchanged. The checkpoint itself is only read."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ck = Path(tmp) / "ck"
+            (ck / "tokenizer-compat").mkdir(parents=True)
+            for f in ("config.json", "model.safetensors", "tokenizer_config.json"):
+                (ck / f).write_text("root")
+            for f in ("tokenizer.json", "tokenizer_config.json"):
+                (ck / "tokenizer-compat" / f).write_text("compat")
+            before = sorted(str(p) for p in ck.rglob("*"))
+            r, _ = self._serve(Path(tmp), "serve", str(ck), "--context", "65536", "--backend", "cuda")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("argv: serve /tmp/tensorfold-serve --context 65536 --backend cuda", r.stdout)
+            links = dict(ln.split(" ", 1) for ln in r.stdout.splitlines()[1:])
+            self.assertEqual(links, {"config.json": f"{ck}/config.json",
+                                     "model.safetensors": f"{ck}/model.safetensors",
+                                     "tokenizer.json": f"{ck}/tokenizer-compat/tokenizer.json",
+                                     "tokenizer_config.json": f"{ck}/tokenizer-compat/tokenizer_config.json"})
+            self.assertEqual(sorted(str(p) for p in ck.rglob("*")), before)
+
+    def test_a_restarted_qwen4nv12_serve_builds_its_overlay_afresh(self):
+        """A container restarted under `restart: unless-stopped` keeps its /tmp: the second start's overlay holds the
+        checkpoint it is given NOW, never a link left from the first start."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ck = Path(tmp) / "ck"
+            (ck / "tokenizer-compat").mkdir(parents=True)
+            (ck / "config.json").write_text("root")
+            (ck / "old.safetensors").write_text("root")
+            (ck / "tokenizer-compat" / "tokenizer.json").write_text("compat")
+            first, _ = self._serve(Path(tmp), "serve", str(ck))
+            self.assertIn("old.safetensors", first.stdout)
+            (ck / "old.safetensors").unlink()
+            (ck / "new.safetensors").write_text("root")
+            r = subprocess.run(["sh", str(IMAGE / "qwen4nv12-serve.sh"), "serve", str(ck)],
+                               env={"PATH": f"{Path(tmp) / 'bin'}:/usr/bin:/bin"}, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            names = {ln.split(" ", 1)[0] for ln in r.stdout.splitlines()[1:]}
+            self.assertEqual(names, {"config.json", "new.safetensors", "tokenizer.json"})
+
+    def test_the_qwen4nv12_serve_refuses_a_checkpoint_with_no_tokenizer_compat_and_passes_other_commands(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ck = Path(tmp) / "ck"
+            ck.mkdir()
+            r, _ = self._serve(Path(tmp), "serve", str(ck))
+            self.assertEqual(r.returncode, 1)
+            self.assertIn(f"{ck} has no tokenizer-compat/ folder", r.stderr)
+            self.assertNotIn("argv:", r.stdout)
+        with tempfile.TemporaryDirectory() as tmp:
+            r, _ = self._serve(Path(tmp), "--version")
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, "argv: --version"))
+
     def test_it_takes_no_default_box_list(self):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "ssh.log"
