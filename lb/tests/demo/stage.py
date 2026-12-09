@@ -9,13 +9,17 @@ THE SCENE (deploy/readme-images/scene.json; every key required, `validate` says 
      "drops": [{"recipe": "<id>", "box": "<box>"}, …],      each one POST /lb/servers, as the grid's "+" sends it
      "default": {"load_balancer": "<lb>", "recipe": "<id>"}, the model tagged default there (its servers' model id)
      "scale": {"recipe": "<id>", "box": "<box>"},            the film's Scale: checked FREE here, never dropped
-     "ready_s": <seconds to wait for every drop to serve and every server to be streaming>}
+     "ready_s": <seconds to wait for every drop to serve and every server to be streaming>,
+     "recorder_s": <seconds of history every box's flight recorder holds before READY>}
 
 WHY THROUGH THE ROUTES. A picture of the panel is only honest if the state in it is one the panel can reach: so the
 servers are dropped as the grid drops them (its body: box_grid.js bgStartBody — the recipe, the default load
 balancer of its task, the board's own placement), the default is tagged as the row head tags it, and READY is read off
 the gateway's documents — /lb/board (every dropped server's phase `running`) and /lb/status (requests in flight on
-each, generated tokens/s measured) — never assumed after a sleep. Anything missing fails loudly with what and why, and
+each, generated tokens/s measured) — never assumed after a sleep. THE RECORDER: each box's flight recorder lives in
+the gateway's memory and fills only as the box sends (vllm_lb/recorder.py), so a picture taken at once shows an hour
+"filling · 2 of 60 min"; READY waits until every box's recorder holds `recorder_s` (/lb/status hardware.<box>.recorder
+held_s), with the traffic streaming all along. Anything missing fails loudly with what and why, and
 the build writes no image.
 Stdlib only.
 """
@@ -27,7 +31,7 @@ import sys
 import time
 
 GATEWAY = ("127.0.0.1", 8010)
-SCENE_KEYS = ("fleet", "traffic", "drops", "default", "scale", "ready_s")
+SCENE_KEYS = ("fleet", "traffic", "drops", "default", "scale", "ready_s", "recorder_s")
 
 
 class StageError(Exception):
@@ -96,6 +100,17 @@ def not_ready(board: dict, status: dict, names: list[str]) -> list[str]:
     return out
 
 
+def recorder_short(recorders: dict, need_s: float) -> list[str]:
+    """What keeps the recorders from the picture, one line per box — [] when every box's recorder holds `need_s`."""
+    out = []
+    for box, rec in recorders.items():
+        if not isinstance(rec, dict) or not isinstance(rec.get("held_s"), (int, float)):
+            out.append(f"{box}: no recorder")
+        elif rec["held_s"] < need_s:
+            out.append(f"{box}: its recorder holds {round(rec['held_s'])} of {round(need_s)} s")
+    return out
+
+
 def call(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
     c = http.client.HTTPConnection(*GATEWAY, timeout=30)
     c.request(method, path, json.dumps(body) if body is not None else None, {"Content-Type": "application/json"})
@@ -152,8 +167,25 @@ def main() -> None:
         if time.time() > deadline:
             raise StageError(f"not ready after {scene['ready_s']} s: {'; '.join(left)}")
         time.sleep(1)
-    print(f"[stage] ready: {', '.join(names)} running and streaming · {model} default on {dm['load_balancer']}",
-          flush=True)
+    print(f"[stage] streaming: {', '.join(names)} running · {model} default on {dm['load_balancer']}", flush=True)
+    need = scene["recorder_s"]
+    deadline = time.time() + need + scene["ready_s"]
+    said = 0.0
+    while True:
+        st = call("GET", "/lb/status")[1]
+        hw = st.get("hardware") or {}
+        left = recorder_short({b: (hw.get(b) or {}).get("recorder") for b in st.get("boxes") or []}, need)
+        left += not_ready(call("GET", "/lb/board")[1], st, names)
+        if not left:
+            break
+        if time.time() > deadline:
+            raise StageError(f"the recorders are not full after {need + scene['ready_s']} s: {'; '.join(left)}")
+        if time.time() - said >= 300:
+            print(f"[stage] waiting for the recorders: {'; '.join(left)}", flush=True)
+            said = time.time()
+        time.sleep(5)
+    print(f"[stage] ready: {', '.join(names)} running and streaming · {model} default on {dm['load_balancer']} · "
+          f"every recorder holds {need} s", flush=True)
 
 
 if __name__ == "__main__":

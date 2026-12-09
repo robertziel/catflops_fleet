@@ -8,5 +8,6 @@
   ],
   "default": {"load_balancer": "chat", "recipe": "qwen3.8-27b-tensorfold-nvfp4"},
   "scale": {"recipe": "qwen3.8-27b-tensorfold-nvfp4", "box": "box-d"},
-  "ready_s": 120
+  "ready_s": 120,
+  "recorder_s": 3600
 }

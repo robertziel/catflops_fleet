@@ -5841,8 +5841,8 @@ function renderMachines(s) {
       hs.setAttribute('aria-label', 'what each row of the fleet is');
     }
     if (host.firstElementChild !== hs) host.insertBefore(hs, host.firstElementChild);
-    // the caps of the rows that are not a model's stay quiet: the box row named, the strip / multi-box / run rows blank
-    paint(hs, '<div class="bg-hcap">Boxes</div><div class="bg-hcap"></div>'
+    // the box row's cap carries the fleet's totals (box_grid.js `bgBoxesHead`); the other quiet rows stay blank
+    paint(hs, bgBoxesHeadHtml(bgBoxesHead(s)) + '<div class="bg-hcap"></div>'
       + rowHeads.map((h, ri) => bgHeadHtml(h, ri, { key: rows[ri].key, folded: folded[ri] })).join('') + '<div class="bg-hcap"></div><div class="bg-hcap"></div>');
   }
   const at = headed ? 1 : 0;
