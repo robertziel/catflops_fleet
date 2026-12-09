@@ -163,8 +163,12 @@
   .machines.bg-headed { grid-template-columns: minmax(9.5rem, 13rem) repeat(var(--cols, 1), minmax(290px, 1fr));
     overflow-x: auto; overscroll-behavior-x: contain; }
   /* stays at the left edge of a scrolled matrix; its ground (and a gap's width of it) hides the cards passing under */
+  /* the skin's frosted material, the header's (skins.css): over a wallpaper (aurora) a slab of the page's ground cut the
+     picture in two (operator 2026-12-09: "left column has bad design in aurora skin"); a skin without glass
+     has a near-opaque --mat-bar and no blur, so it reads as before */
   .machines.bg-headed > .bg-heads { display: grid; grid-column: 1; position: sticky; left: 0; z-index: 3;
-    background: var(--bg); box-shadow: var(--gap) 0 0 var(--bg); }
+    padding: 0 .75rem; border: 1px solid var(--line); border-radius: var(--radius-box);
+    background: var(--mat-bar); -webkit-backdrop-filter: var(--mat-blur); backdrop-filter: var(--mat-blur); }
 }
 /* a row that is not a model's: quiet (the box row named, the strip / multi-box / run rows blank) */
 .bg-hcap { min-width: 0; padding-top: .45rem; color: var(--ink-faint); font-size: var(--small); font-weight: 600;
@@ -172,14 +176,28 @@
 /* a model row's header: a rule along the row's top, the facts under it — the row's cells carry the weight, not this */
 .bg-head { display: flex; flex-direction: column; align-items: flex-start; gap: .3rem; min-width: 0;
   padding: .55rem .3rem .6rem 0; border-top: 1px solid var(--line); font-size: var(--small); color: var(--ink-dim); }
+/* THE FOLD (box_grid.js `bgFolded`): a chevron before the row's name; folded, the head is its name and
+   figures — the pills and controls go — and, in the matrix, the row's cells hold nothing, so the row is that line */
+.bg-head-top { display: flex; align-items: center; gap: .3rem; max-width: 100%; min-width: 0; }
+.bg-fold { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px;
+  margin-left: -.2rem; padding: 0; border: 1px solid transparent; border-radius: var(--radius-ctl); background: transparent;
+  color: var(--ink-dim); cursor: pointer; }
+.bg-fold:hover { border-color: var(--line); color: var(--accent); }
+.bg-fold:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.bg-fold-chev { width: 14px; height: 14px; transition: transform .15s; }
+.bg-head-folded .bg-fold-chev { transform: rotate(-90deg); }
+@media (prefers-reduced-motion: reduce) { .bg-fold-chev { transition: none; } }
+.bg-head-folded > .bg-head-lbs, .bg-head-folded > .bg-head-model, .bg-head-folded .bg-head-plus { display: none; }
+.bg-head-folded { padding-bottom: .35rem; }
 .bg-head-name { max-width: 100%; color: var(--ink); font-size: var(--fs-100); font-weight: 700;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bg-head-model { max-width: 100%; color: var(--ink-faint); overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
 .bg-head-lbs { display: flex; flex-wrap: wrap; gap: .25rem; max-width: 100%; }
+/* a long pill (name · default · port · window) wraps inside the column, never clipping its figures */
 .bg-head-lb { display: inline-flex; align-items: center; gap: .35rem; max-width: 100%; padding: .1rem .5rem;
-  border: 1px solid var(--line); border-radius: var(--radius-pill); color: var(--ink); white-space: nowrap;
-  overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+  border: 1px solid var(--line); border-radius: var(--radius-pill); color: var(--ink); white-space: normal;
+  overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .bg-head-lb.bg-head-none { color: var(--warn); border-style: dashed; }
 /* the default-model tag (box_grid.js bgDefaultHtml): a small control beside the load balancer pills */
 .bg-default { font-size: .75rem; padding: .05rem .45rem; }
@@ -235,7 +253,11 @@
 .bg-open .bg-more-chev { transform: rotate(180deg); }
 @media (prefers-reduced-motion: reduce) { .bg-more-chev { transition: none; } }
 @container fleet (min-width: 720px) {
-  .machine-slot > .bg-cell[data-row], .machine-slot > .span-engines:not(:empty) { height: var(--bg-cell-h); }
+  /* the token is a CAP (operator 2026-12-09: "view more sparsed"): a row is as tall as its tallest cell — a
+     row of empty slots or a stopped server's note no longer stands 680 px — and what is taller still clips at it */
+  .machine-slot > .bg-cell[data-row], .machine-slot > .span-engines:not(:empty) { max-height: var(--bg-cell-h); }
+  /* a folded row: its cells hold nothing (the head carries its line) */
+  .machine-slot > .bg-cell.bg-folded > * { display: none; }
   /* a placeholder or a "+" fills its square */
   .machine-slot > .bg-cell[data-row]:has(> .bg-none:only-child, > .bg-plus:only-child) { grid-template-rows: 1fr; }
 }

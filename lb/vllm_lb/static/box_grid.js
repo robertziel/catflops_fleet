@@ -27,8 +27,63 @@ const BG_PLUS = '<svg class="bg-plus-mark" viewBox="0 0 24 24" aria-hidden="true
   + '<circle cx="12" cy="12" r="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="3 2.4"/>'
   + '<path d="M12 7v10M7 12h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 
+/** The fold chevron: down while the row is open, turned to point right while it is folded (box_grid.css). */
+const BG_FOLD_CHEV = '<svg class="bg-fold-chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 6l5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
 /** A server's row key: its recipe, else its own name (a server written by hand is one of a kind). */
 const bgKey = (s) => (s.recipe ? `r:${s.recipe}` : `s:${s.name}`);
+
+/** THE PHASES OF A STOPPED SERVER: switched off, or its box powered off. */
+const BG_STOPPED = ['off', 'box off'];
+
+/** A ROW FOLDS (operator 2026-12-09: "how can we view more sparsed, or collapse some rows and open when
+ *  clicked?"): the chevron on its head folds it to that head's one line — name, N of M serving, its figures — and its
+ *  cells hold nothing (box_grid.css, the matrix only: on a phone an empty cell already takes no room). `choice`: the
+ *  operator's for this row (`bgFoldStore`), else undefined; `h`: its bgRowHead. Nobody chose: a row whose servers are
+ *  all stopped starts folded, any other open. Pure. */
+function bgFolded(choice, h) {
+  if (choice === true || choice === false) return choice;
+  return !!(h && h.stopped);
+}
+
+/** This browser's fold choices, by row key (localStorage `lb.gridFold`: {key: true | false}) — an open choice is kept
+ *  as well as a folded one, so a stopped row the operator opened stays open. Every touch wrapped: a browser that keeps
+ *  nothing keeps the choice for the visit (the same rule as the dock's fold, fleet_board.js `fbDockStore`). */
+const BG_FOLD_KEY = 'lb.gridFold';
+const bgFoldStore = {
+  visit: {},
+  read() {
+    try {
+      const v = typeof localStorage !== 'undefined' ? JSON.parse(localStorage.getItem(BG_FOLD_KEY) || '{}') : {};
+      return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+    } catch (e) { return {}; }
+  },
+  get(key) {
+    if (key in this.visit) return this.visit[key];
+    const v = this.read()[key];
+    return v === true || v === false ? v : undefined;
+  },
+  set(key, folded) {
+    this.visit[key] = !!folded;
+    try {
+      const all = this.read();
+      all[key] = !!folded;
+      localStorage.setItem(BG_FOLD_KEY, JSON.stringify(all));
+    } catch (e) { /* this browser keeps nothing: the fold lasts the visit */ }
+  },
+};
+
+/** THE FOLD'S CLICK: the operator's choice kept (bgFoldStore), the row folded or opened at once — its head and its
+ *  cells take their class now; the next paint (gateway.js renderMachines, from the same store) draws the same. */
+function bgFoldToggle(btn, host) {
+  const shut = btn.getAttribute('aria-expanded') === 'true';
+  bgFoldStore.set(btn.dataset.bgFold, shut);
+  const head = btn.closest('.bg-head');
+  if (head) head.classList.toggle('bg-head-folded', shut);
+  btn.setAttribute('aria-expanded', shut ? 'false' : 'true');
+  host.querySelectorAll(`.bg-cell[data-row="${btn.dataset.row}"]`).forEach((c) => c.classList.toggle('bg-folded', shut));
+  return shut;
+}
 
 /** The servers the grid lays out: one box, not the broker's classic lanes (a classic server is the broker's, started
  *  by no one here). */
@@ -142,7 +197,7 @@ function bgStartBody(B, r, place) {
  *  `B` null (the board not read yet): the row key's name alone, nothing stood in. `backends`: /lb/status `backends`. */
 function bgRowHead(B, row, boxes, backends) {
   const name0 = row.label || String(row.key || '').slice(2);
-  if (!B) return { name: name0, model: '', lbs: [], unrouted: 0, up: 0, of: 0, figs: null, scale: null, defaults: [], mid: '' };
+  if (!B) return { name: name0, model: '', lbs: [], unrouted: 0, up: 0, of: 0, stopped: false, figs: null, scale: null, defaults: [], mid: '' };
   const rs = bgServers(B).filter((s) => bgKey(s) === row.key && boxes.includes(s.boxes[0]));
   const r = row.recipe ? fbRecipe(B, row.recipe) : null;
   const model = (r && r.model) || (rs[0] && rs[0].model) || '';
@@ -184,6 +239,9 @@ function bgRowHead(B, row, boxes, backends) {
   }).filter(Boolean);
   return { name, model: model === name ? '' : model, defaults, mid: mids[0] || '',
     lbs, unrouted: rs.filter((s) => !s.load_balancer).length, up: serving.length, of: rs.length, figs,
+    // every server of the row stopped (or its box off): nothing to watch, so the row may start folded (bgFolded). A
+    // failed or starting one is not stopped — that is exactly what the operator must see.
+    stopped: rs.length > 0 && rs.every((s) => BG_STOPPED.includes((s.phase || {}).name)),
     scale: pick ? { recipe: pick.c.recipe, box: pick.box, place: pick.c.place, live: pick.c.scale } : null };
 }
 
@@ -249,8 +307,10 @@ function bgWindowCheck(text, max) {
 const bgWindowSaid = (d, n) => (j) => `${d.lb}: window for ${d.m} set to ${n.toLocaleString('en-US')}`
   + ((j && j.held_out && j.held_out.length) ? ` · held out now: ${j.held_out.map((x) => `${x.server} (${x.serves == null ? 'unknown' : x.serves.toLocaleString('en-US')})`).join(', ')}` : ' · nobody held out');
 
-/** THE HEADER'S MARKUP for row `ri` (`h`: bgRowHead). Figures only where measured; the +1 a plain button (no dialog). */
-function bgHeadHtml(h, ri) {
+/** THE HEADER'S MARKUP for row `ri` (`h`: bgRowHead). Figures only where measured; the +1 a plain button (no dialog).
+ *  `fold` ({key, folded}): the row's fold chevron before its name — folded, the head keeps its name and figures and
+ *  drops its load balancer pills and controls (box_grid.css). No `fold`: no chevron. */
+function bgHeadHtml(h, ri, fold) {
   const lbs = h.lbs.map((l) => `<span class="bg-head-lb" title="${bgE(l.known ? `answers on load balancer ${l.name}${l.default
     ? ` — the default for ${fbTask(l.task)} requests` : ''}${l.port != null ? `, its own port ${l.port}` : ', no port of its own'}${l.ctx != null ? `; every server of this model on it runs a ${l.ctx.toLocaleString('en-US')}-token context window, ${l.ctxPending ? `held by ${l.ctxBy}, a start on its way up` : `as ${l.ctxBy} reports it`}${l.ctxWhy && !l.ctxPending ? ` — ${l.ctxWhy}` : ''}` : l.task === 'chat' ? `; no window yet: ${l.ctxWhy || 'nothing on it is live — the first to serve sets it'}` : ''}` : `load balancer ${l.name} is not on the board`)}">`
     + `<i class="bg-lb-dot" style="background:${bgE(l.col)}" aria-hidden="true"></i>${bgE(bgLbWords(l))}</span>`).join('')
@@ -265,7 +325,10 @@ function bgHeadHtml(h, ri) {
   // the +1 says what it does as the row's "+" cell does (bgPlusTip): Scale while the row runs, else Run
   const tip = sc ? bgPlusTip(h.name, sc.box, sc.place, sc.live) : '';
   const plus = sc ? `<button class="bg-btn bg-head-plus${sc.place.warning ? ' bg-waits' : ''}" type="button" data-bg="scale" data-v="${bgE(sc.recipe.id)}" data-box="${bgE(sc.box)}" title="${bgE(tip)}" aria-label="${bgE(tip)}">+1 <small>${bgE(sc.box)}</small></button>` : '';
-  return `<div class="bg-head" data-row="${ri}"><b class="bg-head-name" title="${bgE(h.name)}">${bgE(h.name)}</b>`
+  const shut = !!(fold && fold.folded);
+  const chev = fold ? `<button type="button" class="bg-fold" data-bg-fold="${bgE(fold.key)}" aria-expanded="${shut ? 'false' : 'true'}" data-row="${ri}"`
+    + ` title="${bgE(shut ? `show ${h.name}'s servers` : `fold ${h.name} to this line`)}" aria-label="${bgE(shut ? `show ${h.name}'s servers` : `fold ${h.name}`)}">${BG_FOLD_CHEV}</button>` : '';
+  return `<div class="bg-head${shut ? ' bg-head-folded' : ''}" data-row="${ri}"><span class="bg-head-top">${chev}<b class="bg-head-name" title="${bgE(h.name)}">${bgE(h.name)}</b></span>`
     + (h.model ? `<span class="bg-head-model" title="${bgE(h.model)}">${bgE(h.model)}</span>` : '')
     + (lbs ? `<span class="bg-head-lbs">${lbs}</span>` : '')
     + (reps || figs || plus ? `<span class="bg-head-meta">${reps}${figs}${plus}</span>` : '') + '</div>';
@@ -834,6 +897,10 @@ const bgClipRO = typeof ResizeObserver === 'function' ? new ResizeObserver(() =>
   const host = typeof document !== 'undefined' && document.getElementById ? document.getElementById('lb-backends') : null;
   if (!host || !host.addEventListener) return;
   const cellOf = (el) => (el && el.closest ? el.closest(BG_CLIP_SEL) : null);
+  host.addEventListener('click', (e) => {
+    const btn = e.target.closest && e.target.closest('[data-bg-fold]');
+    if (btn) { bgFoldToggle(btn, host); bgClipSchedule(); }
+  });
   // capture: measured BEFORE the click's own handler (the queue's toggle, Settings) grows the cell
   host.addEventListener('click', (e) => {
     const more = e.target.closest('[data-bg-more]');

@@ -866,6 +866,67 @@ class SendCheckpointInProcess(unittest.TestCase):
         self.assertFalse((part / "model.safetensors").exists(), "the member being written is dropped")
         self.assertEqual((part / "config.json").read_bytes(), b"{}", "a whole one is kept")
 
+    # A SIGTERM ON THE BOX (the watch's `kill -TERM`, its ssh gone: a cancelled push) lands wherever the receive is.
+    # Python's default ends the process on the spot, so a member written but not yet recorded, or the record's
+    # `.received.json.tmp`, stayed behind (CI 2026-12-09: both, under load). The receive turns the signal into an
+    # exception (`Ended`) and leaves only what the record vouches for, wherever it lands.
+    def _left(self) -> tuple[dict, list]:
+        part = Path(f"{self.dest}.partial")
+        record = json.loads((part / ".received.json").read_text())["files"] if (part / ".received.json").exists() else {}
+        return record, sorted(str(f.relative_to(part)) for f in part.rglob("*") if f.is_file()
+                              and f.name not in (".received.json", ".hf-manifest.json"))
+
+    def test_a_sigterm_after_a_member_is_written_but_before_it_is_recorded_drops_it(self):
+        import signal
+        from unittest import mock
+        real = self.mod._write_member
+
+        def write(src, part, e, prog):
+            real(src, part, e, prog)
+            if e["path"] == "model.safetensors":
+                os.kill(os.getpid(), signal.SIGTERM)       # the real signal, through the receive's own handler
+        before = signal.getsignal(signal.SIGTERM)
+        with mock.patch.object(self.mod, "_write_member", write):
+            rc, said = run_in_process(self.mod, self.args, self.stream)
+        self.assertEqual(rc, 143, said)
+        self.assertIn("stopped", said["error"])
+        record, files = self._left()
+        self.assertEqual(files, ["config.json"], "the unrecorded member is dropped")
+        self.assertEqual(record, {"config.json": 2})
+        self.assertIs(signal.getsignal(signal.SIGTERM), before, "the handler is put back once the receive ends")
+
+    def test_a_sigterm_while_the_record_is_saved_leaves_no_tmp_and_nothing_unvouched(self):
+        from unittest import mock
+        real = os.replace
+
+        def replace(a, b):
+            # the save that would record model.safetensors: told to stop before its rename lands
+            if str(a).endswith(".received.json.tmp") and "model.safetensors" in json.loads(Path(a).read_text())["files"]:
+                raise self.mod.Ended()
+            return real(a, b)
+        with mock.patch.object(self.mod.os, "replace", replace):
+            rc, said = run_in_process(self.mod, self.args, self.stream)
+        self.assertEqual(rc, 143, said)
+        part = Path(f"{self.dest}.partial")
+        self.assertFalse((part / ".received.json.tmp").exists(), "no half-written record left behind")
+        record, files = self._left()
+        self.assertEqual(files, ["config.json"])
+        self.assertEqual(record, {"config.json": 2})
+
+    def test_a_sigterm_mid_member_drops_that_member_and_says_stopped(self):
+        from unittest import mock
+        real = os.write
+
+        def write(fd, b):
+            if os.readlink(f"/proc/self/fd/{fd}").endswith("model.safetensors"):
+                raise self.mod.Ended()
+            return real(fd, b)
+        with mock.patch.object(self.mod.os, "write", write):
+            rc, said = run_in_process(self.mod, self.args, self.stream)
+        self.assertEqual(rc, 143, said)
+        record, files = self._left()
+        self.assertEqual((files, record), (["config.json"], {"config.json": 2}))
+
     def test_the_stamp_and_the_rename_are_flushed_to_disk(self):
         """A power cut after the rename must not leave an empty `.verified` (read later as "holds something else"):
         the stamp is fsynced before the rename and the parent dir after it."""
