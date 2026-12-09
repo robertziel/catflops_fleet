@@ -180,6 +180,7 @@ STATED = {
     ("faster-whisper-large-v3-turbo", "weights"): "dropbox-dash/faster-whisper-large-v3-turbo@0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf",
     ("faster-whisper-large-v3", "weights"): "Systran/faster-whisper-large-v3@edaa852ec7e145841d8ffdb056a99866b5f0a478",
     ("parakeet-tdt-0.6b-v3", "weights"): "nvidia/parakeet-tdt-0.6b-v3@541d1f99c6b0c3cd0b11a95167540bb8edefd82b",
+    ("qwen4-35b-a3b-tensorfold-mlx", "weights"): "mlx-community/Qwen4-35B-A3B-4bit@8f55c0174eea7d6ee46ccaefdc1b59b219800209",
 }
 
 
@@ -205,6 +206,7 @@ ROW_TIED = {
     ("inkling-2-mini-tensorfold-nvfp4", "weights"): "2026-11-30",
     ("inkling-2-mini-tensorfold-nvfp4", "variants.uncensored"): "2026-12-01",
     ("inkling-2-mini-tensorfold-nvfp4", "draft"): "2026-12-04",
+    ("qwen4-35b-a3b-tensorfold-mlx", "weights"): "2026-12-08",
 }
 
 

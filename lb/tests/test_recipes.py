@@ -213,6 +213,36 @@ def test_weights_past_one_box_are_refused_naming_the_gib(tmp_path, monkeypatch):
     assert "123.6 GiB" in why and "119.2 GiB" in why, why
 
 
+def test_weights_are_held_to_every_memory_figure_the_type_states_and_refused_where_it_states_none(tmp_path, monkeypatch):
+    """A unified type whose memory is the box's (radeon8060s: no nameplate memory_gb) is held to the pool its GPU was
+    measured to see (visible_gib); a type stating neither is refused, naming both."""
+    q4 = "qwen4-35b-a3b-tensorfold-mlx"
+    big = lambda d: [m.update(size_gib=130.0) for m in d["models"] if m["id"] == q4]
+    why = _refused(tmp_path, monkeypatch, {"models.json": big})
+    assert "130.0 GiB" in why and "124.0 GiB" in why and "visible_gib" in why, why
+    import dataclasses
+    from vllm_lb.hardware import Fact
+    real = recipes._types()
+    blind = dataclasses.replace(real["radeon8060s"], visible_gib=Fact(None, "a test"))
+    monkeypatch.setattr(recipes, "_types", lambda: {**real, "radeon8060s": blind})
+    why = _refused(tmp_path / "b", monkeypatch, {})
+    assert "states no memory_gb" in why and "no visible_gib" in why, why
+
+
+def test_a_type_stating_both_figures_holds_the_weights_to_the_smaller(tmp_path, monkeypatch):
+    """Both figures are the same memory read two ways: a weight past EITHER does not fit. A 40 GB nameplate (37.3 GiB)
+    under a 124 GiB measured pool refuses 38 GiB of weights, naming the nameplate."""
+    import dataclasses
+    from vllm_lb.hardware import Fact
+    q4 = "qwen4-35b-a3b-tensorfold-mlx"
+    real = recipes._types()
+    both = dataclasses.replace(real["radeon8060s"], memory_gb=Fact(40, "a test"))
+    monkeypatch.setattr(recipes, "_types", lambda: {**real, "radeon8060s": both})
+    why = _refused(tmp_path, monkeypatch, {"models.json": lambda d: [m.update(size_gib=38.0) for m in d["models"]
+                                                                     if m["id"] == q4]})
+    assert "38.0 GiB" in why and "37.3 GiB" in why and "memory_gb 40 GB" in why, why
+
+
 def test_an_unknown_variant_is_refused(tmp_path, monkeypatch):
     why = _refused(tmp_path, monkeypatch, {f"recipes/{DENSE}/recipe.yml": lambda d: _target(d).update(variant="spicy")})
     assert "variant 'spicy' is not a sourced variant" in why and "uncensored" in why, why

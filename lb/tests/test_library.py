@@ -64,7 +64,8 @@ def _rows(doc: dict) -> dict:
 
 
 #: Rows added since the split: no figure before it to hold them to.
-ADDED = {"qwen3.8-27b-tensorfold-nvfp4", "qwen3.8-27b-tensorfold-mlx", "inkling-2-mini-tensorfold-nvfp4"}      # one box each, 2026-11-30
+ADDED = {"qwen3.8-27b-tensorfold-nvfp4", "qwen3.8-27b-tensorfold-mlx", "inkling-2-mini-tensorfold-nvfp4",   # one box each, 2026-11-30
+         "qwen4-35b-a3b-tensorfold-mlx"}                                                                   # one AMD iGPU box, 2026-12-08
 
 
 # ── the regression: the pair's catalog is unchanged ─────────────────────────────────────────────────

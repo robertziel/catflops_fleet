@@ -108,6 +108,7 @@ from vllm_lb.kv_scope import IDLE_MIN_MAX
 # Routing's view of a server is a separate, smaller record (load_balancers.Server); here `Server` is the declared one.
 from vllm_lb.load_balancers import CLASSIC_REF, LoadBalancer, Server as RoutedServer, Table, check as check_table
 from vllm_lb.hardware import PLATFORMS, HardwareProfile, compatibility, profile, types
+from vllm_lb.hardware.facts import RUNTIME_GROUPS
 from vllm_lb.health import HealthPolicy, parse_policy
 
 
@@ -249,6 +250,11 @@ class Box:
     #: the lowest one no server of the box holds), so two never collide and a removed one moves nobody else's address.
     #: None = the fleet states none, so no one-box recipe server runs here (refused naming the key).
     node_ports: tuple[int, int] | None = None
+    #: THE HOST GROUPS A NODE CONTAINER ON IT IS ADDED TO, BY NUMBER (`gpu_groups: {video: 44, render: 992}`): what its
+    #: cards' runtime attaches them through (RUNTIME_GROUPS — a ROCm card's /dev/kfd and /dev/dri are the video and
+    #: render groups'). Stated, never read off the box (no auto-detection). None = the fleet states none, so no
+    #: gateway-started node of a runtime that needs them runs here (refused naming the key).
+    gpu_groups: "dict[str, int] | None" = None
 
     @property
     def serving_cards(self) -> tuple[Card, ...]:
@@ -738,7 +744,7 @@ def _box(src: str, name: str, raw: Any, library) -> Box:
         raise ValueError(f"{where}.{POOL_BOUND} is retired (2026-12-05): {POOL_BOUND_RETIRED}")
     _keys(where, raw, ("hostname", "platform", "cards"),
           ("label", "ssh", RAM_BOUND, BOX_RAM, NODE_LIMITS, "interconnect", "api_address", "storage",
-           NODE_PORTS))
+           NODE_PORTS, GPU_GROUPS))
     platform = raw["platform"]
     if platform not in PLATFORMS:
         raise ValueError(f"{where}.platform must be one of {', '.join(PLATFORMS)} (the CPU its images are built for), "
@@ -784,7 +790,22 @@ def _box(src: str, name: str, raw: Any, library) -> Box:
                api_address=_text(f"{where}.api_address", raw["api_address"], _HOST, "an address (IP or name)")
                if "api_address" in raw else None,
                storage=_storage(f"{where}.storage", raw["storage"]) if "storage" in raw else None,
-               node_ports=_node_ports(f"{where}.{NODE_PORTS}", raw[NODE_PORTS]) if NODE_PORTS in raw else None)
+               node_ports=_node_ports(f"{where}.{NODE_PORTS}", raw[NODE_PORTS]) if NODE_PORTS in raw else None,
+               gpu_groups=_gpu_groups(f"{where}.{GPU_GROUPS}", raw[GPU_GROUPS]) if GPU_GROUPS in raw else None)
+
+
+def _gpu_groups(where: str, raw: Any) -> dict[str, int]:
+    """`gpu_groups: {<group>: <gid>, …}` — every group of some runtime (RUNTIME_GROUPS), each a numeric id from 0, and
+    together exactly one runtime's set — or ValueError naming the key."""
+    sets = {gs for gs in RUNTIME_GROUPS.values() if gs}
+    if not isinstance(raw, dict) or tuple(sorted(raw)) not in {tuple(sorted(g)) for g in sets}:
+        raise ValueError(f"{where} must name the host groups its cards' runtime attaches them through, by numeric id: "
+                         + " or ".join("{" + ", ".join(f"{g}: <gid>" for g in gs) + "}" for gs in sorted(sets))
+                         + f" (getent group <name> on the box), got {raw!r}")
+    for g, gid in raw.items():
+        if isinstance(gid, bool) or not isinstance(gid, int) or gid < 0:
+            raise ValueError(f"{where}.{g} must be the group's numeric id (getent group {g} on the box), got {gid!r}")
+    return dict(raw)
 
 
 def _port(where: str, v: Any) -> int:
@@ -1079,6 +1100,9 @@ BOX_RAM = "ram_gib"
 NODE_LIMITS = "node_limits"
 #: The box key of its one-box recipe servers' ports (`Box.node_ports`), and the server key naming one of them.
 NODE_PORTS, PORT = "node_ports", "port"
+#: The box key of the host groups its node containers join by number (`Box.gpu_groups`), each card runtime's set
+#: being the hardware library's (facts.RUNTIME_GROUPS).
+GPU_GROUPS = "gpu_groups"
 #: THE KV CACHE'S ELEMENT TYPE — vLLM's --kv-cache-dtype (nvfp4, fp8_e4m3, … operator 2026-10-22: "implement KV nvfp4
 #: to our models"). Which values a node may take is its IMAGE's own CacheDType (vllm/config/cache.py), read out of each
 #: image into the ONE KV dtype library (vllm_lb/kv_dtype.py, kv_cache_dtypes.json) keyed by the pinned ref, with the
@@ -1109,7 +1133,7 @@ MFU_PATCHED_QUANTS = ("modelopt_mixed",)
 #: for vLLM's default. deploy/standalone/.env.example documents each commented out (deploy/tests pins the two alike).
 OPTIONAL_NODE_ENV = ("EDGE_NODE_MAX_NUM_BATCHED_TOKENS", "EDGE_NODE_KV_CACHE_MEMORY", "EDGE_NODE_KV_OFFLOAD_RAM_GIB",
                      "EDGE_NODE_REASONING_PARSER", "EDGE_NODE_KV_CACHE_DTYPE", "EDGE_NODE_TOOL_CALL_PARSER",
-                     "EDGE_NODE_MAX_QUEUE", "EDGE_NODE_COMPUTE_TYPE", "EDGE_NODE_VISION")
+                     "EDGE_NODE_MAX_QUEUE", "EDGE_NODE_COMPUTE_TYPE", "EDGE_NODE_VISION", "EDGE_NODE_DRAFT")
 
 
 def _launch_keys(control: Control) -> tuple[str, ...]:
@@ -2139,6 +2163,13 @@ def _cluster(src: str, name: str, raw: Any, boxes: Mapping[str, Box], catalog,
             raise ValueError(f"{src}: boxes.{head.name} runs one-box recipe server {name!r}, so it states "
                              f"storage.models (boxes.{head.name}.storage.models: the folder its node mounts the "
                              f"checkpoints from, as {head.name} sees it)")
+        needs = _runtime_groups(head)
+        if needs and set(head.gpu_groups or ()) != set(needs):
+            # its node joins them by number (recipe_node_wiring EDGE_NODE_<G>_GID; node-gpu.<runtime>.yml)
+            raise ValueError(f"{src}: boxes.{head.name} runs one-box recipe server {name!r} on a card attached through "
+                             f"the host's {' and '.join(needs)} groups, so it states {GPU_GROUPS}: "
+                             f"{{{', '.join(f'{g}: <gid>' for g in needs)}}} (boxes.{head.name}.{GPU_GROUPS}; "
+                             f"getent group <name> on the box)")
         url = f"http://{head.api_address}:{port}"
     elif url_rule == "derived":
         head = server_boxes[0]
@@ -2606,8 +2637,8 @@ def parse_fleet(text: str, source: str, library: Mapping[str, HardwareProfile] |
         for r in c.ranks:
             box = boxes[r.box]
             if control.ssh == "forbidden" and box.ssh is not None and not any(
-                    CONTROLS[o.control].ssh == "required" and any(q.box == box.name for q in o.ranks)
-                    for o in clusters.values()):
+                    (CONTROLS[o.control].ssh == "required" or o.recipe is not None)
+                    and any(q.box == box.name for q in o.ranks) for o in clusters.values()):
                 raise ValueError(f"{source}: servers.{c.name}: control {c.control} reaches nothing over SSH — "
                                  f"{control.executor} — but box {box.name!r} names ssh {box.ssh}; no server that "
                                  f"reaches it over SSH runs there, so nothing would use it")
@@ -3042,7 +3073,13 @@ def recipe_node_wiring(fleet: Fleet, name: str, fleet_id: str, box_id: str) -> l
             f"EDGE_NODE_NETWORK={NODE_PREFIX}{name}", f"EDGE_NODE_PUBLISH={host}:{port}",
             "EDGE_NODE_PUBLISH_PRIVATE=yes", f"EDGE_MODELS_DIR={box.storage.models}",
             f"EDGE_NODE_LABEL_FLEET={labels[box_setup.LABEL_FLEET]}", f"EDGE_NODE_LABEL_BOX={labels[box_setup.LABEL_BOX]}",
-            f"EDGE_NODE_LABEL_SERVER={labels[box_setup.LABEL_SERVER]}"]
+            f"EDGE_NODE_LABEL_SERVER={labels[box_setup.LABEL_SERVER]}",
+            *(f"EDGE_NODE_{g.upper()}_GID={box.gpu_groups[g]}" for g in _runtime_groups(box))]
+
+
+def _runtime_groups(box: Box) -> tuple[str, ...]:
+    """The host groups `box`'s serving cards' runtime attaches them through (RUNTIME_GROUPS)."""
+    return tuple(dict.fromkeys(g for c in box.serving_cards for g in RUNTIME_GROUPS[c.type.gpu_runtime.value]))
 
 
 USAGE = ("usage: python -m vllm_lb.fleet node-env <fleet file> <server> [<intent.json>]\n"

@@ -92,6 +92,20 @@ PINS = {
         "RECIPE_REF": "c11ff138871cf43d12898d79dbfa4dc952d17ca4",   # c11ff13, image_hash fb91a0019fdc
         "PATCHES_HASH": "fb91a0019fdc",
         "FLEET_PATCHES": "none"},
+    ("tensorfold", "hip141", "amd-gfx1151"): {
+        "PLATFORM": "linux/amd64", "TARGET": "hip141",
+        # ROCm TheRock 10.1.0 (HIP 7.16), the dev image TensorFold's gfx1151 Qwen4 receipt was taken on (tag 10.1.0-full).
+        "BASE": "rocm/dev-ubuntu-24.04@sha256:5ed1362ea542a928651e4c710b44024ebe98870f74159cb70f0265aec8ef0abe",
+        "TF_REPO": "https://github.com/ashhart/TensorFold.git",
+        "TF_REF": "2ff9f5c33d372bcbb832299352b75dc28153b6ff",   # v1.4.1
+        "HIP_ARCH": "gfx1151",
+        "ZIG_VERSION": "0.17.0",
+        "ZIG_PLATFORM": "x86_64-linux",
+        "ZIG_SHA256": "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026",
+        "TF_VERSION": "1.4.1",
+        "TF_ARCHIVE_PLATFORM": "linux-x86_64",
+        "TF_ARCHIVE_SHA256": "595e3f7ff9867bb5bf52b3c8ae0dd3e890a29e65a06174661b5bbc872045e5fa",
+        "FLEET_PATCHES": "none"},
     ("tensorfold", "inkling2", "nvidia-sm121"): {
         "PLATFORM": "linux/arm64", "TARGET": "inkling2",
         # The recipe's nvcr PyTorch base (its arm64 manifest 7531d90b under this index digest).

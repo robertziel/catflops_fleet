@@ -454,6 +454,22 @@
         "max_num_seqs": 8,
         "source": "measured 2026-12-04 on one GB10 of this fleet (box-a), tensorfold-inkling2:c4-dc2ca8a-1cc8894236e5-fleet.1 (TensorFold 1.3.2, images/tensorfold.yml inkling2), thinkingmachines/Inkling-2-Mini @ 7a67ae23 + incoai/Inkling-2-Mini-DFlash2 @ 4f9088ea, vision on, thinking on, fp8 KV, 8 streams at a 262,144-token window, the image's 9 GiB reserve: the engine's start line states the model at 64.37 GiB with 8 streams of 4.91 GiB each (39.28 GiB) — 25.09 GiB beside them (17.40 GiB weights, 0.59 vision, 1.52 + 8 x 0.04 drafter, the rest its workspace). Under 8 concurrent 7,215-token prompts each generating 1,500 tokens (all 200) /health memory.peak was 70,040,171,432 B = 65.23 GiB and nvidia-smi used_memory peaked at 66,827 MiB = 65.26 GiB, so 25.95 GiB beside the 39.28 GiB of streams; kept as 26.0, the peak rounded up. NOT counted: the engine's prompt cache, which it sizes at start from the memory left above its reserve (16.0 GiB on an idle box here, 0 B filled during this run) — on a shared box it takes free memory, never more than was free when it started"
       }
+    },
+    {
+      "model": "qwen4-35b-a3b-tensorfold-mlx",
+      "covers": [
+        {
+          "engine": "tensorfold",
+          "accelerator": "amd-gfx1151",
+          "tp": 1
+        }
+      ],
+      "covers_source": "the engine_memory source below names the run it was measured on",
+      "engine_memory": {
+        "gib": 29.2,
+        "max_num_seqs": 4,
+        "source": "measured 2026-12-08 on this fleet's Radeon 8060S box (124.9 GiB MemTotal), tensorfold-hip141:v1.4.1-gfx1151-fleet.1 (TensorFold v1.4.1 2ff9f5c3 native-hip, images/tensorfold.yml hip141), mlx-community/Qwen4-35B-A3B-4bit @ 8f55c017, bf16 KV (HIP takes no --kv-cache fp8), no MTP (the checkpoint has no MTP tensors), --context 131072 --parallel 4 --prompt-cache-gib 4. The engine's start line: '23.29 GiB on the device, 4 streams of 131136 positions, 3.44 GiB each' — 13.76 GiB of stream caches, which the recipe's kv_cache_memory (14 GiB, whole) states. The WHOLE engine, read as the drop of /proc/meminfo MemAvailable from the engine stopped (88.60 GiB) to its lowest under 4 concurrent 88,204-token prompts (45.68 GiB, sampled every 3 s; all 4 answered): 42.92 GiB — 13.76 of stream caches and 29.16 beside them (weights, the 10.73 GiB n-gram table paged in as prompts touch it, the 4 GiB prompt cache it filled to 4062 MiB, workspace); kept as 29.2, rounded up. The startup reserve (12.5 GiB, the image's TENSORFOLD_MEMORY_RESERVE_GIB) is not in it"
+      }
     }
   ]
 }

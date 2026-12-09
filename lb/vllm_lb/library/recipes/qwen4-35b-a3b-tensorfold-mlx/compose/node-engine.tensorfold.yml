@@ -1,0 +1,62 @@
+# deploy/standalone/node-engine.tensorfold.yml -- the node runs TensorFold (EDGE_NODE_ENGINE=tensorfold): `tensorfold
+# serve` on ONE card, the MiaAI-Lab Qwen3.8-27B recipe (github.com/MiaAI-Lab/Qwen3.8-27B-DGX-Spark-TensorFold @ c11ff13,
+# Apache-2.0: TensorFold v0.6.0 + its five patches), with the launch's figures (fleet.py TensorfoldEngine.env_lines).
+# up.sh adds this file when the launch choice's catalog `node_engine` is tensorfold. Never started on its own.
+#
+# It REPLACES node.yml's vLLM entrypoint and command; the port, the checkpoint mount (/models), the limits, the network
+# and the card are the node's. Two of the recipe's defaults are not taken: its KV pool `auto` (whatever is free: the
+# launch names the pool) and its memory reserve of 0 (unset here: the engine's own, a tenth of RAM and at least 4 GiB —
+# on unified memory running out freezes the box).
+services:
+  node:
+    environment:
+      HF_HUB_OFFLINE: "1"
+      TENSORFOLD_NO_UPDATE_CHECK: "1"
+      # The recipe's FP8 attention cache (patch 0003) and pinned pool (patch 0005): both are read by the image alone.
+      # The native engine (the inkling2 image's tensorfold-native) reads NEITHER: it sizes every stream's caches at
+      # load from --parallel x --context (no TENSORFOLD_KV_POOL_GIB among its environment names), so for it the
+      # pool below is ignored and the launch's kv_cache_memory states what the engine allocates (the recipe's source).
+      TENSORFOLD_KV_DTYPE: fp8
+      TENSORFOLD_KV_POOL_GIB: "${EDGE_NODE_KV_POOL_GIB:?set EDGE_NODE_KV_POOL_GIB in the node's env file (an --env-file of this compose)}"
+      # OPTIONAL: empty passes no flag. Images, on a checkpoint that takes them (--vision).
+      EDGE_NODE_VISION:
+      # The drafter's folder under /models, or EMPTY for a checkpoint served undrafted (its recipe's
+      # node_draft_checkpoint false: no drafter exists for it) — empty passes no flag, never `--drafter /models/`.
+      # `?` without the colon: a server file that never says (unset) is refused, so a drafted checkpoint's node can not
+      # start undrafted for a line someone forgot; only a stated empty value serves without one.
+      EDGE_NODE_DRAFT: "${EDGE_NODE_DRAFT?set EDGE_NODE_DRAFT in the node's env file: the drafter's folder, or empty for a checkpoint served undrafted}"
+      # The card's runtime (its accelerator's gpu_runtime, the node env's line): the entrypoint says it in TensorFold's
+      # --backend words — nvidia → cuda, rocm → rocm — and refuses any other, naming it.
+      EDGE_NODE_GPU_RUNTIME: "${EDGE_NODE_GPU_RUNTIME:?set EDGE_NODE_GPU_RUNTIME in the node's env file (an --env-file of this compose)}"
+    ulimits: {memlock: -1, stack: 67108864}
+    volumes:
+      # The CUDA kernels it compiles at the first start (minutes): kept, or every start pays them.
+      - tensorfold-cache:/cache
+    # A shell that adds the optional flag ONLY when its variable holds a value (a compose list cannot drop an item).
+    # `$$` is compose's escape -- the container's shell reads the variable, compose does not. A drafter is NAMED when
+    # the launch has one: `--drafter auto` finds nothing in an offline container and serves undrafted.
+    # EDGE_NODE_TF_FLAGS: the image's OWN serve defaults, baked into its ENV and word-split here (the inkling2 tree's
+    # `--thinking` default and its `--kv-cache fp8`, which its tree takes as a flag rather than the 27B image's
+    # TENSORFOLD_KV_DTYPE env). Unset or empty (the 27B image) adds nothing.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'case "$$EDGE_NODE_GPU_RUNTIME" in nvidia) b=cuda ;; rocm) b=rocm ;; *) echo "tensorfold: no TensorFold backend for gpu_runtime $$EDGE_NODE_GPU_RUNTIME" >&2; exit 1 ;; esac; exec nice -n "$$EDGE_NODE_NICE" tensorfold "$$@" --backend "$$b" $${EDGE_NODE_DRAFT:+--drafter "/models/$$EDGE_NODE_DRAFT"} $${EDGE_NODE_TF_FLAGS} $${EDGE_NODE_VISION:+--vision}'
+      - tensorfold-serve
+    command:
+      - serve
+      - "/models/${EDGE_NODE_MODEL:?set EDGE_NODE_MODEL in the node's env file (an --env-file of this compose)}"
+      - --name
+      - "${EDGE_NODE_SERVED_NAME:?set EDGE_NODE_SERVED_NAME in the node's env file (an --env-file of this compose)}"
+      - --context
+      - "${EDGE_NODE_MAX_MODEL_LEN:?set EDGE_NODE_MAX_MODEL_LEN in the node's env file (an --env-file of this compose)}"
+      - --parallel
+      - "${EDGE_NODE_MAX_NUM_SEQS:?set EDGE_NODE_MAX_NUM_SEQS in the node's env file (an --env-file of this compose)}"
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --no-update-check
+
+volumes:
+  tensorfold-cache:

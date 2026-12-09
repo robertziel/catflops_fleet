@@ -29,6 +29,16 @@
       "basis": "Input $0.50 and output $3.00, one tier (0 < tokens <= 1M). Cache read is the IMPLICIT cache's 'typically 20% of the standard input price' from the context-cache page (https://www.alibabacloud.com/help/en/model-studio/context-cache); qwen3.8-27b is not among the models that page lists as exceptions to it. The pricing table itself says only that a 'context caching discount' applies, with no number.",
       "excludes": "the explicit cache's creation charge (125%) — vLLM's prefix cache is automatic, the implicit cache's analogue.",
       "tokenizer": "token counts here ARE this model's own tokenizer's."
+    },
+    "alibaba-qwen4-35b-a3b-sg": {
+      "vendor": "Alibaba Cloud Model Studio · Singapore (International)",
+      "label": "Qwen4-35B-A3B",
+      "usd_per_mtok": {"input": 0.06, "output": 0.36, "cache_read": 0.003},
+      "as_of": "2026-12-09",
+      "source": "https://www.alibabacloud.com/help/en/model-studio/qwen4-35b-a3b",
+      "basis": "The model's own page, Singapore (Deployment scope: International), Price (USD): Input 0.06, Output 0.36, Input (cache hit) 0.003 per 1M tokens, one flat rate (no context-length tiers); the page's 'Last Updated: Dec 04, 2026', read 2026-12-09. List prices, excluding limited-time promotions.",
+      "excludes": "the explicit cache's creation charges (5m $0.075, 1h $0.12) — the engine's prompt cache is automatic, the implicit cache's analogue; the half-price batch rate.",
+      "tokenizer": "token counts here ARE this model's own tokenizer's (the MLX quant keeps Qwen/Qwen4-35B-A3B's tokenizer)."
     }
   },
   "references": ["anthropic-claude-opus-5-5"],
@@ -38,6 +48,7 @@
     "qwen3.8-27b-nvfp4": "alibaba-qwen3.8-27b-sg",
     "qwen3.8-27b-tensorfold-nvfp4": "alibaba-qwen3.8-27b-sg",
     "qwen3.8-27b-tensorfold-mlx": "alibaba-qwen3.8-27b-sg",
+    "qwen4-35b-a3b-tensorfold-mlx": "alibaba-qwen4-35b-a3b-sg",
     "inkling-2-mini-tensorfold-nvfp4": {"unpriced": "Inkling 2 Mini (Thinking Machines' open-weights looped MoE, thinkingmachines/Inkling-2-Mini) is on no vendor's published API price list (read 2026-11-30): it is run only on this fleet, so there is no hosted price to compare its tokens to, and none is substituted."},
     "qwen3.8-27b-dflash2": "alibaba-qwen3.8-27b-sg",
     "qwen3.8-27b-sglang-dflash2": "alibaba-qwen3.8-27b-sg",

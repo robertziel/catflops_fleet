@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -159,10 +160,10 @@ class TensorFoldImage(unittest.TestCase):
         self.assertIn('.filters = &.{ "fleet late system:", "deferred tools:" }', diff)
 
     def test_the_builds_refuse_gits_ext_transport(self):
-        """A repo or submodule URL like `ext::sh -c …` makes git exec an arbitrary helper at build time. Both
+        """A repo or submodule URL like `ext::sh -c …` makes git exec an arbitrary helper at build time. All three
         stages that dial git refuse the ext transport — every URL here is https, so nothing legitimate needs it."""
         dockerfile = (IMAGE / "Dockerfile").read_text()
-        self.assertEqual(dockerfile.count("GIT_CONFIG_VALUE_0=never"), 2)   # the native and inkling fetch stages
+        self.assertEqual(dockerfile.count("GIT_CONFIG_VALUE_0=never"), 3)   # the native, inkling and hip141 fetch stages
         self.assertIn("GIT_CONFIG_KEY_0=protocol.ext.allow", dockerfile)
 
     def test_the_inkling2_image_carries_its_own_serve_dialect_for_the_node(self):
@@ -219,6 +220,39 @@ class TensorFoldImage(unittest.TestCase):
         r = subprocess.run(["bash", "deploy/images/image-tag.sh", "tensorfold", "mia27b", "nvidia-sm121", "linux/arm64"],
                            cwd=REPO, capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "tensorfold-mia27b:v0.6.0-fb91a0019fdc-fleet.1"))
+
+    def test_the_hip141_build_checks_every_download_against_its_pin(self):
+        """The HIP build fetches three things over the network — Zig, the TensorFold tree, the release archive (for
+        libtfgrammar) — and holds each to the pin before it is used: the tarball's sha256, the commit itself, the
+        archive's sha256 and then the archive's own SHA256SUMS."""
+        run = " ".join(stages(IMAGE / "Dockerfile")["hip141_build"])
+        self.assertIn('echo "${ZIG_SHA256} /tmp/zig.tar.xz" | sha256sum -c -', run)
+        self.assertIn('test "$(git rev-parse HEAD)" = "${TF_REF}"', run)
+        self.assertIn('echo "${TF_ARCHIVE_SHA256} /tmp/$a" | sha256sum -c -', run)
+        self.assertIn("sha256sum --quiet -c SHA256SUMS", run)
+        self.assertIn('-Dhip-arch="${HIP_ARCH}"', run)
+
+    def test_the_hip141_image_finds_the_rocm_runtime_and_keeps_what_the_fleet_counts(self):
+        """The engine dlopens libamdhip64.so by bare name and the ROCm base puts /opt/rocm/lib on no loader path: without
+        LD_LIBRARY_PATH every start refuses 'HIP device 0 is not a GPU this engine supports' (2026-12-08). The reserve it
+        keeps free is the image matrix's startup_reserve (the fleet's fit holds it beside the pool), and the prompt cache
+        it may fill is the one the measurement counted — each stated once, here, and read back where it is counted."""
+        image = " ".join(stages(IMAGE / "Dockerfile")["hip141"])
+        self.assertRegex(image, r"\bLD_LIBRARY_PATH=/opt/rocm/lib\s")
+        reserve = re.search(r"TENSORFOLD_MEMORY_RESERVE_GIB=(\S+)", image).group(1)
+        matrix = (REPO / "lb/vllm_lb/library/images/tensorfold.yml").read_text()
+        hip = next(ln for ln in matrix.splitlines() if ln.startswith("  hip141: {"))
+        self.assertEqual(re.search(r"startup_reserve: \{value: ([^,]+),", hip).group(1), reserve)
+        cache = re.search(r'EDGE_NODE_TF_FLAGS="--prompt-cache-gib (\d+)"', image).group(1)
+        measured = json.loads((REPO / "lb/vllm_lb/library/measurements.json").read_text())["measurements"]
+        source = next(m for m in measured if m["model"] == "qwen4-35b-a3b-tensorfold-mlx")["engine_memory"]["source"]
+        self.assertIn(f"--prompt-cache-gib {cache}", source)
+        self.assertIn(f"the {cache} GiB prompt cache", source)
+
+    def test_the_hip141_tag_is_the_image_matrixs_hip141_build(self):
+        r = subprocess.run(["bash", "deploy/images/image-tag.sh", "tensorfold", "hip141", "amd-gfx1151", "linux/amd64"],
+                           cwd=REPO, capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "tensorfold-hip141:v1.4.1-gfx1151-fleet.1"))
 
     def test_it_takes_no_default_box_list(self):
         with tempfile.TemporaryDirectory() as tmp:

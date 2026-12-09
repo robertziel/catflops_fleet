@@ -55,7 +55,7 @@ The sections (`questions.yml` `sections`, in asking order):
 | section | asks | n |
 |---|---|---|
 | `shape` | gateway in front of existing servers / one-box standalone / two-box TP pair / a mix; where the gateway runs | 2 |
-| `machines` | each machine: name, roles, hostname, label, CPU platform, address (where a server headed there is dialled), SSH login, its recipe model and image stores, a node's container limits and crash guard, RAM bounds | 18 |
+| `machines` | each machine: name, roles, hostname, label, CPU platform, address (where a server headed there is dialled), SSH login, its recipe model and image stores, a node's container limits and crash guard, its ROCm group ids, RAM bounds | 20 |
 | `cards` | every GPU by index: its hardware type from `lb/vllm_lb/hardware/types/`, and whether it serves (its accelerator is the type's: shown, not asked) | 1 |
 | `accel` | a kernel target the library lacks: the accelerator sub-wizard (arch, GPU runtime, platforms, precisions, quant formats, each sourced) | 7 |
 | `hwtype` | a card the library lacks: the hardware-type sub-wizard (its accelerator, every figure with its source) | 15 |
