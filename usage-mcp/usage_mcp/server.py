@@ -20,6 +20,7 @@ from mcp.types import ToolAnnotations
 from . import catalog as catalog_mod
 from . import caveats, inventory, live, perf, swarm
 from .readonly import ReadOnlyViolation, Sources, SourceUnavailable
+from . import __version__
 
 INSTRUCTIONS = """\
 Read-only usage data for the local two-box vLLM/SGLang gateway behind http://127.0.0.1:8010.
@@ -70,7 +71,7 @@ def build(src: Sources | None = None) -> MCPServer:
     server = MCPServer(
         name="fleet-usage",
         title="Fleet usage (read-only)",
-        version="1.0.0-beta.2",
+        version=__version__,
         instructions=INSTRUCTIONS,
         warn_on_duplicate_tools=True,
     )
