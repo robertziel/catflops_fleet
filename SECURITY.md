@@ -11,3 +11,9 @@ answers only to the Host names it is really reached by (its loopback names plus 
 an origin outside them; state-changing endpoints accept JSON only (no cross-site simple request reaches
 them); the power panel fails closed when unconfigured; nothing ships a credential, a key or a default
 secret.
+
+## Supported versions
+
+| version | supported |
+|---|---|
+| 0.1.x | yes |

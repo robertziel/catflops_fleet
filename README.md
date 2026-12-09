@@ -9,7 +9,7 @@
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](#quickstart)
 [![Docker](https://img.shields.io/badge/docker-compose%20v2-2496ED.svg)](#quickstart)
-[![Status: beta](https://img.shields.io/badge/status-1.0.0--beta-orange.svg)](CHANGELOG.md)
+[![Version: 0.1.0](https://img.shields.io/badge/version-0.1.0-orange.svg)](CHANGELOG.md)
 [![Agent friendly](https://img.shields.io/badge/🤖%20agent-friendly-8A2BE2.svg)](#set-it-up-with-an-agent)
 
 [Quickstart](#quickstart) · [How it works](#how-it-works) · [Docs](#documentation) · [License](#license)
@@ -28,8 +28,8 @@ web search itself. **This repository runs no inference engine**: it routes to th
 > request came through your proxy, not a sign-in. Everything binds `127.0.0.1` for that reason. Before any other machine can reach it, put your own authenticating reverse proxy in front
 > ([Security model](#security-model--read-before-you-expose-anything)).
 
-> **Beta.** One fleet runs every service here in production daily, but the configuration surface (the fleet
-> YAML, the hardware types, the per-service `.env` files) is still settling and may change between beta releases.
+> **0.x.** One fleet runs every service here in production daily, but the configuration surface (the fleet
+> YAML, the hardware types, the per-service `.env` files) is still settling and may change between minor versions.
 
 - **One endpoint, two APIs.** Anthropic and OpenAI wire formats, streaming, tool use, server tools.
 - **A fleet is YAML, not code.** Boxes, cards, clusters and who controls them live in one gitignored file;
