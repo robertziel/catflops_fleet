@@ -246,7 +246,9 @@ def writes_retired(key: str, retired: set[str]) -> bool:
 
 
 #: The loader's files: fleet.py, and the modules it hands a whole block to (`health:` → health.py `parse_policy`).
-FLEET_LOADERS = ("lb/vllm_lb/fleet.py", "lb/vllm_lb/health.py")
+#: …and the hardware library's facts, where the loader takes each card runtime's `gpu_groups` keys from
+#: (facts.RUNTIME_GROUPS: a box's {video, render}).
+FLEET_LOADERS = ("lb/vllm_lb/fleet.py", "lb/vllm_lb/health.py", "lb/vllm_lb/hardware/facts.py")
 
 
 def fleet_keys(repo: Path) -> set[str]:

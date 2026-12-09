@@ -16,6 +16,10 @@ from typing import Any
 
 #: How a container may attach a GPU — each the name of a node compose override (deploy/standalone/node-gpu.<rt>.yml).
 GPU_RUNTIMES = ("nvidia", "rocm")
+#: The host groups each runtime attaches a card's device files through, joined by a node container BY NUMBER (the
+#: fleet's box `gpu_groups`): its override's group_add reads exactly these as EDGE_NODE_<GROUP>_GID (tests pin the two
+#: alike). NVIDIA's device reservation needs none; ROCm's /dev/kfd and /dev/dri are the video and render groups'.
+RUNTIME_GROUPS: dict[str, tuple[str, ...]] = {"nvidia": (), "rocm": ("video", "render")}
 #: The CPU platforms an image is built for — the fleet's `platform`, a type's `host_platform` and an accelerator's
 #: `platforms` speak these.
 PLATFORMS = ("linux/amd64", "linux/arm64")

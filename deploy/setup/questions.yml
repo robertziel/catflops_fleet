@@ -293,6 +293,30 @@ questions:
     max: 65535
     validate: "a TCP port at or above the first, free on this box's api_address"
     writes: ["lb/fleet/fleet.yml boxes.<box>.node_ports.last"]
+  - id: box.gpu_groups_video
+    section: machines
+    per: box
+    required: false
+    ask: "OPTIONAL — the numeric id of this box's video group, when a one-box recipe server will run here on a ROCm card (an AMD GPU). Leave unanswered on an NVIDIA box or one that runs no recipe server."
+    why: "a ROCm node container reaches the card's /dev/kfd and /dev/dri as the host's video and render groups, joined by number"
+    kind: number
+    integer: true
+    min: 0
+    validate: "the video group's id on this box"
+    probe: "getent group video   # on that machine"
+    writes: ["lb/fleet/fleet.yml boxes.<box>.gpu_groups.video"]
+  - id: box.gpu_groups_render
+    section: machines
+    per: box
+    when: "box.gpu_groups_video"
+    ask: "The numeric id of this box's render group (the other group a ROCm card's device files belong to)."
+    why: "a ROCm node container joins the render group by number too"
+    kind: number
+    integer: true
+    min: 0
+    validate: "the render group's id on this box"
+    probe: "getent group render   # on that machine"
+    writes: ["lb/fleet/fleet.yml boxes.<box>.gpu_groups.render"]
   - id: box.ssh
     section: machines
     per: box

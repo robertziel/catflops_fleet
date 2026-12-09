@@ -714,15 +714,22 @@ def _check_target(recipe: Recipe, target: Target, row, measured, served_by) -> N
             if link not in (fact.value or ()):
                 raise ValueError(f"{w}: link {link} — {who} has not run two boxes over it (its links: "
                                  f"{', '.join(fact.value) if fact.value else 'none'}; {fact.source})")
-    # 6. THE WEIGHTS FIT the target's memory: the type's nameplate GB, read as decimal GB (the smaller reading).
+    # 6. THE WEIGHTS FIT the target's memory: EVERY figure the type states for it bounds them — its nameplate GB, read as
+    # decimal GB (the smaller reading), and the pool its GPU was measured to see (visible_gib, GiB). A unified type
+    # whose memory is the box's states no nameplate (radeon8060s) but its measured pool; a type stating neither is
+    # refused. Both are the same memory read two ways, so a weight past either does not fit.
     size = row.get("size_gib")
-    if not hw.memory_gb.known:
-        raise ValueError(f"{w}: hardware type {target.type} states no memory_gb ({hw.memory_gb.source}), so the "
-                         f"weights cannot be held to it")
-    capacity = hw.memory_gb.value * 1e9 / 2 ** 30 * target.boxes * target.cards_per_box
+    per_card = [(hw.memory_gb.value * 1e9 / 2 ** 30, f"memory_gb {hw.memory_gb.value} GB")] if hw.memory_gb.known else []
+    if hw.visible_gib.known:
+        per_card.append((float(hw.visible_gib.value), f"visible_gib {hw.visible_gib.value:g} GiB"))
+    if not per_card:
+        raise ValueError(f"{w}: hardware type {target.type} states no memory_gb ({hw.memory_gb.source}) and no "
+                         f"visible_gib ({hw.visible_gib.source}), so the weights cannot be held to it")
+    each, said = min(per_card)
+    capacity = each * target.boxes * target.cards_per_box
     if isinstance(size, (int, float)) and size > capacity:
         raise ValueError(f"{w}: {recipe.model}'s weights are {size} GiB, more than the {capacity:.1f} GiB of "
-                         f"{target.boxes} × {target.cards_per_box} {hw.name} ({hw.memory_gb.value} GB each)")
+                         f"{target.boxes} × {target.cards_per_box} {hw.name} ({said} each)")
     if target.boxes > 1 and "ssh" not in hw.controls:
         raise ValueError(f"{w}: two boxes start under control ssh, which hardware type {target.type} has not been "
                          f"proven on (its controls: {', '.join(hw.controls) or 'none'})")

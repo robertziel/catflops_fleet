@@ -130,8 +130,9 @@ servers:                            # every engine: TP is the serving cards of i
   #     target: 2x-gb10
   # One box (a one-box target) is a local node the GATEWAY starts over the box's ssh: control local, its launch,
   # protocols and url derived too. Its box names ssh, api_address, node_limits, storage and `node_ports: {first, last}`
-  # (ports free on its api_address, outside its group's api_port); the entry states its own `port` in that range (the
-  # board's drop writes the lowest free one), and its url is the box's api_address on that port:
+  # (ports free on its api_address, outside its group's api_port) — and, for a ROCm card, `gpu_groups: {video, render}`
+  # (the host's group ids its node joins: getent group video / render); the entry states its own `port` in that range
+  # (the board's drop writes the lowest free one), and its url is the box's api_address on that port:
   #   qwen27b-tf:
   #     load_balancer: chat
   #     control: local
@@ -160,6 +161,7 @@ checkpoints:
   qwen3.8-27b-tensorfold-nvfp4: {path: Qwen3.8-27B-NVFP4, uncensored: Qwen3.8-27B-NVFP4_uncensored, draft: Qwen3.8-27B-DFlash2}
   qwen3.8-27b-tensorfold-mlx: {path: Qwen3.8-27B-MLX-4bit, draft: Qwen3.8-27B-DFlash2}
   inkling-2-mini-tensorfold-nvfp4: {path: Inkling-2-Mini, uncensored: Inkling-2-Mini-Derisked, draft: Inkling-2-Mini-DFlash2}
+  qwen4-35b-a3b-tensorfold-mlx: {path: Qwen4-35B-A3B-MLX-4bit}
   qwen3.8-27b-nvidia-nvfp4: {path: Qwen3.8-27B-NVFP4, uncensored: Qwen3.8-27B-NVFP4_uncensored}
   qwen3.8-27b-nvfp4: {path: base.qwen3.8-dense-nvfp4-vllm}
   qwen3.8-27b-dflash2: {path: dflash2-27b-tp2/Qwen3.8-27B-NVFP4-bf16head, draft: dflash2-27b-tp2/Qwen3.8-27B-DFlash2}

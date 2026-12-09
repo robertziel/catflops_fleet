@@ -105,6 +105,31 @@ def test_its_url_is_its_boxs_api_address_on_its_own_port_never_the_pairs(library
     assert fleet.servers["pair"].url == "http://192.0.2.10:8100", "the pair's head rank keeps its group's api_port"
 
 
+def test_a_host_applier_node_may_share_the_box_whose_ssh_only_a_local_recipe_server_uses(library):
+    """A gateway's own box (2026-12-09): a host-applier node (control local, its launch inline: the board's GUI model)
+    and a one-box recipe server the gateway starts over that box's ssh. The recipe server USES the ssh, so the box's
+    ssh is not refused as one "nothing would use" — no pair rank needs to be there for it."""
+    from tests.fleet_files import REFERENCE_CHECKPOINTS
+    applier = ("  speech:\n    load_balancer: transcription\n    control: local\n"
+               "    protocols: [openai_transcriptions]\n    model: parakeet-tdt-0.6b-v3\n"
+               "    url: http://192.0.2.10:18000\n    launch:\n      image: sha256:" + "2" * 64 + "\n"
+               "      max_model_len: 1\n      max_num_seqs: 4\n      gpu_memory_utilization: 0.08\n"
+               "      choices: [parakeet-tdt-0.6b-v3]\n    reserve: false\n    boxes: [node-1]\n")
+    pairless = text().replace("  pair:\n    load_balancer: chat\n    control: ssh\n    max_num_batched_tokens: 8192\n"
+                              "    boxes: [node-1, node-2]\n", "") \
+        .replace("[[pair, node-2-classic]]", "[[node-2-classic]]").replace("  node-2-classic:", applier + "  node-2-classic:")
+    pairless += "  transcription: {port: none, task: transcription, default: true, names: [], loose: [speech]}\n"
+    if "\ncheckpoints:" not in pairless:
+        pairless += REFERENCE_CHECKPOINTS
+    f = parse_fleet(pairless, "fleet.yml")
+    assert (f.servers["tf"].recipe, f.servers["speech"].control, f.boxes["node-1"].ssh) == \
+        (TF27, "local", "operator@192.0.2.10")
+    # ...and without the recipe server, nothing uses node-1's ssh: still refused, naming it
+    with pytest.raises(ValueError, match="node-1.*nothing would use it"):
+        cut = pairless.split("  tf:\n", 1)
+        parse_fleet(cut[0] + "  speech:" + cut[1].split("  speech:", 1)[1], "fleet.yml")
+
+
 def test_a_local_recipe_server_states_its_port(library):
     with pytest.raises(ValueError) as e:
         parsed(port="")

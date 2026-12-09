@@ -473,6 +473,69 @@
       }
     },
     {
+      "id": "qwen4-35b-a3b-tensorfold-mlx",
+      "label": "Qwen4 35B-A3B MLX 4-bit · TensorFold HIP (one box)",
+      "served_name": "Qwen/Qwen4-35B-A3B",
+      "family": "Qwen4 35B-A3B",
+      "sources": {
+        "weights": {
+          "hub": "huggingface",
+          "repo": "mlx-community/Qwen4-35B-A3B-4bit",
+          "revision": "8f55c0174eea7d6ee46ccaefdc1b59b219800209",
+          "gated": false
+        },
+        "draft": null,
+        "variants": {},
+        "notes": {
+          "draft": "no separate drafter checkpoint, and no MTP head in the weights: the checkpoint holds no MTP tensors (TensorFold v1.4.1 HIP: 'config declares MTP layers, but index has no HIP-supported MTP tensors; serving without MTP drafting', 2026-12-08)"
+        },
+        "licenses": {
+          "weights": {
+            "value": "apache-2.0",
+            "source": "the model card of mlx-community/Qwen4-35B-A3B-4bit at 8f55c0174eea — read 2026-12-08 off the Hugging Face API (cardData.license; base_model Qwen/Qwen4-35B-A3B)"
+          }
+        }
+      },
+      "size_gib": 30.0,
+      "quant_method": {
+        "value": null,
+        "source": "MLX's own `quantization` (affine 4-bit, groups of 64), which only TensorFold reads — no vLLM method, so none"
+      },
+      "quant_format": {
+        "value": "mlx",
+        "source": "mlx-community/Qwen4-35B-A3B-4bit's config.json (sha256 437067504388, read 2026-12-08 where it is staged): quantization {group_size 64, bits 4, mode affine}"
+      },
+      "format": {
+        "value": "hf",
+        "source": "a Hugging Face folder whose config.json names its architectures"
+      },
+      "architectures": {
+        "value": [
+          "Qwen4MoeForConditionalGeneration"
+        ],
+        "source": "mlx-community/Qwen4-35B-A3B-4bit's config.json (sha256 437067504388, read 2026-12-08 where it is staged): architectures [Qwen4MoeForConditionalGeneration], model_type qwen4_moe. Its source rev 8f55c0174eea IS the staged copy: the staged config.json and model.safetensors.index.json equal that revision's git blob ids, and its 7 safetensors shards and tokenizer.json that revision's LFS sha256 (the Hugging Face API tree at 8f55c017, compared 2026-12-08)"
+      },
+      "vision": {
+        "value": false,
+        "source": "the checkpoint carries a 0.83 GiB vision tower, but it was served text-only (no --vision) on TensorFold v1.4.1 native-hip, 2026-12-08: /v1/models answered vision false, pictures false. Vision on HIP is not established"
+      },
+      "chat": {
+        "value": true,
+        "source": "served 2026-12-08 on TensorFold v1.4.1 native-hip (library/images/tensorfold.yml hip141) on this fleet's AMD iGPU box: /v1/chat/completions and /v1/messages answered, including a tool call and its tool_result turn"
+      },
+      "task": {
+        "value": "chat",
+        "source": "a generative LLM checkpoint served through the engine's OpenAI chat and Anthropic Messages APIs; it takes no audio upload"
+      },
+      "limits": {
+        "max_model_len": 262144,
+        "max_num_seqs": [
+          1,
+          4
+        ]
+      }
+    },
+    {
       "id": "inkling-2-mini-tensorfold-nvfp4",
       "label": "Inkling 2 Mini NVFP4 · TensorFold (one box) · DFlash2",
       "served_name": "thinkingmachines/Inkling-2-Mini",

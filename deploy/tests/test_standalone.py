@@ -134,13 +134,15 @@ if not CHAT:
 #: node-env renders them for its launch alone.
 VLLM_ONLY = {"EDGE_NODE_SERVED_NAME": "some-model", "EDGE_NODE_MAX_MODEL_LEN": "131072", "EDGE_NODE_GPU_MEM_UTIL": "0.90"}
 #: What only TensorFold's node reads (node-engine.tensorfold.yml, `${VAR:?}` there), documented commented out likewise.
-TENSORFOLD_ONLY = {"EDGE_NODE_KV_POOL_GIB": "60", "EDGE_NODE_DRAFT": "Some-Drafter"}
+TENSORFOLD_ONLY = {"EDGE_NODE_KV_POOL_GIB": "60"}
+#: A drafter folder a TensorFold launch may name (EDGE_NODE_DRAFT, OPTIONAL: empty for an undrafted checkpoint).
+DRAFT = "Some-Drafter"
 
 #: What a server file MAY leave out (.env.example names each commented out): the node's prefill chunk, absent = vLLM's
 #: own default. The fleet's renderer names the same (lb/vllm_lb/fleet.py OPTIONAL_NODE_ENV).
 OPTIONAL = {"EDGE_NODE_MAX_NUM_BATCHED_TOKENS", "EDGE_NODE_KV_CACHE_MEMORY", "EDGE_NODE_KV_OFFLOAD_RAM_GIB",
             "EDGE_NODE_REASONING_PARSER", "EDGE_NODE_KV_CACHE_DTYPE", "EDGE_NODE_TOOL_CALL_PARSER",
-            "EDGE_NODE_MAX_QUEUE", "EDGE_NODE_COMPUTE_TYPE", "EDGE_NODE_VISION"}
+            "EDGE_NODE_MAX_QUEUE", "EDGE_NODE_COMPUTE_TYPE", "EDGE_NODE_VISION", "EDGE_NODE_DRAFT"}
 #: Host wiring of a node-only server file whose node runs on ANOTHER box's docker (up.sh, the applier): never rendered.
 REMOTE_ONLY = {"EDGE_NODE_DOCKER_HOST"}
 #: What only a server file the GATEWAY writes names (a one-box recipe server, lb/vllm_lb/node_remote.py): its LB is on
@@ -218,7 +220,9 @@ class StandaloneVariables(unittest.TestCase):
             for var, rest in _vars(text):
                 if var == "HOME":
                     continue
-                self.assertTrue(rest.startswith(":?"), f"{name}: ${{{var}{rest}}} must be :? (no default)")
+                # `:?` refuses unset or empty; `?` refuses unset and lets a server file STATE an empty value (the
+                # drafter: empty = a checkpoint served undrafted). Both have no default — a `:-`/`-` default never passes.
+                self.assertTrue(rest.startswith((":?", "?")), f"{name}: ${{{var}{rest}}} must be :? or ? (no default)")
 
     def test_every_variable_used_is_documented(self):
         example = _documented()
@@ -723,6 +727,15 @@ def _node_argv(tc: unittest.TestCase, name: str, program: str, extra: dict[str, 
     """Run engine override `name`'s node for real — its entrypoint and command, a `program` on PATH that prints what it
     was given — with the container's env as compose hands it (the niceness, and `extra`)."""
     import json
+    r = _node_run(tc, name, program, extra)
+    tc.assertEqual(r.returncode, 0, r.stderr)
+    return json.loads(r.stdout)
+
+
+def _node_run(tc: unittest.TestCase, name: str, program: str, extra: dict[str, str]) -> subprocess.CompletedProcess:
+    """`_node_argv`'s run, returned as it ended (a refusing entrypoint's exit code and stderr). The container's env is
+    compose's: every `${VAR:?}` its `environment:` names, from the server file (GOOD and the engines' own), under
+    `extra`."""
     node = (SA / name).read_text().split("\n  node:", 1)[1]
     entry = re.search(r"\n    entrypoint:\n((?:      - .*\n)+)", node)
     tc.assertIsNotNone(entry, "the node declares its entrypoint")
@@ -737,10 +750,11 @@ def _node_argv(tc: unittest.TestCase, name: str, program: str, extra: dict[str, 
     fake = tmp / program
     fake.write_text(f"#!{sys.executable}\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n")
     fake.chmod(0o755)
-    env = {"PATH": f"{tmp}:/usr/bin:/bin", "EDGE_NODE_NICE": GOOD["EDGE_NODE_NICE"], **extra}
-    r = subprocess.run([*items, *args], env=env, capture_output=True, text=True, timeout=30)
-    tc.assertEqual(r.returncode, 0, r.stderr)
-    return json.loads(r.stdout)
+    server = {**GOOD, **VLLM_ONLY, **TENSORFOLD_ONLY}
+    environment = {m.group(1): server[m.group(1)]
+                   for m in re.finditer(r'\n      (EDGE_NODE_\w+): "\$\{\1:\?', node) if m.group(1) in server}
+    env = {"PATH": f"{tmp}:/usr/bin:/bin", "EDGE_NODE_NICE": GOOD["EDGE_NODE_NICE"], **environment, **extra}
+    return subprocess.run([*items, *args], env=env, capture_output=True, text=True, timeout=30)
 
 
 class StandaloneSglangNode(unittest.TestCase):
@@ -792,13 +806,37 @@ class StandaloneTensorfoldNode(unittest.TestCase):
     """node-engine.tensorfold.yml: `tensorfold serve` with the node's figures, its drafter named and its pool pinned."""
 
     def test_the_node_serves_with_its_figures_and_a_named_drafter(self):
-        argv = _node_argv(self, "node-engine.tensorfold.yml", "tensorfold", {})
+        argv = _node_argv(self, "node-engine.tensorfold.yml", "tensorfold", {"EDGE_NODE_DRAFT": DRAFT})
         self.assertEqual(argv[:2], ["serve", f"/models/{GOOD['EDGE_NODE_MODEL']}"])
-        for flag, value in (("--drafter", f"/models/{TENSORFOLD_ONLY['EDGE_NODE_DRAFT']}"),
+        for flag, value in (("--drafter", f"/models/{DRAFT}"),
                             ("--name", VLLM_ONLY["EDGE_NODE_SERVED_NAME"]),
                             ("--context", VLLM_ONLY["EDGE_NODE_MAX_MODEL_LEN"]),
                             ("--parallel", GOOD["EDGE_NODE_MAX_NUM_SEQS"]), ("--host", "0.0.0.0"), ("--port", "8000")):
             self.assertEqual(argv[argv.index(flag) + 1], value, flag)
+
+    def test_the_backend_is_the_cards_runtime_in_tensorfolds_words(self):
+        # The card's runtime (EDGE_NODE_GPU_RUNTIME, its accelerator's gpu_runtime) in TensorFold's --backend
+        # vocabulary: an NVIDIA card serves on cuda, an AMD ROCm card on rocm — and a runtime TensorFold has no word for
+        # is refused, never served on a backend picked for it.
+        for runtime, backend in (("nvidia", "cuda"), ("rocm", "rocm")):
+            argv = _node_argv(self, "node-engine.tensorfold.yml", "tensorfold", {"EDGE_NODE_GPU_RUNTIME": runtime})
+            self.assertEqual((argv.count("--backend"), argv[argv.index("--backend") + 1]), (1, backend), runtime)
+        r = _node_run(self, "node-engine.tensorfold.yml", "tensorfold", {"EDGE_NODE_GPU_RUNTIME": "metal"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("metal", r.stderr)
+        code = "\n".join(_code(SA / "node-engine.tensorfold.yml"))
+        self.assertIn("EDGE_NODE_GPU_RUNTIME: \"${EDGE_NODE_GPU_RUNTIME:?", code)
+
+    def test_a_drafter_only_when_the_launch_names_one(self):
+        # A checkpoint with no drafter (Qwen4-35B-A3B's MLX 4-bit has no MTP head and no DFlash2 sibling) serves
+        # undrafted: an empty EDGE_NODE_DRAFT passes no --drafter, never `--drafter /models/`.
+        argv = _node_argv(self, "node-engine.tensorfold.yml", "tensorfold", {"EDGE_NODE_DRAFT": ""})
+        self.assertNotIn("--drafter", argv)
+        self.assertNotIn("/models/", argv[2:])
+        # ...but only when the server file SAYS so: unset is refused by compose (`${VAR?}`: set, empty allowed), so a
+        # drafted checkpoint's node never starts undrafted for a forgotten line.
+        code = "\n".join(_code(SA / "node-engine.tensorfold.yml"))
+        self.assertIn('EDGE_NODE_DRAFT: "${EDGE_NODE_DRAFT?set ', code)
 
     def test_images_only_when_the_checkpoint_takes_them(self):
         for unset in ({}, {"EDGE_NODE_VISION": ""}):

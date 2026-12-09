@@ -189,6 +189,70 @@ ARG PATCHES_HASH
 RUN : "${FLEET_PATCHES:?}" "${PATCHES_HASH:?}"
 LABEL tf.fleet.patches=${FLEET_PATCHES} tf.patches=${PATCHES_HASH} tf.kernels=embedded
 
+# ── THE HIP141 BUILD ───────────────────────────────────────────────────────────────────────────────
+# TensorFold v1.4.1 (the upstream tag, no recipe and no fleet patches: 0013/0014 are the flash-next tree's, and this
+# tree's own /v1/messages and /metrics are upstream's) built as `native-hip` for ONE AMD arch (HIP_ARCH) over a ROCm
+# dev base. The signed release archives are CUDA-only (their RUNTIME.md: "built-in CUDA kernels"), so the HIP server is
+# compiled here, with upstream's own build line (docs/recipes/qwen3.8-flash-next.md "Native HIP on a Strix Halo iGPU").
+# libtfgrammar (structured output, required tool calls) is the SAME version's release archive's lib/, held to the
+# archive's sha256 (TF_ARCHIVE_SHA256) and its files to the archive's own SHA256SUMS — the build line makes no grammar.
+FROM ${BASE} AS hip141_build
+ENV GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.ext.allow GIT_CONFIG_VALUE_0=never
+# The ROCm dev base ships no git (`git: not found`, 2026-12-08); the build stage only.
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
+ARG ZIG_VERSION
+ARG ZIG_PLATFORM
+ARG ZIG_SHA256
+RUN : "${ZIG_VERSION:?}" "${ZIG_PLATFORM:?}" "${ZIG_SHA256:?}" && \
+    curl -fsSL -o /tmp/zig.tar.xz "https://ziglang.org/download/${ZIG_VERSION}/zig-${ZIG_PLATFORM}-${ZIG_VERSION}.tar.xz" && \
+    echo "${ZIG_SHA256}  /tmp/zig.tar.xz" | sha256sum -c - && \
+    mkdir -p /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1 && rm /tmp/zig.tar.xz
+ARG TF_REPO
+ARG TF_REF
+RUN : "${TF_REPO:?}" "${TF_REF:?}" && \
+    git init -q /tensorfold && cd /tensorfold && git remote add origin "${TF_REPO}" && \
+    git fetch -q --depth 1 origin "${TF_REF}" && git checkout -q --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = "${TF_REF}"
+ARG HIP_ARCH
+RUN : "${HIP_ARCH:?}" && cd /tensorfold && \
+    /opt/zig/zig build native-hip -Dhip=true -Dhip-arch="${HIP_ARCH}" -Dhipcc=/opt/rocm/bin/hipcc -Doptimize=ReleaseFast \
+      -j"$(nproc)" && \
+    test -x zig-out/native-hip/bin/tensorfold-native && \
+    mkdir -p /opt/tf-hip/bin /opt/tf-hip/lib /opt/tf-hip/share/doc/tensorfold && \
+    cp zig-out/native-hip/bin/tensorfold-native /opt/tf-hip/bin/ && \
+    for f in LICENSE LICENSES NOTICE THIRD_PARTY_NOTICES.md; do cp -a "$f" /opt/tf-hip/share/doc/tensorfold/ || exit 1; done
+ARG TF_VERSION
+ARG TF_ARCHIVE_PLATFORM
+ARG TF_ARCHIVE_SHA256
+RUN : "${TF_VERSION:?}" "${TF_ARCHIVE_PLATFORM:?}" "${TF_ARCHIVE_SHA256:?}" && \
+    a="tensorfold-${TF_VERSION}-${TF_ARCHIVE_PLATFORM}.tar.gz" && \
+    curl -fsSL -o "/tmp/$a" "https://github.com/ashhart/TensorFold/releases/download/v${TF_VERSION}/$a" && \
+    echo "${TF_ARCHIVE_SHA256}  /tmp/$a" | sha256sum -c - && \
+    mkdir /tmp/rel && tar -xzf "/tmp/$a" -C /tmp/rel --strip-components=1 && \
+    cd /tmp/rel && sha256sum --quiet -c SHA256SUMS && \
+    cp lib/libtfgrammar.so /opt/tf-hip/lib/ && rm -rf /tmp/rel "/tmp/$a"
+
+FROM ${BASE} AS hip141
+COPY --from=hip141_build /opt/tf-hip /opt/tensorfold/native
+RUN ln -s /opt/tensorfold/native/bin/tensorfold-native /usr/local/bin/tensorfold-native && \
+    ln -s /opt/tensorfold/native/bin/tensorfold-native /usr/local/bin/tensorfold
+# The engine dlopens "libamdhip64.so" by bare name (zig/src/hip/runtime.zig), and the ROCm dev base puts /opt/rocm/lib
+# on no loader path: without this every start refuses "HIP device 0 is not a GPU this engine supports" (2026-12-08).
+# EDGE_NODE_TF_FLAGS, the image's own serve defaults (the node's entrypoint word-splits it): the prompt cache held to
+# 4 GiB — the engine's own default is up to 16 GiB, sized from what is free at start, and on a shared unified-memory
+# box that is memory the fleet's fit never counted (library/measurements.json counts these 4 GiB).
+# TENSORFOLD_MEMORY_RESERVE_GIB: what its start keeps free, PINNED at the 12.5 GiB its own rule (max(4 GiB, a tenth of
+# MemTotal), zig/src/native/cuda_memory.zig reserveBytes) chose on a 124.9 GiB Radeon 8060S box, 2026-12-08: that
+# card's memory is the box's (types/radeon8060s.yml memory_gb null), so the fleet's fit could not know a tenth of it.
+ENV LD_LIBRARY_PATH=/opt/rocm/lib \
+    TENSORFOLD_MEMORY_RESERVE_GIB=12.5 \
+    EDGE_NODE_TF_FLAGS="--prompt-cache-gib 4"
+WORKDIR /workspace
+ARG TF_REF
+ARG HIP_ARCH
+ARG FLEET_PATCHES
+RUN : "${FLEET_PATCHES:?}"
+LABEL tf.ref=${TF_REF} tf.hip.arch=${HIP_ARCH} tf.fleet.patches=${FLEET_PATCHES}
+
 FROM ${BASE} AS mia27b
 ARG TF_REF
 ARG RECIPE_REF

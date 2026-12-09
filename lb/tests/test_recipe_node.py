@@ -113,6 +113,58 @@ def test_its_server_file_is_derived_from_the_fleet_labels_included(fleet):
         f"EDGE_NODE_LABEL_FLEET={FLEET_ID}", f"EDGE_NODE_LABEL_BOX={BOX_ID}", "EDGE_NODE_LABEL_SERVER=tf"]
 
 
+Q4 = "qwen4-35b-a3b-tensorfold-mlx"
+#: THE GATEWAY'S OWN BOX SERVING (2026-12-09): a Radeon 8060S (ROCm) under a one-box recipe server, reached over
+#: its own ssh; `gpu` the box's `gpu_groups` line (None: the fleet states none).
+def rocm_text(gpu: str | None = "    gpu_groups: {video: 44, render: 992}\n") -> str:
+    t = private(text()).replace(
+        "      - {index: 0, type: radeon8060s, serves: false}\n",
+        "      - {index: 0, type: radeon8060s, serves: true}\n"
+        "    label: gateway-gpu\n    ram_gib: 124\n    ssh: operator@10.0.0.12\n    api_address: 10.0.0.12\n"
+        "    storage: {models: /srv/models, images: /srv/images}\n    node_ports: {first: 18100, last: 18109}\n"
+        "    node_limits: {memory_gib: 64, cpus: 16, pids: 4096, nice: 10, crash_restarts: 5}\n" + (gpu or ""), 1)
+    return t.replace("  node-2-classic:", f"  q4:\n    load_balancer: none\n    control: local\n    boxes: [gateway]\n"
+                                          f"    recipe: {Q4}\n    target: 1x-radeon8060s\n    port: 18100\n"
+                                          "  node-2-classic:")
+
+
+def test_a_rocm_node_is_added_to_the_boxs_video_and_render_groups_by_their_stated_ids(library):
+    """node-gpu.rocm.yml adds the container to the host's video and render groups by NUMBER (the card's device files):
+    the gateway's server file names them from the fleet (boxes.<b>.gpu_groups) — never read off the box."""
+    wiring = recipe_node_wiring(parse_fleet(rocm_text(), "fleet.yml"), "q4", FLEET_ID, BOX_ID)
+    assert ("EDGE_NODE_VIDEO_GID=44", "EDGE_NODE_RENDER_GID=992") == \
+        tuple(ln for ln in wiring if ln.startswith(("EDGE_NODE_VIDEO_GID=", "EDGE_NODE_RENDER_GID=")))
+
+
+def test_a_rocm_recipe_servers_box_without_gpu_groups_is_refused_naming_the_key(library):
+    with pytest.raises(ValueError) as e:
+        parse_fleet(rocm_text(gpu=None), "fleet.yml")
+    assert "boxes.gateway.gpu_groups" in str(e.value) and "video" in str(e.value) and "render" in str(e.value), e.value
+
+
+def test_a_gpu_group_is_a_numeric_id_of_a_group_some_runtime_names(library):
+    for bad in ("    gpu_groups: {video: 44}\n", "    gpu_groups: {video: '44', render: 992}\n",
+                "    gpu_groups: {video: 44, render: 992, docker: 999}\n", "    gpu_groups: {video: -1, render: 992}\n"):
+        with pytest.raises(ValueError) as e:
+            parse_fleet(rocm_text(gpu=bad), "fleet.yml")
+        assert "gpu_groups" in str(e.value), (bad, e.value)
+
+
+def test_an_nvidia_node_names_no_group_ids(fleet):
+    assert not [ln for ln in recipe_node_wiring(fleet, "tf", FLEET_ID, BOX_ID) if "_GID=" in ln]
+
+
+def test_the_groups_each_runtime_names_are_its_node_overrides_group_ids():
+    """hardware facts.RUNTIME_GROUPS is what deploy/standalone/node-gpu.<runtime>.yml's group_add reads (`${EDGE_NODE_<G>_GID:?}`),
+    for every runtime the hardware library knows — one list, read back from the files it serves."""
+    from vllm_lb.hardware.facts import GPU_RUNTIMES, RUNTIME_GROUPS
+    standalone = Path(node_remote.__file__).resolve().parents[2] / "deploy" / "standalone"
+    assert set(RUNTIME_GROUPS) == set(GPU_RUNTIMES)
+    for runtime, groups in RUNTIME_GROUPS.items():
+        said = re.findall(r"\$\{EDGE_NODE_(\w+)_GID:\?", (standalone / f"node-gpu.{runtime}.yml").read_text())
+        assert [g.lower() for g in said] == list(groups), runtime
+
+
 def test_a_declared_server_has_no_derived_server_file(fleet):
     with pytest.raises(ValueError) as e:
         recipe_node_wiring(fleet, "pair", FLEET_ID, BOX_ID)
