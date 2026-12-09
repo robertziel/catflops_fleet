@@ -1,0 +1,34 @@
+# THE RECIPE for qwen4-35b-a3b-tensorfold-nvfp4 (vllm_lb/recipes.py; docs/design/recipes.md). How it is launched, independent of the hardware
+# (`launch`: engine, build), and per hardware shape it runs on (`targets.<boxes>x-<type>`) the stated settings for every
+# knob a Start takes, each with its source. A null knob is one the engine refuses: it is not sent. Every key is required.
+model: qwen4-35b-a3b-tensorfold-nvfp4
+name: qwen4-nv
+node_engine: tensorfold
+node_draft_checkpoint: true
+launch:
+  node:
+    build: qwen4nv12
+overrides: {}
+targets:
+  1x-gb10:
+    type: gb10
+    boxes: 1
+    cards_per_box: 1
+    link: null
+    variant: null
+    settings:
+      max_model_len: 131072
+      max_num_seqs: 4
+      gpu_memory_utilization: null
+      max_num_batched_tokens: null
+      kv_cache_memory: 15032385536
+      kv_offload_ram_gib: null
+      kv_cache_dtype: null
+      max_queue: null
+      compute_type: null
+      reasoning_parser: null
+      tool_call_parser: null
+    source:
+      "max_num_seqs, max_model_len": "the window and streams of this model's Strix Halo recipe (qwen4-35b-a3b-tensorfold-mlx 1x-radeon8060s: 4 streams at 131,072, the operator's choice 2026-12-08), so both Qwen4 rows serve one window; run on one GB10 of this fleet 2026-12-09 (tensorfold-qwen4nv12:c05d9ff3-v1.2-fleet.1, images/tensorfold.yml qwen4nv12; RadixArk/Qwen4-35B-A3B-NVFP4 @ b5e5f103 + DFlash2 @ 162f0a55, prompt cache off): 4 concurrent 126,049-token prompts all answered in 138 s. Decode, measured the same day at a 65,536 window (the drowzeys recipe's, scripts/serve.sh): 80.6 tok/s at 1 stream on code, 52.0 on prose, 162.5 aggregate at 4 (greedy, 512 tokens, thinking off)"
+      kv_cache_memory: "14 GiB = 15,032,385,536 bytes: what the ENGINE allocates for 4 streams at 131,072 — its start line '4 streams at once, 3.50 GiB each' = 14.0 GiB (library/measurements.json qwen4-35b-a3b-tensorfold-nvfp4); it sizes the streams itself and reads no pool size"
+    estimated: false

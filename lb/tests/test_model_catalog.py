@@ -652,6 +652,7 @@ def test_the_status_view_carries_what_both_pickers_need():
             assert r["target"]["accelerator"] == "nvidia-sm121" and r["build"] == p["build"]
     assert list(view) == [FLASH, FLASH_SGLANG, TF_NATIVE, TF_MLX,
                           "qwen3.8-27b-tensorfold-nvfp4", "qwen3.8-27b-tensorfold-mlx", "qwen4-35b-a3b-tensorfold-mlx",
+                          "qwen4-35b-a3b-tensorfold-nvfp4",
                           "inkling-2-mini-tensorfold-nvfp4",
                           DENSE, SEEDED, DFLASH, SGLANG, GLM, DSV4, "mai-ui-2b", "whisper-large-v3-turbo",
                           "faster-whisper-large-v3-turbo", "faster-whisper-large-v3",

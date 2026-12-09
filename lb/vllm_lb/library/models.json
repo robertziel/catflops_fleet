@@ -536,6 +536,76 @@
       }
     },
     {
+      "id": "qwen4-35b-a3b-tensorfold-nvfp4",
+      "label": "Qwen4 35B-A3B NVFP4 · TensorFold (one box) · DFlash2",
+      "served_name": "Qwen/Qwen4-35B-A3B-NVFP4",
+      "family": "Qwen4 35B-A3B",
+      "sources": {
+        "weights": {
+          "hub": "huggingface",
+          "repo": "RadixArk/Qwen4-35B-A3B-NVFP4",
+          "revision": "b5e5f103d0413640b83981af5b9cb932fd0e6d53",
+          "gated": false
+        },
+        "draft": {
+          "hub": "huggingface",
+          "repo": "RadixArk/Qwen4-35B-A3B-Dflash2",
+          "revision": "162f0a55c9d0649a91eaf7d4514df15f6c5c95c8",
+          "gated": false
+        },
+        "variants": {},
+        "notes": {},
+        "licenses": {
+          "weights": {
+            "value": "apache-2.0",
+            "source": "the model card of RadixArk/Qwen4-35B-A3B-NVFP4 at b5e5f103d041 — read 2026-12-09 off the Hugging Face API (cardData.license; base_model Qwen/Qwen4-35B-A3B)"
+          },
+          "draft": {
+            "value": "apache-2.0",
+            "source": "the model card of RadixArk/Qwen4-35B-A3B-Dflash2 at 162f0a55c9d0 — read 2026-12-09 off the Hugging Face API (cardData.license)"
+          }
+        }
+      },
+      "size_gib": 43.7,
+      "quant_method": {
+        "value": "modelopt_mixed",
+        "source": "RadixArk/Qwen4-35B-A3B-NVFP4's config.json (sha256 a8ef46632c62, read 2026-12-09 where it is staged): quantization_config quant_method modelopt, quant_algo MIXED_PRECISION (hf_quant_config.json: NVFP4 experts, group 16, modelopt 0.48.0)"
+      },
+      "quant_format": {
+        "value": "modelopt_mixed",
+        "source": "its quantization_config's method (this row's quant_method source)"
+      },
+      "format": {
+        "value": "hf",
+        "source": "a Hugging Face folder whose config.json names its architectures"
+      },
+      "architectures": {
+        "value": [
+          "Qwen4MoeForConditionalGeneration"
+        ],
+        "source": "RadixArk/Qwen4-35B-A3B-NVFP4's config.json (sha256 a8ef46632c62, read 2026-12-09 where it is staged): architectures [Qwen4MoeForConditionalGeneration]. Its source rev b5e5f103 IS the staged copy: its 11 safetensors shards equal that revision's LFS sha256 (the Hugging Face API at b5e5f103, compared 2026-12-09); 46,920,532,176 bytes on disk, 43.7 GiB. Its drafter's source rev 162f0a55 IS the staged drafter: its model.safetensors equals that revision's LFS sha256 (compared 2026-12-09)"
+      },
+      "vision": {
+        "value": false,
+        "source": "served 2026-12-09 on one GB10 (DGX Spark) of this fleet from tensorfold-qwen4nv12:c05d9ff3-v1.2-fleet.1 (library/images/tensorfold.yml qwen4nv12), started the way node-engine.tensorfold.yml starts it without --vision: the checkpoint's vision tower was not loaded (the engine's start: 'model 24.92 GiB'); vision on this build is not established"
+      },
+      "chat": {
+        "value": true,
+        "source": "served 2026-12-09 on one GB10 (DGX Spark) of this fleet from tensorfold-qwen4nv12:c05d9ff3-v1.2-fleet.1 (library/images/tensorfold.yml qwen4nv12), started the way node-engine.tensorfold.yml starts it: /v1/chat/completions answered (17*23 -> 391) and /v1/messages answered a tool_use (get_weather {city: Warsaw}, stop_reason tool_use). NOT SERVED: tool_choice required and structured output (response_format) — the build's bundle carries no libtfgrammar and the engine refuses such a request with HTTP 400 naming the missing library (its start: 'libtfgrammar.so is required for structured output and required tool calls (HTTP 400 when missing)'; images/tensorfold.yml qwen4nv12). The 400 reaches the client as it is: no other server answers such a request instead"
+      },
+      "task": {
+        "value": "chat",
+        "source": "a generative LLM checkpoint served through the engine's OpenAI chat and Anthropic Messages APIs; it takes no audio upload"
+      },
+      "limits": {
+        "max_model_len": 262144,
+        "max_num_seqs": [
+          1,
+          4
+        ]
+      }
+    },
+    {
       "id": "inkling-2-mini-tensorfold-nvfp4",
       "label": "Inkling 2 Mini NVFP4 · TensorFold (one box) · DFlash2",
       "served_name": "thinkingmachines/Inkling-2-Mini",

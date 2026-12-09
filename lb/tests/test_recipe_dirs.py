@@ -73,7 +73,7 @@ def test_every_recipe_naming_an_engine_build_has_an_image_and_only_one_naming_no
             # the one explanation of `launch.fleet: true` is the README template's (and docs/design/recipes.md)
             assert (recipe_dirs.FLEET_LAUNCHED in readme) == recipe.fleet_launch, mid
             assert (recipe_dirs.NO_BUILD in readme) == (not recipe.fleet_launch), mid
-    assert (with_image, without) == (12, 7)
+    assert (with_image, without) == (13, 7)
 
 
 def test_a_two_box_only_recipe_says_why_it_has_no_standalone():

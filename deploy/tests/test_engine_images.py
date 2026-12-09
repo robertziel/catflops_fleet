@@ -106,6 +106,17 @@ PINS = {
         "TF_ARCHIVE_PLATFORM": "linux-x86_64",
         "TF_ARCHIVE_SHA256": "595e3f7ff9867bb5bf52b3c8ae0dd3e890a29e65a06174661b5bbc872045e5fa",
         "FLEET_PATCHES": "none"},
+    ("tensorfold", "qwen4nv12", "nvidia-sm121"): {
+        "PLATFORM": "linux/arm64", "TARGET": "qwen4nv12",
+        # Ubuntu 24.04 by digest: the release binary needs only libc (readelf -d, 2026-12-09).
+        "BASE": "ubuntu@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391",
+        "RECIPE_REPO": "https://github.com/drowzeys/keys-TF-Qwen4-35B-NVFP4-DFlash2-DGX-Spark.git",
+        "RECIPE_REF": "ee5c8696a4615ddda52bf6eb9182343284aed9f6",
+        "BUNDLE_URL": "https://github.com/drowzeys/keys-TF-Qwen4-35B-NVFP4-DFlash2-DGX-Spark/releases/download/v1.2/"
+                      "tf-qwen4-35b-a3b-dgx-spark-linux-aarch64-v1.2.tar.gz",
+        "BUNDLE_SHA256": "e231c2e961c7e863b335ef1e009aed4ff9e24c4cac562f8f6c37a800dfdeed3b",
+        "TF_REF": "c05d9ff3b879b94d2c7c0d35967b5b1536eeb7e0",
+        "FLEET_PATCHES": "none"},
     ("tensorfold", "inkling2", "nvidia-sm121"): {
         "PLATFORM": "linux/arm64", "TARGET": "inkling2",
         # The recipe's nvcr PyTorch base (its arm64 manifest 7531d90b under this index digest).
@@ -251,7 +262,8 @@ class EngineDockerfiles(unittest.TestCase):
                 self.assertTrue(froms)
                 self.assertRegex(froms[0], r"^FROM \$\{BASE:\?[^}]+\}")
                 for ln in froms:
-                    self.assertRegex(ln, r"^FROM \$\{BASE(:\?[^}]+)?\}( AS \S+)?$", "a base is the pin's, never a literal")
+                    self.assertRegex(ln, r"^FROM (--platform=\$BUILDPLATFORM )?\$\{BASE(:\?[^}]+)?\}( AS \S+)?$",
+                                 "a base is the pin's, never a literal (a fetch stage may run on the build host's platform)")
         self.assertEqual(sorted(p.name for p in IMAGES.iterdir() if p.is_dir()), sorted(ENGINES))
 
 

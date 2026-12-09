@@ -600,3 +600,13 @@ def test_a_parser_or_compute_type_in_any_launch_is_a_name_naming_file_and_key(mo
 def test_a_parser_name_in_a_launch_is_accepted_and_empty_is_the_profiles_none(value, read):
     r = recipes.parse("m", _LAUNCH_DOC.format(mode="classic", key="tool_call_parser", value=value), "f")
     assert r.launch["classic"]["tool_call_parser"] == read
+
+
+def test_both_qwen4_recipes_serve_one_window_and_stream_count():
+    """Qwen4 35B on the Strix Halo box (MLX) and on a GB10 (NVFP4) are two catalog rows — no checkpoint runs on both
+    engines — but one load balancer offers them side by side: they keep one context window and stream count, so a
+    client moved from one to the other never meets a smaller window."""
+    lib = recipes.library()
+    mlx = lib["qwen4-35b-a3b-tensorfold-mlx"].targets["1x-radeon8060s"].settings
+    nv = lib["qwen4-35b-a3b-tensorfold-nvfp4"].targets["1x-gb10"].settings
+    assert (mlx["max_model_len"], mlx["max_num_seqs"]) == (nv["max_model_len"], nv["max_num_seqs"]) == (131072, 4)

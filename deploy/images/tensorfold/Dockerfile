@@ -253,6 +253,40 @@ ARG FLEET_PATCHES
 RUN : "${FLEET_PATCHES:?}"
 LABEL tf.ref=${TF_REF} tf.hip.arch=${HIP_ARCH} tf.fleet.patches=${FLEET_PATCHES}
 
+# TARGET qwen4nv12: Qwen4 35B-A3B NVFP4 on one GB10. TensorFold v1.4.1 refuses this model on CUDA, so the engine is the
+# drowzeys recipe's v1.2 release binary (upstream c05d9ff3 + the recipe's nine patches), never compiled here. The bundle
+# is fetched and held to the pin's sha256 (ADD --checksum, then sha256sum) and to its own SHA256SUMS.txt in a stage on
+# the BUILD host's platform; the arm64 image only copies, so it builds on any box with Docker, never on the GB10s.
+FROM --platform=$BUILDPLATFORM ${BASE} AS qwen4nv12_fetch
+ARG BUNDLE_URL
+ARG BUNDLE_SHA256
+# Before the ADD that uses them: an unset pin is refused here by name, not as a malformed ADD.
+RUN : "${BUNDLE_URL:?}" "${BUNDLE_SHA256:?}"
+ADD --checksum=sha256:${BUNDLE_SHA256} ${BUNDLE_URL} /tmp/bundle.tar.gz
+RUN echo "${BUNDLE_SHA256}  /tmp/bundle.tar.gz" | sha256sum -c - && \
+    mkdir /opt/tf && tar -xzf /tmp/bundle.tar.gz -C /opt/tf --strip-components=1 && \
+    cd /opt/tf && sha256sum --quiet -c SHA256SUMS.txt && test -x bin/tensorfold-native && rm /tmp/bundle.tar.gz
+# The bundle's licences (Apache-2.0 TensorFold + the recipe's patches, and the third-party files it names) go where every
+# TensorFold image keeps them (NOTICE beside this Dockerfile): a bundle without them is refused here.
+RUN cd /opt/tf && test -e LICENSE && test -e LICENSES && test -e NOTICE && test -e THIRD_PARTY_NOTICES.md && \
+    mkdir /opt/doc && cp -a LICENSE LICENSES NOTICE THIRD_PARTY_NOTICES.md /opt/doc/
+
+FROM ${BASE} AS qwen4nv12
+COPY --from=qwen4nv12_fetch /opt/tf /opt/tensorfold/native
+COPY --from=qwen4nv12_fetch /opt/doc /opt/tensorfold/share/doc/tensorfold
+# `tensorfold` (the name the node's entrypoint runs, node-engine.tensorfold.yml) is the overlay wrapper: see the script.
+COPY --chmod=0755 qwen4nv12-serve.sh /opt/tensorfold/native/bin/tensorfold
+# EDGE_NODE_TF_FLAGS, the image's own serve defaults (the node's entrypoint word-splits it): no prompt cache — the
+# engine's default fills up to 16 GiB sized from what is free at start, memory the fleet's fit never counted; the
+# measurement (library/measurements.json qwen4-35b-a3b-tensorfold-nvfp4) ran with it off, as the recipe measured it.
+ENV PATH=/opt/tensorfold/native/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    EDGE_NODE_TF_FLAGS="--prompt-cache-gib 0"
+WORKDIR /workspace
+ARG TF_REF
+ARG RECIPE_REF
+ARG FLEET_PATCHES
+LABEL tf.ref=${TF_REF} tf.recipe.ref=${RECIPE_REF} tf.fleet.patches=${FLEET_PATCHES}
+
 FROM ${BASE} AS mia27b
 ARG TF_REF
 ARG RECIPE_REF

@@ -343,6 +343,7 @@ table differs from that render.
 | [`qwen3.8-flash-next-tensorfold-mlx-mtp`](lb/vllm_lb/library/recipes/qwen3.8-flash-next-tensorfold-mlx-mtp/README.md) | Qwen3.8 Flash-Next MLX 4-bit MTP · TensorFold 0.6.6 | chat | `2x-gb10` · tensorfold `py066` · measured |
 | [`qwen3.8-flash-next-tensorfold-nvfp4`](lb/vllm_lb/library/recipes/qwen3.8-flash-next-tensorfold-nvfp4/README.md) | Qwen3.8 Flash-Next NVFP4 · TensorFold native · RoCE | chat | `2x-gb10` · tensorfold `native` · measured |
 | [`qwen4-35b-a3b-tensorfold-mlx`](lb/vllm_lb/library/recipes/qwen4-35b-a3b-tensorfold-mlx/README.md) | Qwen4 35B-A3B MLX 4-bit · TensorFold HIP (one box) | chat | `1x-radeon8060s` · tensorfold `hip141` · measured |
+| [`qwen4-35b-a3b-tensorfold-nvfp4`](lb/vllm_lb/library/recipes/qwen4-35b-a3b-tensorfold-nvfp4/README.md) | Qwen4 35B-A3B NVFP4 · TensorFold (one box) · DFlash2 | chat | `1x-gb10` · tensorfold `qwen4nv12` · measured |
 | [`whisper-large-v3-turbo`](lb/vllm_lb/library/recipes/whisper-large-v3-turbo/README.md) | Whisper large-v3-turbo · vLLM FP16 | transcription | the fleet file's server entry (`launch.fleet`) |
 <!-- supported-recipes:end -->
 

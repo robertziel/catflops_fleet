@@ -65,7 +65,8 @@ def _rows(doc: dict) -> dict:
 
 #: Rows added since the split: no figure before it to hold them to.
 ADDED = {"qwen3.8-27b-tensorfold-nvfp4", "qwen3.8-27b-tensorfold-mlx", "inkling-2-mini-tensorfold-nvfp4",   # one box each, 2026-11-30
-         "qwen4-35b-a3b-tensorfold-mlx"}                                                                   # one AMD iGPU box, 2026-12-08
+         "qwen4-35b-a3b-tensorfold-mlx",                                                                   # one AMD iGPU box, 2026-12-08
+         "qwen4-35b-a3b-tensorfold-nvfp4"}                                                                 # one GB10, 2026-12-09
 
 
 # ── the regression: the pair's catalog is unchanged ─────────────────────────────────────────────────
@@ -269,3 +270,13 @@ def test_every_committed_example_fleet_stages_every_model_it_names():
         assert named <= staged, (f.name, sorted(named - staged))
         if any(c.get("control") == "ssh" for c in raw["servers"].values()):
             assert staged, f.name
+
+
+def test_the_qwen4_nvfp4_engine_memory_is_the_figure_its_source_keeps():
+    """The 26.5 GiB the fit holds beside the stream caches is the figure its measurement's text arrives at — a change
+    to either alone fails here."""
+    import json
+    from vllm_lb.catalog import LIBRARY_DIR
+    rows = json.loads((LIBRARY_DIR / "measurements.json").read_text())["measurements"]
+    em = next(m for m in rows if m["model"] == "qwen4-35b-a3b-tensorfold-nvfp4")["engine_memory"]
+    assert f"kept as {em['gib']}, rounded up" in em["source"]

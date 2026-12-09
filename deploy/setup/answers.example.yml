@@ -61,6 +61,7 @@ models.staged:
   - qwen3.8-27b-tensorfold-mlx
   - inkling-2-mini-tensorfold-nvfp4
   - qwen4-35b-a3b-tensorfold-mlx
+  - qwen4-35b-a3b-tensorfold-nvfp4
   - qwen3.8-27b-nvidia-nvfp4
   - qwen3.8-27b-nvfp4
   - qwen3.8-27b-dflash2
@@ -108,6 +109,7 @@ checkpoint.path:
   qwen3.8-27b-tensorfold-mlx: Qwen3.8-27B-MLX-4bit
   inkling-2-mini-tensorfold-nvfp4: Inkling-2-Mini
   qwen4-35b-a3b-tensorfold-mlx: Qwen4-35B-A3B-MLX-4bit
+  qwen4-35b-a3b-tensorfold-nvfp4: Qwen4-35B-A3B-NVFP4
   qwen3.8-27b-nvidia-nvfp4: Qwen3.8-27B-NVFP4
   qwen3.8-27b-nvfp4: base.qwen3.8-dense-nvfp4-vllm
   qwen3.8-27b-dflash2: dflash2-27b-tp2/Qwen3.8-27B-NVFP4-bf16head
@@ -132,6 +134,7 @@ checkpoint.draft:
   inkling-2-mini-tensorfold-nvfp4: Inkling-2-Mini-DFlash2
   qwen3.8-27b-dflash2: dflash2-27b-tp2/Qwen3.8-27B-DFlash2
   qwen3.8-27b-sglang-dflash2: Qwen3.8-27B-DFlash2
+  qwen4-35b-a3b-tensorfold-nvfp4: Qwen4-35B-A3B-Dflash2
 
 download.mode: download-now
 models.download_dir: /mnt/models
