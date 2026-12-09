@@ -135,13 +135,16 @@ def test_request_plan_and_pace():
 # ── the stage ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 SCENE = {"fleet": "f.yml", "traffic": 4, "drops": [{"recipe": "r1", "box": "box-a"}],
-         "default": {"load_balancer": "chat", "recipe": "r1"}, "scale": {"recipe": "r1", "box": "box-b"}, "ready_s": 9}
+         "default": {"load_balancer": "chat", "recipe": "r1"}, "scale": {"recipe": "r1", "box": "box-b"}, "ready_s": 9,
+         "recorder_s": 3600}
 
 
 def test_validate_names_what_is_missing():
     assert stage.validate(dict(SCENE)) == SCENE
     with pytest.raises(stage.StageError, match="ready_s"):
         stage.validate({k: v for k, v in SCENE.items() if k != "ready_s"})
+    with pytest.raises(stage.StageError, match="recorder_s"):
+        stage.validate({k: v for k, v in SCENE.items() if k != "recorder_s"})
     with pytest.raises(stage.StageError, match="drops nothing"):
         stage.validate({**SCENE, "drops": []})
     with pytest.raises(stage.StageError, match=r"drops\[0\]"):
@@ -178,3 +181,13 @@ def test_not_ready_until_running_live_and_streaming():
     assert stage.not_ready(board, {"backends": [{**live, "inflight": 0}]}, ["s1"]) == ["s1: nothing in flight"]
     idle = {**live, "throughput": {"generated": {"tok_s": 0}}}
     assert stage.not_ready(board, {"backends": [idle]}, ["s1"]) == ["s1: no generated tokens/s measured yet"]
+
+
+def test_recorder_short_until_every_box_holds_the_hour():
+    """The recorder is in the gateway's memory and fills only as the boxes send: a picture of it is taken once every
+    box's recorder holds `recorder_s` (its /lb/hardware/<box>/recorder held_s), never a chart still filling."""
+    full = {"window_s": 3600, "held_s": 3600.0}
+    assert stage.recorder_short({"box-a": full, "box-b": full}, 3600) == []
+    assert stage.recorder_short({"box-a": full, "box-b": {"window_s": 3600, "held_s": 120.4}}, 3600) == [
+        "box-b: its recorder holds 120 of 3600 s"]
+    assert stage.recorder_short({"box-a": None}, 3600) == ["box-a: no recorder"]

@@ -78,6 +78,8 @@ async function main() {
     await page.waitForTimeout(1200);
     const title = await d.innerText();
     if (!title.includes(`Flight recorder · ${box}`)) throw new Error(`recorder: the dialog is not ${box}'s recorder`);
+    // the stage waited for a full hour (scene.json recorder_s): a chart still "filling" is a recorder not yet recorded
+    if (/filling ·/.test(title)) throw new Error(`recorder: ${box}'s hour is still filling — the stage's recorder_s did not hold`);
     const r = await drawn(d);
     if (!r || r.width < 300) throw new Error(`recorder: the dialog draws ${r ? r.width : 0} px wide`);
     return around(r, r, 16, 1440);

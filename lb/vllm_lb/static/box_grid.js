@@ -307,6 +307,37 @@ function bgWindowCheck(text, max) {
 const bgWindowSaid = (d, n) => (j) => `${d.lb}: window for ${d.m} set to ${n.toLocaleString('en-US')}`
   + ((j && j.held_out && j.held_out.length) ? ` · held out now: ${j.held_out.map((x) => `${x.server} (${x.serves == null ? 'unknown' : x.serves.toLocaleString('en-US')})`).join(', ')}` : ' · nobody held out');
 
+/** THE BOXES ROW'S HEAD (operator 2026-12-09: "Fill it: fleet totals (boxes on, memory used/total, W now)"): the
+ *  fleet in three figures, off /lb/status — `boxes` (every box the fleet file declares) and `hardware` (each box's
+ *  sample). A box is ON while its sample is live (not `stale`); a stale or unheard box adds no figure. Memory is the
+ *  boxes on that state both used and total (MiB, as hw.py reads them through the box's memory model); the power is
+ *  the recorder's latest averaged GPU draw summed over the boxes that report one — `watts_of` says how many, so a
+ *  sum over fewer than the boxes on never reads as the fleet's. Nothing heard: nulls, drawn as "—", never a guess. */
+function bgBoxesHead(s) {
+  const boxes = (s && Array.isArray(s.boxes)) ? s.boxes : [];
+  const hw = (s && s.hardware) || {};
+  const num = (v) => typeof v === 'number' && Number.isFinite(v);
+  const on = boxes.filter((b) => hw[b] && !hw[b].stale);
+  const mem = on.filter((b) => num(hw[b].mem_used_mb) && num(hw[b].mem_total_mb));
+  const watt = on.map((b) => ((hw[b].recorder || {}).figures || {}).gpu_power_w).filter(num);
+  const gib = (k) => (mem.length ? Math.round(mem.reduce((a, b) => a + hw[b][k], 0) / 1024) : null);
+  return { on: on.length, of: boxes.length, used_gib: gib('mem_used_mb'), total_gib: gib('mem_total_mb'),
+    watts: watt.length ? Math.round(watt.reduce((a, w) => a + w, 0) * 10) / 10 : null, watts_of: watt.length };
+}
+
+/** The BOXES head's html: its cap, then the three totals as a definition list (label over figure, like a tile). */
+function bgBoxesHeadHtml(t) {
+  const fig = (v) => (v == null ? '—' : v);
+  const mem = t.used_gib == null ? '—' : `${t.used_gib}/${t.total_gib} GiB`;
+  const w = t.watts == null ? '—' : `${Math.round(t.watts)} W`;
+  const wOf = t.watts != null && t.watts_of < t.on ? `<span class="bg-ft-of">${t.watts_of} of ${t.on} boxes</span>` : '';
+  return `<div class="bg-hcap bg-boxes-head">Boxes<dl class="bg-fleet-totals">`
+    + `<div><dt>on</dt><dd>${fig(t.on)}/${fig(t.of)}</dd></div>`
+    + `<div><dt>memory</dt><dd>${mem}</dd></div>`
+    + `<div><dt title="the GPUs' averaged draw, summed over the boxes that report it">GPU power now</dt><dd>${w}</dd>${wOf}</div>`
+    + '</dl></div>';
+}
+
 /** THE HEADER'S MARKUP for row `ri` (`h`: bgRowHead). Figures only where measured; the +1 a plain button (no dialog).
  *  `fold` ({key, folded}): the row's fold chevron before its name — folded, the head keeps its name and figures and
  *  drops its load balancer pills and controls (box_grid.css). No `fold`: no chevron. */

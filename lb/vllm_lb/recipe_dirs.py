@@ -103,7 +103,8 @@ BOX_VARS = {
     "EDGE_NODE_PIDS_LIMIT": "the container's process limit, e.g. 4096",
     "EDGE_NODE_NICE": "the engine's niceness, e.g. 10 (below the box's other services when a cold compile takes every core)",
 }
-USAGE = ("usage: python -m vllm_lb.recipe_dirs render <model-id> | render --all | new <model-id> | check [<root>]")
+USAGE = ("usage: python -m vllm_lb.recipe_dirs render <model-id> | render --all | new <model-id> | check [<root>] "
+         "| table <link prefix>")
 _VAR = re.compile(r"(?<!\$)\$\{([A-Z][A-Z0-9_]*)")
 
 
@@ -490,6 +491,30 @@ def scaffold(root: str | Path, model_id: str, today: str) -> Path:
     return d
 
 
+def _launch_of(recipe: recipes.Recipe) -> str:
+    """How a recipe with no target launches: the fleet file's server entry, or a serving mode of its own."""
+    if recipe.fleet_launch:
+        return "the fleet file's server entry (`launch.fleet`)"
+    return ", ".join(f"{mode} launch, `{(p or {}).get('build', '—')}`" for mode, p in recipe.launch.items()) or "—"
+
+
+def supported(root: str | Path, link: str) -> str:
+    """THE SUPPORTED-RECIPES TABLE (markdown): one row per recipe of the library at `root` — its directory (linked as
+    `<link><model-id>/README.md`), the model, its task, and per target the engine and build it runs and whether its
+    settings are measured or an estimate (a recipe with no target: how it launches). The repository README holds this
+    render between its supported-recipes markers (`python -m vllm_lb.recipe_dirs table <link>` prints it)."""
+    rows = [["recipe", "model", "task", "targets: shape · engine · build · settings"]]
+    for model_id, recipe in sorted(recipes.library(root).items()):
+        row = _row(model_id)
+        shapes = [f"`{t.key}` · not tested" if t.settings is None else
+                  f"`{t.key}` · {recipe.engine_of(t) or '—'} `{recipe.build_of(t) or '—'}` · "
+                  f"{'estimated' if t.estimated else 'measured'}"
+                  for t in recipe.targets.values()]
+        rows.append([f"[`{model_id}`]({link}{model_id}/README.md)", str(row.get("label", model_id)),
+                     str(_value(row.get("task"))), "<br>".join(shapes) or _launch_of(recipe)])
+    return _table(rows)
+
+
 #: The gateway's exit for a configuration it cannot run with (EX_CONFIG; vllm_lb/__main__.py): the CLI refuses a
 #: missing LB_RECIPES_ROOT the same way.
 EX_CONFIG = 78
@@ -497,13 +522,16 @@ EX_CONFIG = 78
 
 def main(argv: list[str]) -> int:
     import datetime
-    needs_root = (argv[:1] == ["check"] and len(argv) == 1) or (len(argv) == 2 and argv[0] in ("render", "new"))
+    needs_root = (argv[:1] == ["check"] and len(argv) == 1) or (len(argv) == 2 and argv[0] in ("render", "new", "table"))
     if needs_root:
         try:
             recipes.root()
         except ValueError as exc:
             print(f"recipe_dirs: refused: {exc}", file=sys.stderr)
             return EX_CONFIG
+    if len(argv) == 2 and argv[0] == "table":
+        print(supported(recipes.root(), argv[1]), end="")
+        return 0
     if len(argv) >= 1 and argv[0] == "check":
         root = Path(argv[1]) if len(argv) > 1 else recipes.root()
         os.environ[recipes.ROOT_ENV] = str(root)          # the catalog reads the root it checks (_require_root)

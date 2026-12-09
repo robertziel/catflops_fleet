@@ -96,3 +96,30 @@ class InferenceStatsStandard(unittest.TestCase):
             for key in keys:
                 self.assertIn(f"`{key}`", section, (kind, key))
 
+
+
+README = REPO / "README.md"
+LINK = "lb/vllm_lb/library/recipes/"
+START, END = "<!-- supported-recipes:start -->", "<!-- supported-recipes:end -->"
+
+
+def _supported_block() -> str:
+    text = README.read_text(encoding="utf-8")
+    if START not in text or END not in text:
+        raise AssertionError(f"README.md has no {START} … {END} block")
+    return text.split(START, 1)[1].split(END, 1)[0].strip("\n") + "\n"
+
+
+class SupportedRecipes(unittest.TestCase):
+    """README.md's "Supported recipes" table is the library's own render (`python -m vllm_lb.recipe_dirs table
+    lb/vllm_lb/library/recipes/`), never a hand-kept list: a recipe added, retargeted or measured changes the render,
+    and this fails until the README carries it."""
+
+    def test_the_readme_lists_exactly_the_shipped_recipe_directories(self):
+        listed = re.findall(rf"^\| \[`([^`]+)`\]\({re.escape(LINK)}\1/README\.md\) \|", _supported_block(), re.M)
+        self.assertEqual(listed, sorted(p.name for p in recipes.recipe_dirs(SHIPPED)))
+
+    @unittest.skipUnless(HAS_YAML, "the render reads the library with PyYAML (the fleet-lb image)")
+    def test_the_readme_table_is_the_librarys_render(self):
+        self.assertEqual(_supported_block(), recipe_dirs.supported(SHIPPED, LINK),
+                         f"re-render it: python -m vllm_lb.recipe_dirs table {LINK}")

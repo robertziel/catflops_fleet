@@ -396,3 +396,42 @@ def test_the_cli_refuses_an_unknown_model_in_one_line_never_a_traceback(root, ar
     err = capsys.readouterr().err
     assert err.startswith("recipe_dirs: refused: ") and says in err and err.count("\n") == 1, err
     assert "Traceback" not in err
+
+
+# THE SUPPORTED-RECIPES TABLE (`supported`): the README's list of what the library launches, rendered from the
+# library — one row per recipe, so a recipe added, retargeted or measured shows up without a hand edit (the deploy
+# suite holds README.md's block equal to this render).
+
+def _supported_rows(text: str) -> dict[str, str]:
+    return {m.group(1): m.group(0) for m in re.finditer(r"^\| \[`([^`]+)`\]\([^)]*\) \|.*$", text, re.M)}
+
+
+def test_the_supported_table_has_one_row_per_recipe_linking_its_directory():
+    text = recipe_dirs.supported(ROOT, "lb/vllm_lb/library/recipes/")
+    rows = _supported_rows(text)
+    assert list(rows) == sorted(recipes.library(ROOT))
+    assert f"[`{TF27}`](lb/vllm_lb/library/recipes/{TF27}/README.md)" in rows[TF27]
+
+
+def test_a_supported_row_names_each_targets_engine_build_and_whether_it_is_measured(monkeypatch):
+    lib = dict(recipes.library(ROOT))
+    tf27 = lib[TF27]
+    (target,) = tf27.targets.values()
+    rows = _supported_rows(recipe_dirs.supported(ROOT, ""))
+    assert f"`{target.key}` · {tf27.node_engine} `{tf27.node_build}` · measured" in rows[TF27]
+    assert "<br>`1x-rtx5090` · not tested |" in rows["qwen3.8-27b-nvidia-nvfp4"]   # settings: null — no engine, no build
+    lib[TF27] = replace(tf27, targets={target.key: replace(target, estimated=True)})
+    monkeypatch.setattr(recipes, "library", lambda _root: lib)
+    assert "· estimated" in _supported_rows(recipe_dirs.supported(ROOT, ""))[TF27]
+
+
+def test_a_recipe_with_no_target_says_how_it_launches_instead():
+    rows = _supported_rows(recipe_dirs.supported(ROOT, ""))
+    assert "the fleet file's server entry" in rows["whisper-large-v3-turbo"]
+    assert "| classic launch, `upstream-0.23` |" in rows["qwen3.8-27b-nvfp4"]
+
+
+def test_the_cli_table_prints_the_render(capsys, monkeypatch):
+    monkeypatch.setenv("LB_RECIPES_ROOT", str(ROOT))
+    assert recipe_dirs.main(["table", "x/"]) == 0
+    assert capsys.readouterr().out == recipe_dirs.supported(ROOT, "x/")

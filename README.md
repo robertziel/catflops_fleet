@@ -39,13 +39,13 @@ web search itself. **This repository runs no inference engine**: it routes to th
 
 ![The panel at work, filmed: requests streaming on three one-box TensorFold servers; a Scale onto the free box-d, its start step by step (load, warm up, serve) until it serves; the board opened full size from the dock; box-d's flight recorder opened and expanded](docs/images/fleet.gif)
 
-The main page — the **boxes** on top (CPU, GPU and memory, each with its flight-recorder strip), under them the **grid**:
+The main page — the **boxes** on top (CPU, GPU and memory, each with its flight-recorder strip; the fleet's totals beside them), under them the **grid**:
 one row per model, one column per box, each cell that model's server on that box — its engine card when it serves
 (generated, prefill and prompt tok/s, the queue against its seats, KV, its live requests), its start step by step
 while it loads, or a **+** that starts (Scale) it there. The dock at the bottom left counts what is on, per load balancer
 and box:
 
-![The main page: four boxes as CPU and GPU cards with memory rings and their flight-recorder strips; the grid's first row, a model tagged Default on the chat load balancer, serving on box-a and box-b with generated, prefill and prompt tok/s, queue, KV and the live requests streaming; Scale on the free boxes; the dock with 3 of 4 servers on](docs/images/panel.webp)
+![The main page: the fleet's totals at the left (boxes on, memory, GPU power now); four boxes as CPU and GPU cards with memory rings and their flight-recorder strips; the grid's first row, a model tagged Default on the chat load balancer, serving on box-a and box-b with generated, prefill and prompt tok/s, queue, KV and the live requests streaming; Scale on the free boxes; the dock with 3 of 4 servers on](docs/images/panel.webp)
 
 <table>
   <tr>
@@ -88,7 +88,7 @@ Your own template — the format, the element ids, and the rules for vibe coding
 - [Quickstart](#quickstart)
 - [How it works](#how-it-works)
 - [Servers, load balancers and networks](#servers-load-balancers-and-networks): diagrams
-- [Recipes](#recipes): the directory, its blocks, a run, the standard
+- [Recipes](#recipes): [the supported recipes](#supported-recipes), the directory, its blocks, a run, the standard
 - [The services](#the-services)
 - [Configuration](#configuration)
 - [The tensor-parallel pair](#the-tensor-parallel-pair)
@@ -314,6 +314,37 @@ Addresses and ports are the example's; each one is a fleet key or an env value, 
 A recipe is how one library model launches, per hardware shape: one directory, `lb/vllm_lb/library/recipes/<model-id>/`
 (or a recipes repository named by `LB_RECIPES_ROOT`). The standard: `docs/design/recipes.md`; the loader:
 `lb/vllm_lb/recipes.py`; the directory check: `lb/vllm_lb/recipe_dirs.py`.
+
+### Supported recipes
+
+What the library launches today, one row per recipe directory; a target is `<boxes>x-<type>` (the hardware type's
+file in `lb/vllm_lb/hardware/types/`), **measured** when `library/measurements.json` covers its settings. Generated —
+`python -m vllm_lb.recipe_dirs table lb/vllm_lb/library/recipes/` prints it, and the deploy suite fails while this
+table differs from that render.
+
+<!-- supported-recipes:start -->
+| recipe | model | task | targets: shape · engine · build · settings |
+|---|---|---|---|
+| [`deepseek-v4-flash-nvfp4`](lb/vllm_lb/library/recipes/deepseek-v4-flash-nvfp4/README.md) | DeepSeek-V4-Flash-0731 · MoE NVFP4 | chat | `2x-gb10` · vllm `deepseek-v4-b12x` · measured |
+| [`faster-whisper-large-v3`](lb/vllm_lb/library/recipes/faster-whisper-large-v3/README.md) | Whisper large-v3 · faster-whisper CT2 FP16 | transcription | the fleet file's server entry (`launch.fleet`) |
+| [`faster-whisper-large-v3-turbo`](lb/vllm_lb/library/recipes/faster-whisper-large-v3-turbo/README.md) | Whisper large-v3-turbo · faster-whisper CT2 FP16 | transcription | the fleet file's server entry (`launch.fleet`) |
+| [`glm-5.3-flash-nvfp4`](lb/vllm_lb/library/recipes/glm-5.3-flash-nvfp4/README.md) | GLM-5.3-Flash · MoE NVFP4 | chat | `2x-gb10` · vllm `glm53` · measured |
+| [`inkling-2-mini-tensorfold-nvfp4`](lb/vllm_lb/library/recipes/inkling-2-mini-tensorfold-nvfp4/README.md) | Inkling 2 Mini NVFP4 · TensorFold (one box) · DFlash2 | chat | `1x-gb10` · tensorfold `inkling2` · measured |
+| [`mai-ui-2b`](lb/vllm_lb/library/recipes/mai-ui-2b/README.md) | MAI-UI 2B · Qwen3-VL BF16 | chat | the fleet file's server entry (`launch.fleet`) |
+| [`parakeet-tdt-0.6b-v3`](lb/vllm_lb/library/recipes/parakeet-tdt-0.6b-v3/README.md) | Parakeet TDT 0.6B v3 · NeMo | transcription | the fleet file's server entry (`launch.fleet`) |
+| [`qwen3.8-27b-dflash2`](lb/vllm_lb/library/recipes/qwen3.8-27b-dflash2/README.md) | Qwen3.8 27B · dense NVFP4, BF16 head · DFlash2 | chat | `2x-gb10` · vllm `fleet` · measured |
+| [`qwen3.8-27b-nvfp4`](lb/vllm_lb/library/recipes/qwen3.8-27b-nvfp4/README.md) | Qwen3.8 27B · dense NVFP4 | chat | classic launch, `upstream-0.23` |
+| [`qwen3.8-27b-nvidia-nvfp4`](lb/vllm_lb/library/recipes/qwen3.8-27b-nvidia-nvfp4/README.md) | Qwen3.8 27B · dense NVFP4 | chat | `2x-gb10` · vllm `fleet` · measured<br>`1x-rtx5090` · not tested |
+| [`qwen3.8-27b-sglang-dflash2`](lb/vllm_lb/library/recipes/qwen3.8-27b-sglang-dflash2/README.md) | Qwen3.8 27B · dense NVFP4 · SGLang DFlash2 | chat | `2x-gb10` · sglang `fleet.2` · measured |
+| [`qwen3.8-27b-tensorfold-mlx`](lb/vllm_lb/library/recipes/qwen3.8-27b-tensorfold-mlx/README.md) | Qwen3.8 27B MLX 4-bit · TensorFold (one box) · DFlash2 | chat | the fleet file's server entry (`launch.fleet`) |
+| [`qwen3.8-27b-tensorfold-nvfp4`](lb/vllm_lb/library/recipes/qwen3.8-27b-tensorfold-nvfp4/README.md) | Qwen3.8 27B NVFP4 · TensorFold (one box) · DFlash2 | chat | `1x-gb10` · tensorfold `mia27b` · measured |
+| [`qwen3.8-flash-next-hibrid48`](lb/vllm_lb/library/recipes/qwen3.8-flash-next-hibrid48/README.md) | Qwen3.8 Flash-Next hibrid48 · MoE NVFP4 | chat | `2x-gb10` · vllm `fleet` · measured |
+| [`qwen3.8-flash-next-sglang`](lb/vllm_lb/library/recipes/qwen3.8-flash-next-sglang/README.md) | Qwen3.8 Flash-Next hibrid48 · MoE NVFP4 · SGLang NEXTN | chat | `2x-gb10` · sglang `fleet.4` · measured |
+| [`qwen3.8-flash-next-tensorfold-mlx-mtp`](lb/vllm_lb/library/recipes/qwen3.8-flash-next-tensorfold-mlx-mtp/README.md) | Qwen3.8 Flash-Next MLX 4-bit MTP · TensorFold 0.6.6 | chat | `2x-gb10` · tensorfold `py066` · measured |
+| [`qwen3.8-flash-next-tensorfold-nvfp4`](lb/vllm_lb/library/recipes/qwen3.8-flash-next-tensorfold-nvfp4/README.md) | Qwen3.8 Flash-Next NVFP4 · TensorFold native · RoCE | chat | `2x-gb10` · tensorfold `native` · measured |
+| [`qwen4-35b-a3b-tensorfold-mlx`](lb/vllm_lb/library/recipes/qwen4-35b-a3b-tensorfold-mlx/README.md) | Qwen4 35B-A3B MLX 4-bit · TensorFold HIP (one box) | chat | `1x-radeon8060s` · tensorfold `hip141` · measured |
+| [`whisper-large-v3-turbo`](lb/vllm_lb/library/recipes/whisper-large-v3-turbo/README.md) | Whisper large-v3-turbo · vLLM FP16 | transcription | the fleet file's server entry (`launch.fleet`) |
+<!-- supported-recipes:end -->
 
 ### A recipe directory
 

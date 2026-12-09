@@ -173,6 +173,12 @@
 /* a row that is not a model's: quiet (the box row named, the strip / multi-box / run rows blank) */
 .bg-hcap { min-width: 0; padding-top: .45rem; color: var(--ink-faint); font-size: var(--small); font-weight: 600;
   letter-spacing: .08em; text-transform: uppercase; }
+/* the box row's cap: the fleet's totals under it (box_grid.js `bgBoxesHead`), label over figure as a tile's head */
+.bg-fleet-totals { display: grid; gap: .55rem; margin: .6rem 0 0; text-transform: none; letter-spacing: 0; }
+.bg-fleet-totals dt { font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--ink-faint); }
+.bg-fleet-totals dd { margin: .1rem 0 0; color: var(--ink); font-size: var(--fs-105); font-weight: 700;
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bg-ft-of { display: block; color: var(--ink-dim); font-weight: 500; }
 /* a model row's header: a rule along the row's top, the facts under it — the row's cells carry the weight, not this */
 .bg-head { display: flex; flex-direction: column; align-items: flex-start; gap: .3rem; min-width: 0;
   padding: .55rem .3rem .6rem 0; border-top: 1px solid var(--line); font-size: var(--small); color: var(--ink-dim); }

@@ -13,7 +13,7 @@ const src = fs.readFileSync(path.join(st, 'box_grid.js'), 'utf8');
 const css = fs.readFileSync(path.join(st, 'box_grid.css'), 'utf8');
 const document = { getElementById: () => null, querySelector: () => null };
 const bg = new Function('document', 'fetch', `${board}\n${src}
-;return { bgState, bgWindowCheck, bgRowHead, bgHeadHtml, bgHeadLine, bgRows, bgCell, bgRecipesFor, bgLbOf, bgStartBody, bgPlusHtml, bgRunHtml, bgModalHtml, bgServerPill, bgStopActs, bgServing, BG_PLUS, bgLoading, bgLoadingHtml, bgJobFigure, bgSetupHtml, bgCardActs, bgClipFacts, bgMoreWords, bgMoreHtml, bgClipCell, bgCellOpen, bgFolded, bgFoldStore, BG_FOLD_KEY, bgFoldToggle };`)(document, () => Promise.reject(new Error('no fetch')));
+;return { bgState, bgWindowCheck, bgRowHead, bgHeadHtml, bgHeadLine, bgRows, bgCell, bgRecipesFor, bgLbOf, bgStartBody, bgPlusHtml, bgRunHtml, bgModalHtml, bgServerPill, bgStopActs, bgServing, BG_PLUS, bgLoading, bgLoadingHtml, bgJobFigure, bgSetupHtml, bgCardActs, bgClipFacts, bgMoreWords, bgMoreHtml, bgClipCell, bgCellOpen, bgFolded, bgFoldStore, BG_FOLD_KEY, bgFoldToggle, bgBoxesHead, bgBoxesHeadHtml };`)(document, () => Promise.reject(new Error('no fetch')));
 
 let checks = 0;
 const ok = (cond, msg) => { assert.ok(cond, msg); checks += 1; };
@@ -541,6 +541,28 @@ ok(/\.bg-none\s*\{[^}]*dashed/.test(css), 'an empty cell: a dashed placeholder, 
   ok(heads && !/background:\s*var\(--bg\)/.test(heads), 'not the page\'s ground');
   ok(/background:\s*var\(--mat-bar\)/.test(heads) && /backdrop-filter:\s*var\(--mat-blur\)/.test(heads), 'the header\'s frosted material');
   ok(/\.bg-head-lb\s*\{[^}]*white-space:\s*normal/.test(css), 'a long pill wraps rather than clipping its figures');
+}
+
+// THE BOXES ROW'S HEAD (operator 2026-12-09: "Fill it: fleet totals (boxes on, memory used/total, W now)"):
+// read off /lb/status `boxes` + `hardware`; a box with no live sample is not on, and adds no figure. The power is the
+// sum of the boxes that report it, and says how many when that is not all of the boxes on.
+{
+  const rec = (w) => ({ figures: { gpu_power_w: w } });
+  const s = { boxes: ['box-a', 'box-b', 'box-c', 'box-d'], hardware: {
+    'box-a': { stale: false, mem_used_mb: 76 * 1024, mem_total_mb: 119 * 1024, recorder: rec(61) },
+    'box-b': { stale: false, mem_used_mb: 70 * 1024, mem_total_mb: 119 * 1024, recorder: rec(39.4) },
+    'box-c': { stale: true, mem_used_mb: null, mem_total_mb: null, recorder: rec(null) },
+  } };
+  eq(bg.bgBoxesHead(s), { on: 2, of: 4, used_gib: 146, total_gib: 238, watts: 100.4, watts_of: 2 }, 'the totals');
+  const html = bg.bgBoxesHeadHtml(bg.bgBoxesHead(s));
+  ok(/Boxes/.test(html) && />2\/4</.test(html) && />146\/238 GiB</.test(html) && />100 W</.test(html), html);
+  s.hardware['box-b'].recorder = rec(null);
+  const one = bg.bgBoxesHead(s);
+  eq([one.watts, one.watts_of], [61, 1], 'a box on with no power reading adds none');
+  ok(/61 W/.test(bg.bgBoxesHeadHtml(one)) && /1 of 2 boxes/.test(bg.bgBoxesHeadHtml(one)), 'and the line says of how many');
+  const none = bg.bgBoxesHead({ boxes: ['box-a'], hardware: {} });
+  eq(none, { on: 0, of: 1, used_gib: null, total_gib: null, watts: null, watts_of: 0 }, 'nothing heard: no figure');
+  ok(/>0\/1</.test(bg.bgBoxesHeadHtml(none)) && !/GiB|W</.test(bg.bgBoxesHeadHtml(none).replace(/<dt>[^<]*<\/dt>/g, '')), 'and no number made up');
 }
 
 console.log(`ok — ${checks} checks`);

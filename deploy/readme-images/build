@@ -10,7 +10,8 @@
 #      the gateway's ssh plays each box, engine.py serves what they start), healthy telemetry (DEMO_SENDER=readme), the
 #      fleet's history (DEMO_SEED=readme) and `traffic` clients streaming through the gateway (DEMO_TRAFFIC);
 #   2. the stage (lb/tests/demo/stage.py): the scene's servers dropped through the gateway's own routes, the default
-#      model tagged, and READY read off /lb/board and /lb/status (every drop running, live and streaming);
+#      model tagged, and READY read off /lb/board and /lb/status (every drop running, live and streaming, and every box's
+#      flight recorder holding scene.json `recorder_s` — an hour: the build takes a little over that);
 #   3. the screenshots (capture.mjs) and then the film (film.mjs: it Scales, so it runs last) in the pinned Playwright
 #      image, in the demo gateway's network namespace — each refused on a console error, another skin than Aurora, a
 #      missing box, engine or control, no traffic, or an empty state (checks.mjs);

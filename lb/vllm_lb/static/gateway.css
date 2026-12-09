@@ -353,8 +353,10 @@ body {
 .box-name { font-size: var(--fs-100); font-weight: 600; letter-spacing: .01em; overflow-wrap: anywhere; }
 /* A kind is one word to the eye: "TP=2 vLLM" split over two lines read as two facts. */
 .box-kind { color: var(--ink-faint); font-weight: 400; white-space: nowrap; }
-.box-host { color: var(--ink-faint); font-weight: 400; font-size: var(--fs-86); }
-.box-meta { font-size: var(--fs-72); color: var(--ink-faint); font-family: var(--mono); word-break: break-all; }
+/* a host name wraps whole, never at its own hyphen ("box-a-" / "host") */
+.box-host { color: var(--ink-faint); font-weight: 400; font-size: var(--fs-86); white-space: nowrap; }
+/* breaks between its words; inside one only when that word alone is wider than the card (a long address) */
+.box-meta { font-size: var(--fs-72); color: var(--ink-faint); font-family: var(--mono); overflow-wrap: anywhere; }
 .badge {
   flex: none; font-size: var(--small); font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
   padding: .2rem .45rem; border-radius: var(--radius-badge); border: 1px solid currentColor;
@@ -510,6 +512,9 @@ body {
 .t-val {
   font-size: var(--fs-120); font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums;
   letter-spacing: -.01em; white-space: nowrap; flex: none;
+  /* a figure wider than its column ("1,425 tok/s" in a narrow card's third) puts its unit under the number rather
+     than running into the next tile; the number itself never breaks */
+  display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .15em; max-width: 100%;
 }
 .t-unit { font-size: var(--small); font-weight: 500; color: var(--ink-dim); margin-left: .1em; letter-spacing: 0; text-shadow: none; }
 .tile.dim .t-val, .ceil.dim .t-val { color: var(--ink-faint); }
