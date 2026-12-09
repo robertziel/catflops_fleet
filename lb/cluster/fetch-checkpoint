@@ -80,6 +80,16 @@ VERIFIED = ".verified"
 #: What a `receive` has written AND verified so far in `<dest>.partial` (`_Record`): kept across a failed run, so a
 #: Retry sends only the rest.
 RECORD = ".received.json"
+
+
+class Ended(BaseException):
+    """The box's `receive` told to stop: a SIGTERM, the watch's (`WATCH`: its ssh session is gone — a cancelled push).
+    Raised by the handler `cmd_receive` installs, so the receive leaves only what its record vouches for, wherever
+    the signal lands (Python's default would end it on the spot, a member or the record's `.tmp` half-written)."""
+
+
+def _ended(*_) -> None:
+    raise Ended()
 #: Names the script writes beside a checkpoint's files: never a manifest path.
 RESERVED = (MANIFEST, VERIFIED, RECORD)
 REVISION = re.compile(r"[0-9a-f]{40}")
@@ -544,11 +554,13 @@ class _Record:
     def __init__(self, part: str, digest: str):
         self.path, self.digest = os.path.join(part, RECORD), digest
         self.files: dict[str, int] = {}
+        self.saved: dict[str, int] = {}
         try:
             with open(self.path, encoding="utf-8") as f:
                 said = json.load(f)
             if isinstance(said, dict) and said.get("manifest") == digest and isinstance(said.get("files"), dict):
                 self.files = {k: v for k, v in said["files"].items() if isinstance(k, str) and isinstance(v, int)}
+                self.saved = dict(self.files)
         except (OSError, ValueError):
             pass
 
@@ -559,12 +571,20 @@ class _Record:
                 and os.path.getsize(os.path.join(part, e["path"])) == _size(e)]
 
     def save(self) -> None:
+        """Written to `.tmp` and renamed over the record: the record on disk is always a whole one. Anything raised
+        on the way (a full disk, `Ended`) takes the `.tmp` with it. `saved`: what the record on disk now lists."""
         tmp = f"{self.path}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"manifest": self.digest, "files": self.files}, f)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, self.path)
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"manifest": self.digest, "files": self.files}, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+        except BaseException:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp)
+            raise
+        self.saved = dict(self.files)
 
 
 def _sha256(data: bytes) -> str:
@@ -746,11 +766,15 @@ def cmd_receive(a) -> dict:
     pressure it does not need."""
     _pinned(a)
     dest = os.path.expanduser(a.dest)
-    with _one_writer(dest):
-        found = _already(dest, a.repo, a.revision)
-        if found:
-            return found
-        return _receive(a, dest, f"{dest}.partial", sys.stdin.buffer)
+    before = signal.signal(signal.SIGTERM, _ended)          # a cancel (the watch's SIGTERM) becomes `Ended`
+    try:
+        with _one_writer(dest):
+            found = _already(dest, a.repo, a.revision)
+            if found:
+                return found
+            return _receive(a, dest, f"{dest}.partial", sys.stdin.buffer)
+    finally:
+        signal.signal(signal.SIGTERM, before)
 
 
 def _receive(a, dest: str, part: str, stream) -> dict:
@@ -798,9 +822,15 @@ def _receive(a, dest: str, part: str, stream) -> dict:
                 if m.name in record.files:                  # sent again: rewritten, and recorded once whole again
                     prog.add(-record.files.pop(m.name))
                     record.save()
-                _write_member(tar.extractfile(m), part, e, prog)
-                record.files[m.name] = m.size
-                record.save()
+                try:
+                    _write_member(tar.extractfile(m), part, e, prog)
+                    record.files[m.name] = m.size
+                    record.save()
+                except BaseException:                       # whole on disk but not on the record: not kept
+                    if m.name not in record.saved:
+                        with contextlib.suppress(FileNotFoundError):
+                            os.unlink(os.path.join(part, m.name))
+                    raise
     except (tarfile.TarError, EOFError) as exc:
         raise Failed(f"the stream to {node} broke before it was whole ({type(exc).__name__}: {exc}): the whole "
                      f"files are kept, Retry sends the rest") from None
@@ -935,6 +965,10 @@ def main(argv: list[str]) -> int:
     except Failed as exc:
         say({"ok": False, "error": str(exc)})
         return 1
+    except Ended:
+        say({"ok": False, "error": f"stopped on {os.uname().nodename} (SIGTERM: the push was cancelled) — the whole "
+                                   f"files are kept, Retry sends the rest"})
+        return 143
     except OSError as exc:
         say({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
         return 1

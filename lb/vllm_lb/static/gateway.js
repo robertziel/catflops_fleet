@@ -5826,6 +5826,9 @@ function renderMachines(s) {
   const B = typeof fbState !== 'undefined' ? fbState.B : null;
   const rowHeads = typeof bgRowHead === 'function' ? rows.map((r) => bgRowHead(B, r, boxes, s.backends)) : [];
   const headed = rowHeads.length > 0;
+  // A ROW FOLDS (box_grid.js `bgFolded`): the operator's choice in this browser, else folded while every
+  // server of it is stopped
+  const folded = rows.map((r, ri) => (rowHeads[ri] && typeof bgFolded === 'function' ? bgFolded(bgFoldStore.get(r.key), rowHeads[ri]) : false));
   host.classList.toggle('bg-headed', headed);
   const HEADS = '\u0001heads';
   if (headed) {
@@ -5840,7 +5843,7 @@ function renderMachines(s) {
     if (host.firstElementChild !== hs) host.insertBefore(hs, host.firstElementChild);
     // the caps of the rows that are not a model's stay quiet: the box row named, the strip / multi-box / run rows blank
     paint(hs, '<div class="bg-hcap">Boxes</div><div class="bg-hcap"></div>'
-      + rowHeads.map((h, ri) => bgHeadHtml(h, ri)).join('') + '<div class="bg-hcap"></div><div class="bg-hcap"></div>');
+      + rowHeads.map((h, ri) => bgHeadHtml(h, ri, { key: rows[ri].key, folded: folded[ri] })).join('') + '<div class="bg-hcap"></div><div class="bg-hcap"></div>');
   }
   const at = headed ? 1 : 0;
   machineGroups(s, boxes, heads).forEach((group, gi) => {
@@ -5876,6 +5879,7 @@ function renderMachines(s) {
       const cell = slot.querySelector(`.bg-cell[data-row="${ri}"][data-box="${box}"]`);
       const label = rowHeads[ri] ? bgHeadLine(rowHeads[ri]) : '';
       if (cell.dataset.label !== label) cell.dataset.label = label;
+      cell.classList.toggle('bg-folded', folded[ri]);
       const head = gridCellHead(s, r, box, heads);
       if (head) { placed.push(head); paintEngines(cell, s, [head]); } else paintCell(cell, gridCellHtml(s, r, box));
     }));
