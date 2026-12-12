@@ -5806,6 +5806,27 @@ function paintCell(el, html) {
   if (body) paint(body, html); else paint(el, html);
 }
 
+/** A slot's cards and strips. EVERY child of a slot is placed by its box's column and its row, never by flow order:
+ *  a hidden empty strip (recorder.css `.rec:empty`) leaves the auto-placement, and every later item would slide into
+ *  its neighbour's column. Rows: card 1, strip 2, model row n → 3 + n,
+ *  the multi-box engines rows + 3, "+ Run recipe" rows + 4 (the slot spans rows + 4). */
+function slotHeadHtml(group) {
+  return group.map((box, bi) => `<article class="card machine" data-box="${esc(box)}" style="grid-area:1/${bi + 1}"><div class="card-head"><div class="box-id"></div></div>`
+    + '<div class="machine-body"></div></article>').join('')
+    + group.map((box, bi) => `<div class="rec" data-box="${esc(box)}" style="grid-area:2/${bi + 1}"></div>`).join('');
+}
+
+/** A slot's cells, in the same explicit places: one per model row and box, the multi-box row, "+ Run recipe". */
+function slotCellsHtml(group, nRows) {
+  const cells = [];
+  for (let ri = 0; ri < nRows; ri += 1) {
+    group.forEach((box, bi) => cells.push(`<div class="bg-cell" data-row="${ri}" data-box="${esc(box)}" style="grid-area:${ri + 3}/${bi + 1}"></div>`));
+  }
+  cells.push(`<div class="bg-cell span-engines" style="grid-area:${nRows + 3}/1/auto/-1"></div>`);
+  group.forEach((box, bi) => cells.push(`<div class="bg-cell bg-run-cell" data-box="${esc(box)}" style="grid-area:${nRows + 4}/${bi + 1}"></div>`));
+  return cells;
+}
+
 function renderMachines(s) {
   const host = $('lb-backends');
   if (!host) return;
@@ -5860,16 +5881,12 @@ function renderMachines(s) {
       slot.dataset.key = key;
       slot.dataset.box = group[0];
       slot.style.setProperty('--span', String(group.length));
-      slot.innerHTML = group.map((box) => `<article class="card machine" data-box="${esc(box)}"><div class="card-head"><div class="box-id"></div></div>`
-        + '<div class="machine-body"></div></article>').join('')
-        + group.map((box) => `<div class="rec" data-box="${esc(box)}"></div>`).join('');
+      slot.innerHTML = slotHeadHtml(group);
     }
     if (slot.dataset.rows !== rowKeys || !slot.querySelector('.bg-run-cell')) {
       // the model rows changed: their cells are laid out again, in order after the strips (the cards and strips stay)
       slot.querySelectorAll('.bg-cell').forEach((el) => el.remove());
-      const cells = rows.flatMap((r, ri) => group.map((box) => `<div class="bg-cell" data-row="${ri}" data-box="${esc(box)}"></div>`))
-        .concat(['<div class="bg-cell span-engines"></div>'])
-        .concat(group.map((box) => `<div class="bg-cell bg-run-cell" data-box="${esc(box)}"></div>`));
+      const cells = slotCellsHtml(group, rows.length);
       slot.insertAdjacentHTML('beforeend', cells.join(''));
       slot.dataset.rows = rowKeys;
     }
