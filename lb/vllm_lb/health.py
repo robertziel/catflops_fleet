@@ -31,6 +31,12 @@ THE RULES (`KINDS`), each per box, judged on its latest sample (hw.py `snapshot`
                disks block, configures no path, or reads none is no data with the sender's why.
   window_records the gateway's recorded context windows (lb_window.WindowRecords) cannot be read: every start onto a
                chat load balancer is refused until it is fixed or removed (box `gateway`).
+  gpu_silent   a box the fleet names WITH cards sends a fresh sample that carries no GPU card (`gpu_count` 0): its GPU
+               reader failed or its device grant was taken away, while its CPU, RAM and temperatures still arrive —
+               the panel would otherwise show a healthy box with no GPU row. Its `why` is the SENDER's own reason
+               (hw.py `temp_headroom_why`, from `deep.why.gpu_temp_c`), held for `hold_s` like the others. A box the
+               fleet does not name, or names without cards, has no GPU to miss: no data with that reason. A stale
+               box is no data like the other hardware kinds. No figure and no unit: the finding is a state.
   backend_down a classic server that has answered since this LB started stops answering (not parked) — held for
                `backend_down_s`, not `hold_s`. Not judged: a server never live since the LB started (the fleet's
                resting state: a box with no engine up), a cluster head (its cluster's state says it — `failed` is
@@ -64,9 +70,10 @@ from vllm_lb import events
 
 log = logging.getLogger(__name__)
 
-KINDS = ("gpu_temp", "low_ram", "low_power", "xid", "oom", "roce", "disk", "backend_down", "window_records")
+KINDS = ("gpu_temp", "low_ram", "low_power", "xid", "oom", "roce", "disk", "gpu_silent", "backend_down",
+         "window_records")
 #: the per-box hardware rules — what a stale box's sample is "no data" for
-HW_KINDS = KINDS[:7]
+HW_KINDS = KINDS[:8]
 #: The RDMA port counters that count an error → the `why` GROUP key the sender files their absence under when a whole
 #: source is missing (`hw_counters` / `counters`: the port's sysfs directory; `ethtool`: `ethtool -S <netdev>` refused or
 #: no netdev in this namespace). Each one the sender reads (fleet_telemetry/readers/rdma.py COUNTERS, PHY_COUNTERS;
@@ -80,6 +87,7 @@ ERROR_COUNTERS = {"out_of_buffer": "hw_counters", "local_ack_timeout_err": "hw_c
 #: Each kind's label and unit, as the panel prints a finding (`view`).
 LABELS = {"gpu_temp": ("GPU TEMP", "°C"), "low_ram": ("RAM AVAIL", "GiB"), "low_power": ("GPU POWER", "W"),
           "xid": ("XID", "new"), "oom": ("OOM KILLS", "new"), "roce": ("RoCE ERR", "new"), "disk": ("DISK", "%"),
+          "gpu_silent": ("GPU SILENT", ""),
           "backend_down": ("SERVER", ""), "window_records": ("WINDOWS FILE", "")}
 OFF = "health findings are off: the fleet file has no `health:` block (fleet.example.yml documents it)"
 
@@ -307,6 +315,19 @@ class HealthEvaluator:
         return _Reading(bool(full), top, limit, f"{said} ≥ {limit:g} %" if full else f"{said} < {limit:g} %",
                         full=full)
 
+    def _gpu_silent(self, box: str, row: dict) -> _Reading:
+        named = self.fleet.boxes.get(box) if self.fleet is not None else None
+        if named is None or not named.cards:
+            return _no(f"box {box!r} is not named in the fleet file with its cards, so a missing GPU is not judged")
+        count = _num(row.get("gpu_count"))
+        if count is None:
+            return _no("no GPU count in the sample")
+        said = row.get("temp_headroom_why")
+        if count == 0:
+            return _Reading(True, None, None,
+                            said if isinstance(said, str) and said else "the sample carries no GPU card")
+        return _Reading(False, None, None, f"the sample carries {count:g} GPU card(s)")
+
     @staticmethod
     def _roce_why(ports: list) -> str:
         """Why no judged counter is readable: the first port's reason for its first judged counter, read by the key
@@ -344,6 +365,7 @@ class HealthEvaluator:
             readings[(box, "oom")] = self._kernel(box, row, now, "oom", "oom_kills_total")
             readings[(box, "roce")] = self._roce(box, row, now)
             readings[(box, "disk")] = self._disk(box, row)
+            readings[(box, "gpu_silent")] = self._gpu_silent(box, row)
         for b in backends:
             if b.live:
                 self._ever_live.add(b.url)

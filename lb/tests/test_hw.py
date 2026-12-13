@@ -405,6 +405,20 @@ def test_the_temperature_headroom_is_the_tightest_cards_and_absent_with_the_send
     assert box["temp_headroom_c"] is None and "deep" in box["temp_headroom_why"]
 
 
+def test_no_card_says_the_senders_own_reason_bounded_else_the_generic_sentence():
+    """A sample with no GPU card: the headroom's reason is the sender's words (`deep.why.gpu_temp_c`), the generic
+    sentence only when the sender gives none or gives no text."""
+    def box(why):
+        d = json.loads(BOX_A)
+        d["deep"] = {"gpu": [], "why": why}
+        return _c().ingest_and_snapshot(json.dumps(d), now=NOW)
+    said = "nvidia-smi failed: Failed to initialize NVML: Unknown Error"
+    assert box({"gpu_temp_c": f"  {said}  "})["temp_headroom_why"] == said
+    assert len(box({"gpu_temp_c": "x" * 5000})["temp_headroom_why"]) == 240
+    for why in ({}, {"gpu_temp_c": ""}, {"gpu_temp_c": "  "}, {"gpu_temp_c": 7}, {"gpu_temp_c": ["a"]}, "nope", None):
+        assert box(why)["temp_headroom_why"] == "the sample carries no GPU card", why
+
+
 def test_a_stale_box_withdraws_its_headroom():
     c = _c()
     c.ingest(_with_deep(BOX_A, [{"temp_headroom_c": 12}]), now=NOW)

@@ -762,6 +762,8 @@ body {
   background: color-mix(in srgb, var(--tag, var(--ink-faint)) 16%, transparent);
   border: 1px solid color-mix(in srgb, var(--tag, var(--ink-faint)) 45%, transparent);
 }
+/* A GPU whose box has a firing gpu_silent finding (health.py): its unknown load reads SILENT in the bad tone. */
+.gpu-tag.silent { --tag: var(--bad); }
 /* As tall as a ring's circle and level with it: the ring's own box also holds its label underneath. */
 .cores, .gpu-card { display: block; width: 100%; max-width: 80px; aspect-ratio: 5 / 4; justify-self: center; }
 /* The CPU the cores sit in (gateway.js `coreMatrix`): a package on the card's raised ground and pins in one muted

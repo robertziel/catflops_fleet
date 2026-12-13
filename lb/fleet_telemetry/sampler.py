@@ -3,6 +3,10 @@
 POLICY LIVES HERE, not in the readers: a reader that raises costs only ITS figures, each absent with the reason
 (`Sample.why`, keyed by figures.KEYS — what the gateway shows in place of its generic n/a); a figure a source does not
 state is absent with why that source is silent. The sender never dies for a sensor.
+The one exception is a REVOKED GRANT (readers/base.py GrantRevoked): it propagates, the sender exits, Docker restarts it.
+
+A reader's FIRST failure is one WARNING (its source and reason), its recovery one INFO; nothing per sample — a reader
+failing a hundred samples in a row is one line. The state is the Sampler's (`_failing`), over every reader `_read` runs.
 
 `net=None` is the BRIDGED sender (lb/hw_sender/bridged.yml): its /proc/net/dev is a container's veth, not the box —
 so there are no counters, with that reason, never the container's figures under the box's name.
@@ -14,12 +18,15 @@ reader that raises costs only its block, absent with the reason (`rdma.why`, `ke
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timezone
 
 from fleet_telemetry.signing import sign
 from fleet_telemetry import figures as F
 from fleet_telemetry.model import Sample
-from fleet_telemetry.readers.base import Reader
+from fleet_telemetry.readers.base import GrantRevoked, Reader
+
+log = logging.getLogger("fleet_telemetry")
 
 GPU_KEYS = ("gpu_temp_c", "gpu_power_w", F.GPU_POWER_INST_W, "gpu_mhz", "throttle")
 MODELS_NONE = "HW_SENDER_MODELS_DIRS=none: this box's sender names no models root"
@@ -33,17 +40,26 @@ class Sampler:
         self.gpu, self.cpu, self.memory, self.sensors = gpu, cpu, memory, sensors
         self.zones, self.fans, self.net, self.containers = zones, fans, net, containers
         self.rdma, self.kernel, self.disks, self.models = rdma, kernel, disks, models
+        #: source → the reason it is failing now, so a failure and its recovery are each logged once.
+        self._failing: dict[str, str] = {}
 
-    @staticmethod
-    def _read(reader: Reader, why: dict[str, str], keys: tuple[str, ...]):
+    def _read(self, reader: Reader, why: dict[str, str], keys: tuple[str, ...]):
         """(value, None) or (None, reason) — the reason also lands in `why` under every key the reader feeds."""
         try:
-            return reader.read(), None
+            value = reader.read()
+        except GrantRevoked:
+            raise
         except Exception as exc:  # noqa: BLE001 — any failure is this sample's reason, not the sender's death
             reason = f"{reader.source} failed: {exc}"
+            if reader.source not in self._failing:
+                log.warning("%s", reason)
+            self._failing[reader.source] = reason
             for k in keys:
                 why[k] = reason
             return None, reason
+        if self._failing.pop(reader.source, None) is not None:
+            log.info("%s recovered", reader.source)
+        return value, None
 
     def sample(self) -> Sample:
         why: dict[str, str] = {}

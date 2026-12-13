@@ -37,7 +37,7 @@ from typing import Any, Callable
 from vllm_lb import box_health
 from vllm_lb.config import Config
 from vllm_lb.hardware import MemoryModel
-from vllm_lb.recorder import FlightRecorder
+from vllm_lb.recorder import MAX_WHY, FlightRecorder
 
 log = logging.getLogger(__name__)
 
@@ -168,6 +168,13 @@ def _temp_headroom(sample: dict) -> tuple[float | int | None, str | None]:
     if deep is None:
         return None, "this box's sender broadcasts no recorder block (`deep`): it predates the temperature headroom"
     if not cards:
+        # The sender's own words for why it has no GPU figure (`deep.why.gpu_temp_c`: nvidia-smi's error, an EPERM on
+        # the device node ...): sender-supplied text, bounded and stripped exactly as recorder.py bounds its `why`
+        # fields (MAX_WHY; the page escapes it). The generic sentence only when the sender states none.
+        told = deep.get("why") if isinstance(deep.get("why"), dict) else {}
+        said = told.get("gpu_temp_c")
+        if isinstance(said, str) and said.strip():
+            return None, said.strip()[:MAX_WHY]
         return None, "the sample carries no GPU card"
     vals = []
     for i, c in enumerate(cards):

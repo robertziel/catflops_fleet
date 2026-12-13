@@ -5,6 +5,23 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **`lb/hw_sender`: the NVIDIA grant is part of the container's device policy.** `gpu-nvidia.yml` adds
+  `device_cgroup_rules: ["c 195:* rw"]` (the driver's character major) to the container's own device policy; the
+  runtime hook alone edits the device cgroup behind systemd's back, and a reload left nvidia-smi failing with
+  "Failed to initialize NVML: Unknown Error" until the container restarted.
+- **`fleet_telemetry`: a revoked GPU grant ends the sender; a failing reader is logged once.** When nvidia-smi
+  fails and opening `/dev/nvidiactl` is EPERM (the device cgroup's refusal), the sender exits 69 naming it and
+  `restart: unless-stopped` grants the device again; a GPU broken for any other reason still never ends it. A
+  reader's first failure is one WARNING (source and reason), its recovery one INFO, nothing per sample.
+- **`lb/health`: the sender's reason, and a `GPU SILENT` finding.** A sample with no GPU card now says the sender's
+  own reason (nvidia-smi's words) instead of a generic sentence. A box the fleet names with cards that sends a fresh
+  sample carrying none holds `GPU SILENT` for `hold_s` and fires with that reason; the chip and its hover title show
+  the state with no figure. The box's machine card says it too: while the finding fires its GPU load tag reads
+  `SILENT` in the bad tone, and the tag's and the glyph's hover titles carry the sender's reason.
+
 ## [0.1.0] — 2026-12-09
 
 The first release, under Apache-2.0. It is a 0.x release: every service runs in daily production use, but the

@@ -5476,16 +5476,30 @@ function ringGauge(label, value) {
 /** THE LINE UNDER A MACHINE GLYPH — the CPU's chip, a GPU's card: its label, then its load as a tag in `loadColour`
  *  (operator, 2026-10-12: "just add CPU label and percentage tag with color … below CPU svg next to each other"). A load
  *  not known is "—" with its reason in the title, never 0 and never a colour. `kind` names the classes (`cpu-line`,
- *  `gpu-line` …) so each glyph styles its own; `hidden` when the glyph's name already says the same value. */
-function glyphLine(kind, label, pct, why, hidden) {
+ *  `gpu-line` …) so each glyph styles its own; `hidden` when the glyph's name already says the same value.
+ *  `silent`: the box's health finding `gpu_silent` is FIRING (the finding is the only judgement, never re-derived here):
+ *  the unknown load reads "SILENT" in the bad tone, its title still the reason. A number always wins. */
+function glyphLine(kind, label, pct, why, hidden, silent) {
   const tag = isNum(pct) ? `<b class="${kind}-tag" style="--tag:${loadColour(pct)}">${Math.round(pct)}%</b>`
-    : `<b class="${kind}-tag none" title="${esc(why)}">—</b>`;
+    : `<b class="${kind}-tag none${silent ? ' silent' : ''}" title="${esc(why)}">${silent ? 'SILENT' : '—'}</b>`;
   return `<div class="${kind}-line"${hidden ? ' aria-hidden="true"' : ''}>`
     + `<span class="${kind}-label">${esc(label)}</span>${tag}</div>`;
 }
 
 /** Why a box's figure is not known: the box went quiet (its age says how long), or it broadcasts without that figure. */
 const missingWhy = (h, what) => (h.stale ? `no sample for ${Math.round(h.age_s)}s` : `the hardware broadcast carries no ${what}`);
+
+/** Why a box's GPU reading is not known. A fresh sample with no GPU card (`gpu_count` 0) whose row carries the sender's
+ *  own reason (hw.py puts `deep.why.gpu_temp_c` in `temp_headroom_why`) says that; a stale box its age; else the
+ *  generic sentence. */
+function gpuWhy(h) {
+  if (!h.stale && h.gpu_count === 0 && typeof h.temp_headroom_why === 'string' && h.temp_headroom_why) return h.temp_headroom_why;
+  return missingWhy(h, 'utilisation for this GPU');
+}
+
+/** Is this box's `gpu_silent` finding FIRING (health.py)? A pending one, or health off, is not. */
+const gpuSilent = (s, box) => (((s.health || {}).findings) || [])
+  .some((f) => f && f.box === box && f.kind === 'gpu_silent' && f.state === 'firing');
 
 /** THE BOX'S CPU, DRAWN ONCE (operator, 2026-10-12: "unify this into one, we don't need circle, just add CPU label and
  *  percentage tag with color … below CPU svg next to each other"): the chip where the box sends its cores, and under
@@ -5542,7 +5556,7 @@ function fanSpin(pct, now) {
  *  Its BLADES turn at the utilisation (`fanSpin`, phased by the page clock `now`), about the fan's own centre — the
  *  board's middle or its left, wherever `cx` put it; the arc, track, hub and card stay still. The turn is decorative:
  *  the card's name already says the figure. */
-function gpuColumn(r, pct, why, now = performance.now()) {
+function gpuColumn(r, pct, why, now = performance.now(), silent = false) {
   const has = isNum(pct);
   const own = !!r.vram_label;
   const { bracket, board, corner, finger, fanY, fanR, fanW, blades, hub, vram } = CARD;
@@ -5585,13 +5599,13 @@ function gpuColumn(r, pct, why, now = performance.now()) {
   const spin = fanSpin(pct, now);
   const name = `${r.label} · ${has ? `${Math.round(pct)} %` : 'not reported'}${own ? ` · VRAM ${vramOf(r)}` : ''}`;
   return `<div class="gpu"><svg class="gpu-card${has ? '' : ' none'}" viewBox="0 0 ${CHIP.W} ${CHIP.H}" role="img" `
-    + `aria-label="${esc(name)}"><title>${esc(name)}</title>`
+    + `aria-label="${esc(name)}"><title>${esc(has ? name : `${name}\n${why}`)}</title>`
     + rect('gpu-bracket', bracket, 0.6) + `<g class="gpu-fingers">${fingers}</g>` + rect('gpu-board', board, corner)
     + `<circle class="gpu-fan-bg" cx="${f(cx)}" cy="${fanY}" r="${fanR}"/>`
     + `<g class="gpu-blades${spin ? ` spin" style="--spin: ${spin.period}s; --spin-delay: ${spin.delay}s; `
       + `transform-origin: ${f(cx)}px ${fanY}px` : ''}">${Array.from({ length: blades }, (_, i) => blade(i)).join('')}</g>`
     + `<circle class="gpu-hub" cx="${f(cx)}" cy="${fanY}" r="${hub}"/>${arc}${chips}</svg>`
-    + `${glyphLine('gpu', r.label, pct, why, true)}</div>`;
+    + `${glyphLine('gpu', r.label, pct, why, true, silent)}</div>`;
 }
 
 /** The machine behind the servers. Blank — never zero — when the box is not broadcasting.
@@ -5658,9 +5672,10 @@ function machineBody(s, box) {
   // row (tiles4, tiles5) by one.
   // `--gpus`: two cards or more widen each card's column over MEM's (gateway.css), so its two lines stay under it.
   const rings = gauges.length === 2 ? '' : ` style="--rings: ${gauges.length}; --gpus: ${gpus.length}"`;
-  const why = missingWhy(h, 'utilisation for this GPU');
+  const why = gpuWhy(h);
+  const silent = gpuSilent(s, box);
   return `<div class="rings"${rings}>
-      ${cpuColumn(h)}${rows.map((r, i) => gpuColumn(r, gpus[i][1], why)).join('')}${ringGauge('MEM', h.ram_percent)}
+      ${cpuColumn(h)}${rows.map((r, i) => gpuColumn(r, gpus[i][1], why, undefined, silent)).join('')}${ringGauge('MEM', h.ram_percent)}
       <div class="figs">${figs.map(([k, v, tone]) => `<div class="fig${tone ? ` ${esc(tone)}` : ''}"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('')}</div>
     </div>
     <div class="tiles tiles${Math.min(5, Math.max(3, figures.length))} flat">

@@ -105,7 +105,7 @@ def disk(path: str, pct: float, total: float = 1e12) -> dict:
 def hw(**over) -> dict:
     """One box's /lb/status hardware row (hw.py snapshot) with a healthy reading of everything health reads."""
     row = {"age_s": 1.0, "stale": False, "gpu_pct": 10, "ram_total_mb": 131072, "ram_used_mb": 32768,
-           "temp_headroom_c": 30, "temp_headroom_why": None,
+           "temp_headroom_c": 30, "temp_headroom_why": None, "gpu_count": 1,
            "recorder": {"figures": {"gpu_temp_c": 50, "gpu_power_w": 60.0}, "why": {}},
            "kernel": {"xid_total": 0, "oom_kills_total": 0, "last_xid": None, "why": None},
            "rdma": {"ports": [{"dev": "mlx5_0", "port": 1, "state": "ACTIVE",
@@ -233,7 +233,7 @@ def test_a_stale_box_drops_a_pending_finding_and_keeps_a_firing_one_saying_no_da
     assert f["state"] == "firing" and "no data" in f["why"] and "no sample for 400 s" in f["why"]
     assert finding(v, "low_ram") is None, "a stale RAM figure never opens a finding"
     nd = {n["kind"]: n["why"] for n in v["no_data"] if n["box"] == "solo"}
-    assert set(nd) >= {"gpu_temp", "low_ram", "low_power", "xid", "oom", "roce"}
+    assert set(nd) >= {"gpu_temp", "low_ram", "low_power", "xid", "oom", "roce", "gpu_silent"}
     assert all("no sample for 400 s" in w for w in nd.values()), nd
     feed.drain()
     assert [e["kind"] for e in feed.read()["events"]] == ["finding.firing"], "no clear claimed on no data"
@@ -474,3 +474,63 @@ def test_an_unreadable_window_records_file_is_a_gateway_finding_that_clears_when
     assert f is not None and f["state"] == "firing" and "bad JSON" in f["why"], f
     ev.evaluate(1010, {}, [], broker_enabled=False, gateway={"window_records": ""})
     assert finding(ev.view(), "window_records", "gateway") is None
+
+
+# ── GPU SILENT: a box named with cards whose fresh sample carries none ────────────────────────────────────────────
+
+SILENT = "nvidia-smi failed: open(/dev/nvidiactl) is EPERM"
+
+
+def test_gpu_silent_is_pending_then_firing_with_the_senders_reason_then_cleared(feed):
+    ev = solo(hold_s=60)
+    silent = hw(gpu_count=0, temp_headroom_c=None, temp_headroom_why=SILENT)
+    f = finding(run(ev, 1000, {"solo": silent}), "gpu_silent")
+    assert (f["state"], f["label"], f["unit"], f["value"], f["why"]) == ("pending", "GPU SILENT", "", None, SILENT)
+    assert finding(run(ev, 1059, {"solo": silent}), "gpu_silent")["state"] == "pending"
+    assert finding(run(ev, 1060, {"solo": silent}), "gpu_silent")["state"] == "firing"
+    assert finding(run(ev, 1100, {"solo": hw()}), "gpu_silent") is None
+    feed.drain()
+    kinds = [e["kind"] for e in feed.read()["events"]]
+    assert kinds == ["finding.cleared", "finding.firing"], "newest first"
+
+
+def test_gpu_silent_without_the_senders_reason_says_the_sample_has_no_card():
+    f = finding(run(solo(hold_s=0), 1000, {"solo": hw(gpu_count=0)}), "gpu_silent")
+    assert f["why"] == "the sample carries no GPU card"
+
+
+def test_gpu_silent_is_no_data_for_a_box_the_fleet_does_not_name():
+    v = run(solo(hold_s=0), 1000, {"stranger": hw(gpu_count=0)})
+    assert finding(v, "gpu_silent", "stranger") is None
+    why = next(n["why"] for n in v["no_data"] if n["box"] == "stranger" and n["kind"] == "gpu_silent")
+    assert "stranger" in why and "fleet file" in why
+
+
+def test_gpu_silent_is_no_data_for_a_box_named_without_cards():
+    fleet = parse_fleet("""
+gateway: {box: bare}
+memory_free: {ram_gib: 5, vram_gib: 0.5}
+box_groups:
+  bare: {boxes: [bare]}
+boxes:
+  bare: {hostname: bare-host, platform: linux/amd64, cards: []}
+servers: {}
+load_balancers: {}
+""", "fleet.yml")
+    ev = HealthEvaluator(parse_policy("x", {**BLOCK, "hold_s": 0}), fleet)
+    v = run(ev, 1000, {"bare": hw(gpu_count=0)})
+    assert finding(v, "gpu_silent", "bare") is None
+    assert any(n["box"] == "bare" and n["kind"] == "gpu_silent" for n in v["no_data"])
+
+
+def test_gpu_silent_on_a_stale_box_is_no_data_not_a_finding():
+    stale = {**hw(gpu_count=0), "age_s": 400.0, "stale": True}
+    v = run(solo(hold_s=0), 1000, {"solo": stale})
+    assert finding(v, "gpu_silent") is None
+    assert any(n["kind"] == "gpu_silent" and "no sample for 400 s" in n["why"] for n in v["no_data"])
+
+
+def test_the_hardware_kinds_are_exactly_the_per_box_rules():
+    from vllm_lb.health import HW_KINDS, KINDS
+    assert HW_KINDS == ("gpu_temp", "low_ram", "low_power", "xid", "oom", "roce", "disk", "gpu_silent")
+    assert KINDS[len(HW_KINDS):] == ("backend_down", "window_records")

@@ -11,6 +11,12 @@ held against it, vllm_lb/health.py). Its own call because a driver that does not
 the WHOLE query it is in: in the main one it would cost the box every GPU figure (review r4717289755). That call failing
 leaves every card's headroom None with nvidia-smi's own words as the why; a `[N/A]` likewise — never a substitute.
 
+A GRANT REVOKED is told apart from a broken driver: when the main query fails, the control node /dev/nvidiactl is
+opened. EPERM there is the container's device cgroup refusing (the grant was revoked behind the runtime hook's back,
+see lb/hw_sender/gpu-nvidia.yml) and raises GrantRevoked — the sender exits so Docker grants the device again. Any other
+outcome (the node opens, is missing, EACCES, EIO ...) re-raises the original error: a GPU broken for another reason
+stays that figure's reason and never ends the sender.
+
 AmdgpuSysfs — the amdgpu driver's own sysfs under /sys/class/drm/card<N>/device: `gpu_busy_percent`,
 `mem_info_vram_used/total` (exactly what rocm-smi reads for `--showuse --showmeminfo vram`), and the card's hwmon:
 the `edge` temperature (and its `_crit`, when the driver states one: headroom = crit − input; an APU's hwmon often
@@ -20,6 +26,7 @@ readable from any container. amdgpu has no throttle-reason mask.
 """
 from __future__ import annotations
 
+import errno
 import glob
 import os
 import re
@@ -28,7 +35,7 @@ from dataclasses import replace
 from typing import Callable
 
 from fleet_telemetry.model import GpuReading
-from fleet_telemetry.readers.base import Files
+from fleet_telemetry.readers.base import Files, GrantRevoked
 
 MIB = 1024 * 1024
 
@@ -49,19 +56,42 @@ def _run(argv: list[str]) -> str:
     return done.stdout
 
 
+def _open_node(path: str) -> None:
+    """Open the node read-write and close it: raises OSError with the kernel's errno."""
+    os.close(os.open(path, os.O_RDWR))
+
+
 class NvidiaSmi:
+    CONTROL_NODE = "/dev/nvidiactl"
     source = "nvidia-smi"
     FIELDS = ("index", "utilization.gpu", "memory.used", "memory.total", "temperature.gpu", "power.draw",
               "power.draw.instant", "clocks.sm", "clocks_throttle_reasons.active", "fan.speed")
     ARGV = ["nvidia-smi", f"--query-gpu={','.join(FIELDS)}", "--format=csv,noheader,nounits"]
     HEADROOM_ARGV = ["nvidia-smi", "--query-gpu=index,temperature.gpu.tlimit", "--format=csv,noheader,nounits"]
 
-    def __init__(self, run: Callable[[list[str]], str] = _run) -> None:
+    def __init__(self, run: Callable[[list[str]], str] = _run, open_node: Callable[[str], None] = _open_node) -> None:
         self.run = run
+        self.open_node = open_node
+
+    def _main_query(self) -> str:
+        try:
+            return self.run(self.ARGV)
+        except Exception as exc:
+            try:
+                self.open_node(self.CONTROL_NODE)
+            except OSError as node:
+                if node.errno == errno.EPERM:
+                    raise GrantRevoked(
+                        f"open({self.CONTROL_NODE}) is EPERM: the container's device cgroup no longer allows the "
+                        f"NVIDIA device (the grant was revoked, e.g. by a host daemon-reload); nvidia-smi said: "
+                        f"{str(exc)[:200]}") from exc
+            except Exception:                      # noqa: BLE001 — any other probe outcome is not a revoked grant
+                pass
+            raise
 
     def read(self) -> list[GpuReading]:
         out = []
-        for line in self.run(self.ARGV).splitlines():
+        for line in self._main_query().splitlines():
             p = [x.strip() for x in line.split(",")]
             if len(p) != len(self.FIELDS) or _num(p[0]) is None:
                 continue
