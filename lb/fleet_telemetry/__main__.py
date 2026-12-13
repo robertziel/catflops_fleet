@@ -17,6 +17,10 @@ would look exactly like a box without a GPU. Refusals exit with sysexits codes �
 69 (EX_UNAVAILABLE) for hardware — so `docker ps` (Restarting (78)) tells them apart, and `restart: unless-stopped`
 retries a driver that is not up yet at boot.
 
+A GPU grant REVOKED while running (readers/gpu.py: the device node refuses the container with EPERM) ends the sender
+with 69 as well, logged naming it: Docker's `restart: unless-stopped` then runs the grant hook again. A GPU broken for any
+other reason never ends the sender: CPU, RAM and temperatures keep flowing, the GPU figures absent with the reason.
+
 `--once` prints ONE envelope (after a one-second window, so the CPU figure covers a real interval) and sends nothing:
 a check on a box that does not disturb the running sender.
 """
@@ -31,7 +35,7 @@ from dataclasses import dataclass
 from typing import Mapping
 
 from fleet_telemetry.broadcast import LanBroadcaster
-from fleet_telemetry.readers.base import Binds
+from fleet_telemetry.readers.base import Binds, GrantRevoked
 from fleet_telemetry.readers import (GPU_READERS, Cgroups, CpuSensors, Disks, Fans, KernelLog, Meminfo, ModelDirs,
                                      NetDev, ProcStat, RdmaPorts, ThermalZones)
 from fleet_telemetry.sampler import Sampler, envelope
@@ -144,6 +148,8 @@ def run(sampler: Sampler, broadcaster: LanBroadcaster, *, secret: str, interval_
         started = time.monotonic()
         try:
             broadcaster.publish(envelope(sampler.sample(), host=host, now=time.time(), secret=secret).encode())
+        except GrantRevoked:
+            raise
         except Exception:  # noqa: BLE001 — one bad sample must not end a box's telemetry
             log.exception("sample failed")
         sent += 1
@@ -162,14 +168,19 @@ def main(argv: list[str]) -> int:
         print(f"fleet_telemetry: REFUSED — {exc}", file=sys.stderr, flush=True)
         return exc.code
     log.info("preflight ok: %s", ok)
-    if "--once" in argv:
-        sampler.sample()
-        time.sleep(1.0)
-        print(envelope(sampler.sample(), host=socket.gethostname(), now=time.time(), secret=settings.secret), flush=True)
-        return 0
-    caster = LanBroadcaster(port=settings.port)
-    log.info("broadcasting to %s on port %s every %.0f s", caster.targets, settings.port, INTERVAL_S)
-    run(sampler, caster, secret=settings.secret)
+    try:
+        if "--once" in argv:
+            sampler.sample()
+            time.sleep(1.0)
+            print(envelope(sampler.sample(), host=socket.gethostname(), now=time.time(), secret=settings.secret),
+                  flush=True)
+            return 0
+        caster = LanBroadcaster(port=settings.port)
+        log.info("broadcasting to %s on port %s every %.0f s", caster.targets, settings.port, INTERVAL_S)
+        run(sampler, caster, secret=settings.secret)
+    except GrantRevoked as exc:
+        log.error("GPU grant revoked, exiting so Docker restarts the sender: %s", exc)
+        return EX_UNAVAILABLE
     return 0
 
 

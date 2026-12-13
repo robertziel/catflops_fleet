@@ -156,6 +156,17 @@ assert.ok(h.REC_KINDS.includes('disk'), 'a DISK chip opens the strip, whose disk
 assert.strictEqual(h.findingFigure({ kind: 'low_power', label: 'GPU POWER', unit: 'W', value: 9.5, threshold: 10.9 }),
   'GPU POWER 9.5 W ≤ 10.9 W');
 
+// GPU SILENT (health.py `gpu_silent`): a state, never a figure — no number, no unit, the sender's reason in the title
+const silent = { id: 'solo:gpu_silent', box: 'solo', kind: 'gpu_silent', label: 'GPU SILENT', unit: '', state: 'firing',
+                 since: now - 300, firing_since: now - 240, value: null, threshold: null,
+                 why: 'nvidia-smi failed: open(/dev/nvidiactl) is EPERM' };
+assert.strictEqual(h.findingValue(silent), 'GPU SILENT');
+assert.strictEqual(h.findingFigure(silent), 'GPU SILENT');
+const sc = h.healthChips({ findings: [silent], alerts: { channels: [], recent_failures: [] } }, now);
+assert.strictEqual(sc[0].text, 'solo · GPU SILENT');
+assert.strictEqual(sc[0].title, `FIRING GPU SILENT · 4m · ${silent.why}`);
+assert.ok(!/null|undefined|NaN|—/.test(sc[0].text + sc[0].title), 'no bogus number');
+
 // nothing pending or firing, no recent failed send: no chip (the band hides)
 assert.deepStrictEqual(h.healthChips({ findings: [], alerts: { recent_failures: [] } }, now), []);
 assert.deepStrictEqual(h.healthChips(undefined, now), []);

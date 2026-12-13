@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import logging
 
 import pytest
 
@@ -17,6 +18,7 @@ from fleet_telemetry import figures
 from fleet_telemetry.model import ContainerSet, ContainerUsage, DiskUsage, KernelReading
 from fleet_telemetry.readers import AmdgpuSysfs, Cgroups, CpuSensors, Fans, Meminfo, NetDev, NvidiaSmi, ProcStat, \
     ThermalZones
+from fleet_telemetry.readers.base import GrantRevoked
 from fleet_telemetry.sampler import Sampler, envelope
 from tests.telemetry_fixtures import (AMD_APU, NVIDIA_UNIFIED, NVIDIA_UNIFIED_HEADROOM, PROC_STAT_0, PROC_STAT_1,
                                       nvidia_run, plant)
@@ -164,3 +166,30 @@ def test_containers_top_n_by_ram_with_the_whole_count_and_the_datagram_stays_sma
 def test_the_recorder_and_the_sender_share_one_figure_table():
     assert recorder.FIGURES is figures.FIGURES_TABLE
     assert recorder.KEYS == figures.KEYS
+
+
+# ── a reader that fails: one log line, and only a revoked grant ends the sender ──
+
+def test_the_sampler_lets_only_a_revoked_grant_through(tmp_path):
+    with pytest.raises(GrantRevoked):
+        apu_sampler(tmp_path, gpu=Fixed("nvidia-smi", GrantRevoked("EPERM"))).sample()
+    s = apu_sampler(tmp_path, gpu=Fixed("nvidia-smi", RuntimeError("driver gone"))).sample()
+    assert "driver gone" in s.why["gpu_temp_c"] and s.cpu_percent == 15.0
+
+
+def test_a_reader_failing_over_many_samples_is_one_warning_and_its_recovery_one_info(tmp_path, caplog):
+    gpu = Fixed("nvidia-smi", RuntimeError("driver gone"))
+    sampler = apu_sampler(tmp_path, gpu=gpu, containers=Fixed("cgroup v2", PermissionError(13, "denied")))
+    with caplog.at_level(logging.INFO, logger="fleet_telemetry"):
+        for _ in range(100):
+            sampler.sample()
+        warned = [r for r in caplog.records if r.levelno == logging.WARNING]
+        # three failing readers (the rdma fixture too), 100 samples: one line each
+        assert sorted(r.getMessage() for r in warned) == [
+            "/sys/class/infiniband failed: no /sys/class/infiniband", "cgroup v2 failed: [Errno 13] denied",
+            "nvidia-smi failed: driver gone"]
+        gpu.value = []
+        for _ in range(5):
+            sampler.sample()
+    infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert infos == ["nvidia-smi recovered"] and len(caplog.records) == 4

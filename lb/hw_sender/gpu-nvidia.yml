@@ -5,9 +5,16 @@
 #   * several cards: the panel shows the BUSIEST card's utilisation and the cards' VRAM summed
 #   * a GB10 (unified memory) reports VRAM as [N/A]: the sender sends null, and the LB shows the
 #     box's RAM flagged `mem_unified` instead of "0 GB"
+# The grant is ALSO written into the container's own device policy (`device_cgroup_rules`, 195 = the NVIDIA
+# driver's character major: nvidia0.., nvidiactl). The runtime hook alone edits the container's device cgroup
+# behind systemd's back; a `systemctl daemon-reload` on the host re-applies the scope's own policy, which
+# names no NVIDIA device, and from then on open(/dev/nvidiactl) is EPERM and nvidia-smi fails with
+# "Failed to initialize NVML: Unknown Error" until the container restarts.
 # Select it in lb/hw_sender/.env: COMPOSE_FILE=docker-compose.yml:gpu-nvidia.yml (+ :bridged.yml).
 services:
   hw-sender:
+    device_cgroup_rules:
+      - "c 195:* rw"
     environment:
       HW_SENDER_GPU: nvidia
     deploy:

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import socket
 import subprocess
@@ -18,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+import fleet_telemetry.__main__ as main_mod
+from fleet_telemetry.readers.base import GrantRevoked
 from fleet_telemetry.__main__ import EX_CONFIG, EX_UNAVAILABLE, Refused, Settings, preflight, run
 from fleet_telemetry.broadcast import LanBroadcaster, discover_targets
 from tests.test_telemetry_sample import SECRET, Fixed, apu_sampler, collector
@@ -115,3 +118,54 @@ def test_the_loop_broadcasts_samples_the_gateway_takes(tmp_path):
 def test_targets_are_the_default_routes_broadcast_and_the_limited_one():
     targets = discover_targets()
     assert targets[-1] == "255.255.255.255" and len(set(targets)) == len(targets)
+
+
+# ── a revoked GPU grant ends the sender; any other GPU failure does not ───────
+
+def test_a_revoked_grant_ends_the_loop(tmp_path):
+    caster = LanBroadcaster(port=48292, targets=("127.0.0.1",))
+    with pytest.raises(GrantRevoked):
+        run(apu_sampler(tmp_path, gpu=Fixed("nvidia-smi", GrantRevoked("EPERM"))), caster, interval_s=0.01,
+            samples=3, host="h", secret=SECRET)
+
+
+def test_a_gpu_broken_for_another_reason_keeps_the_box_broadcasting(tmp_path):
+    rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    rx.bind(("", 0))
+    rx.settimeout(10)
+    caster = LanBroadcaster(port=rx.getsockname()[1], targets=("127.0.0.1",))
+    try:
+        run(apu_sampler(tmp_path, gpu=Fixed("nvidia-smi", RuntimeError("NVML: Unknown Error"))), caster,
+            interval_s=0.01, samples=4, host="h", secret=SECRET)
+        wires = [json.loads(rx.recvfrom(65535)[0]) for _ in range(4)]
+    finally:
+        rx.close()
+    for w in wires:
+        assert w["ram_percent"] is not None and w["gpus"] == [] and "NVML: Unknown Error" in w["deep"]["why"]["gpu_temp_c"]
+
+
+def test_main_returns_unavailable_naming_the_revoked_grant(tmp_path, monkeypatch, caplog):
+    sampler = apu_sampler(tmp_path)
+    flaky = iter([[object()]])                     # the preflight read passes; the loop's first sample is revoked
+
+    class Gpu:
+        source = "nvidia-smi"
+
+        def read(self):
+            try:
+                return next(flaky)
+            except StopIteration:
+                raise GrantRevoked("open(/dev/nvidiactl) is EPERM") from None
+    sampler.gpu = Gpu()
+    monkeypatch.setattr(main_mod, "sampler_for", lambda settings: sampler)
+    monkeypatch.setattr(main_mod, "LanBroadcaster", lambda port: LanBroadcaster(port=port, targets=("127.0.0.1",)))
+    naps = []
+
+    def nap(s):                                    # bounded: a swallowed GrantRevoked fails here, never loops forever
+        naps.append(s)
+        assert len(naps) < 20, "the loop went on after the grant was revoked"
+    monkeypatch.setattr(main_mod.time, "sleep", nap)
+    monkeypatch.setattr(os, "environ", {**GOOD, "HW_SENDER_GPU": "nvidia"})
+    with caplog.at_level(logging.ERROR, logger="fleet_telemetry"):
+        assert main_mod.main([]) == EX_UNAVAILABLE
+    assert "grant revoked" in caplog.text and "/dev/nvidiactl" in caplog.text

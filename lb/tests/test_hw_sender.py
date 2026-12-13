@@ -176,7 +176,9 @@ def test_no_file_publishes_a_port():
 
 def test_the_nvidia_override_is_every_card_as_docker_run_gpus_all():
     svc = _svc("gpu-nvidia.yml")
-    assert set(svc) == {"environment", "deploy"}
+    assert set(svc) == {"environment", "deploy", "device_cgroup_rules"}
+    assert svc["device_cgroup_rules"] == ["c 195:* rw"], \
+        "the NVIDIA driver's character major, in the container's own DeviceAllow: survives a host daemon-reload"
     assert svc["environment"] == {"HW_SENDER_GPU": "nvidia"}
     devices = svc["deploy"]["resources"]["reservations"]["devices"]
     assert devices == [{"capabilities": ["gpu"], "count": "all"}], \

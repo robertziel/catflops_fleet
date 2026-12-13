@@ -24,6 +24,8 @@ services:
       dockerfile: hw_sender/Dockerfile
     image: vllm-hw-sender:latest
     container_name: vllm-hw-sender
+    # The sender exits 69 when its GPU grant is revoked while running (readers/gpu.py GrantRevoked); this policy
+    # makes Docker run the grant hook again. A GPU broken for any other reason never ends it.
     restart: unless-stopped
     # HOST networking. The sender broadcasts to its default-route
     # interface's broadcast address and to 255.255.255.255. From a bridged container that would be

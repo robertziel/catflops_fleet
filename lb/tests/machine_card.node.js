@@ -329,5 +329,52 @@ for (const box of ['box-a', 'box-c']) {
   checks += 4;
 }
 
+// 8. A GPU THE SENDER CANNOT READ (health.py `gpu_silent`): the box's fresh sample carries no card. The card says so —
+//    the load tag reads SILENT in the bad tone while the finding is FIRING (the finding is the only judgement, never
+//    re-derived here) — and the tag's and the glyph's titles carry the SENDER's reason, escaped.
+{
+  const REASON = 'nvidia-smi failed: nvidia-smi exited 255: Failed to initialize NVML: Unknown Error';
+  const silentBox = (over = {}) => ({ ...STATUS.hardware['box-c'], gpu_pct: null, gpu_count: 0, rows: [boxRow(null, [])],
+    temp_headroom_c: null, temp_headroom_why: REASON, ...over });
+  const status = (state, over, health = true) => ({ hardware: { 'box-s': silentBox(over) },
+    ...(health ? { health: { enabled: true, findings: state ? [{ box: 'box-s', kind: 'gpu_silent', state }] : [] } } : {}) });
+  const tag = (html) => (html.match(/<b class="gpu-tag([^"]*)" title="([^"]*)">([^<]*)<\/b>/) || []).slice(1);
+  const glyph = (html) => (html.match(/<svg class="gpu-card[^"]*"[^>]*><title>([^<]*)<\/title>/) || [])[1];
+
+  let [cls, title, text] = tag(api.machineBody(status('firing'), 'box-s'));
+  assert.strictEqual(text, 'SILENT', 'firing: the pill says SILENT');
+  assert.ok(cls.includes('silent') && cls.includes('none'), cls);
+  assert.strictEqual(title, REASON, 'its title is the sender\'s reason, not the generic sentence');
+  assert.ok(glyph(api.machineBody(status('firing'), 'box-s')).includes(REASON), 'the glyph\'s title carries it too');
+  [, , text] = tag(api.machineBody(status('pending'), 'box-s'));
+  assert.strictEqual(text, '—', 'pending: still the dash');
+  [, title, text] = tag(api.machineBody(status('pending'), 'box-s'));
+  assert.strictEqual(title, REASON, 'the reason shows without the finding too');
+  [, , text] = tag(api.machineBody(status(null, {}, false), 'box-s'));
+  assert.strictEqual(text, '—', 'health off: the dash');
+  [, , text] = tag(api.machineBody(status(null), 'box-s'));
+  assert.strictEqual(text, '—', 'no finding: the dash');
+  [, title, text] = tag(api.machineBody(status('firing', { stale: true, age_s: 41.2 }), 'box-s'));
+  assert.strictEqual(title, 'no sample for 41s', 'stale: the stale text, never the sender\'s old reason');
+  [, title] = tag(api.machineBody(status('pending', { temp_headroom_why: null }), 'box-s'));
+  assert.strictEqual(title, 'the hardware broadcast carries no utilisation for this GPU', 'no reason: the generic sentence');
+  [, title] = tag(api.machineBody(status('pending', { gpu_count: 1 }), 'box-s'));
+  assert.strictEqual(title, 'the hardware broadcast carries no utilisation for this GPU', 'a sample with a card: generic');
+  // a planner reading (gpuOf) is a number: shown as today, never SILENT
+  const planned = { ...status('firing'), server: { boxes: { 'box-s': { gpu: { sm_pct: 40 } } } } };
+  const html = api.machineBody(planned, 'box-s');
+  assert.ok(/<b class="gpu-tag" style="--tag:[^"]+">40%<\/b>/.test(html) && !html.includes('SILENT'), 'a number wins');
+  // the sender's words are text: escaped
+  [, title] = tag(api.machineBody(status('firing', { temp_headroom_why: '<img src=x onerror=1>"&' }), 'box-s'));
+  assert.ok(!title.includes('<') && title.includes('&lt;img'), title);
+  assert.ok(!glyph(api.machineBody(status('firing', { temp_headroom_why: '<img src=x>' }), 'box-s')).includes('<img'));
+  // every GPU row of a multi-card box follows the rule
+  const two = status('firing', { rows: [{ label: 'GPU 0', card: 0, box_gpu: false, use_pct: null, history: [], vram_label: 'VRAM 0',
+    vram_used_mb: null, vram_total_mb: null }, { label: 'GPU 1', card: 1, box_gpu: false, use_pct: null, history: [],
+    vram_label: 'VRAM 1', vram_used_mb: null, vram_total_mb: null }] });
+  assert.strictEqual((api.machineBody(two, 'box-s').match(/>SILENT<\/b>/g) || []).length, 2);
+  checks += 14;
+}
+
 console.log(`ok - ${checks} checks: every machine figure's ring (the CPU's tag), headline and graph read one value in one colour; `
   + 'the cores sit in a CPU, one cell per core in its load\'s colour; the CPU is drawn once, label + tag');

@@ -14,6 +14,13 @@ from typing import Protocol, TypeVar
 T = TypeVar("T", covariant=True)
 
 
+class GrantRevoked(Exception):
+    """A reader's hardware grant was taken away from the running container (e.g. a host `systemctl daemon-reload`
+    re-applied the container scope's device policy, which names no GPU). Not a sensor failing: nothing in this
+    container can read the device again until Docker runs the grant hook anew, so the sender exits and
+    `restart: unless-stopped` does that. The Sampler and `run` let it through; every other failure stays a reason."""
+
+
 class Reader(Protocol[T]):
     source: str
 

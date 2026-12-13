@@ -11,11 +11,13 @@ The rules pinned per reader:
 """
 from __future__ import annotations
 
+import errno
 import json
 
 import pytest
 
 from fleet_telemetry.model import ContainerUsage, GpuReading, NetCounters, ThermalZone, throttle_index
+from fleet_telemetry.readers.base import GrantRevoked
 from fleet_telemetry.readers import (GPU_READERS, AmdgpuSysfs, Cgroups, CpuSensors, Fans, Meminfo, NetDev,
                                      NvidiaSmi, ProcStat, ThermalZones)
 from tests.telemetry_fixtures import (AMD_APU, CGROUP_MEMORY_CURRENT, CGROUP_MEMORY_STAT, NVIDIA_NO_TLIMIT,
@@ -97,7 +99,35 @@ def test_nvidia_smi_failing_raises_for_the_sampler_to_name():
     def boom(argv):
         raise RuntimeError("NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver")
     with pytest.raises(RuntimeError, match="NVIDIA-SMI has failed"):
-        NvidiaSmi(run=boom).read()
+        NvidiaSmi(run=boom, open_node=lambda path: (_ for _ in ()).throw(FileNotFoundError(2, "absent"))).read()
+
+
+def _node(outcome):
+    """An injected open of the control node: raises `outcome` (an OSError) or opens."""
+    def open_node(path):
+        assert path == "/dev/nvidiactl"
+        if outcome is not None:
+            raise outcome
+    return open_node
+
+
+def _failing_smi(argv):
+    raise RuntimeError("Failed to initialize NVML: Unknown Error")
+
+
+def test_a_control_node_the_device_cgroup_refuses_is_a_revoked_grant_naming_nvidia_smis_words():
+    with pytest.raises(GrantRevoked) as exc:
+        NvidiaSmi(run=_failing_smi, open_node=_node(PermissionError(errno.EPERM, "Operation not permitted"))).read()
+    assert "/dev/nvidiactl" in str(exc.value) and "EPERM" in str(exc.value)
+    assert "Failed to initialize NVML: Unknown Error" in str(exc.value) and "device cgroup" in str(exc.value)
+
+
+@pytest.mark.parametrize("outcome", [None, FileNotFoundError(errno.ENOENT, "x"), PermissionError(errno.EACCES, "x"),
+                                     OSError(errno.EIO, "x")])
+def test_any_other_probe_outcome_leaves_the_original_error_unchanged(outcome):
+    with pytest.raises(RuntimeError, match="Failed to initialize NVML") as exc:
+        NvidiaSmi(run=_failing_smi, open_node=_node(outcome)).read()
+    assert not isinstance(exc.value, GrantRevoked)
 
 
 def test_amdgpu_card_from_its_driver_sysfs(apu):
