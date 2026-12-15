@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **One recipe, several versions of a model.** `recipe.yml` takes `version` and `versions` (both required): weights that
+  differ only in what was trained into them launch from one recipe, each with its own served name, source, licence and
+  measurement. The grid, its Run recipe dialog and the legacy runner show one recipe with a version switch and the
+  weights' file name; `POST /lb/servers/<n>/version {model}` switches a stopped one-box server in place, keeping its
+  settings. A request for one version never reaches another.
+- **Three uncensored versions beside their originals:** Qwen4 35B-A3B as MLX 4-bit (Radeon 8060S) and as NVFP4 (GB10),
+  and Inkling 2 Mini Derisked (GB10), each measured at its recipe's settings.
+
 ### Fixed
 - **`lb/hw_sender`: the NVIDIA grant is part of the container's device policy.** `gpu-nvidia.yml` adds
   `device_cgroup_rules: ["c 195:* rw"]` (the driver's character major) to the container's own device policy; the

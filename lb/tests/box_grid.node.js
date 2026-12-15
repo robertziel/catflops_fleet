@@ -97,6 +97,32 @@ eq(bg.bgRecipesFor(B, 'gw').cannot.map((x) => [x.r.id, x.why]), [['tf27', 'needs
 const html = bg.bgModalHtml(B, 'box-a', 'ears');
 ok(/Ears/.test(html) && !/Qwen 27B/.test(html), 'the search keeps every word in name, model or id');
 ok(/Nothing matching can run on box-a/.test(bg.bgModalHtml(B, 'box-a', 'zzz')), 'no hit: said so');
+// 3b. VERSIONS: one recipe in the modal, its weights switched inside it; a running version keeps a row of its own
+{
+  const V = doc();
+  Object.assign(V.recipes[0], { recipe: 'tf27', version: 'Original', file: 'Qwen-27B-NVFP4' });
+  V.recipes.splice(1, 0, Object.assign({}, V.recipes[0], { id: 'tf27-unc', name: 'tf27-unc', version: 'Uncensored', file: 'Qwen-27B-Abliterated' }));
+  const m = bg.bgModalHtml(V, 'box-a', '');
+  eq((m.match(/data-bg="run"/g) || []).length, 2, 'two versions are one item (tf27, ears)');
+  ok(/data-bg="run" data-v="tf27" /.test(m) && m.includes('Qwen-27B-NVFP4'), 'the original first, its file said');
+  const u = bg.bgModalHtml(V, 'box-a', '', { tf27: 'tf27-unc' });
+  ok(/data-bg="run" data-v="tf27-unc"/.test(u) && u.includes('<b>tf27</b><span>Qwen-27B-Abliterated</span>'), 'switched: the same recipe runs the other weights');
+  ok(/data-bg="run" data-v="tf27-unc"/.test(bg.bgModalHtml(V, 'box-a', 'uncensored')), 'a search one version matches picks it');
+  ok(/1 can't run on gw/.test(bg.bgModalHtml(V, 'gw', '')), 'a recipe that cannot run is one line too');
+  V.recipes[1].placements = [];
+  V.recipes[1].blocked = [{ target: '1x-t', boxes: ['box-a'], span: 1, reason: 'no source', kind: 'x' }];
+  ok(/data-v="tf27-unc"[^>]*title="no source" disabled/.test(bg.bgModalHtml(V, 'box-a', '')), 'a version with no place here is greyed, saying why');
+  V.servers.push(srv('unc', ['box-a'], 'chat', { name: 'running' }, { recipe: 'tf27-unc', target: '1x-t' }));
+  const rows = bg.bgRows(V, ['box-a', 'box-b']);
+  eq(rows.map((x) => x.key), ['r:tf27', 'r:tf27-unc'], 'both run on one box: both are shown');
+  const h = bg.bgRowHead(V, rows[1], ['box-a', 'box-b'], []);
+  eq([h.name, h.version, h.model], ['tf27', 'Uncensored', 'Qwen-27B-Abliterated'], 'its row: the recipe, its version, its file');
+  ok(bg.bgHeadHtml(h, 1).includes('<span class="bg-version">Uncensored</span>'), 'the version beside the name');
+  const loose = V.servers.find((x) => x.name === 'loose');
+  ok(/data-bg="version" data-v="loose" data-m="tf27-unc" aria-pressed="false"/.test(bg.bgServerPill(V, loose)), 'a stopped server switches in its cell');
+  ok(!/data-bg="version"/.test(bg.bgServerPill(V, V.servers[0])), 'a running one does not');
+  ok(!/data-bg="version"/.test(bg.bgServerPill(doc(), loose)), 'one model: no switch');
+}
 // 4. THE START: its task's default load balancer, the place's group/box/target
 const tf = B.recipes[0];
 eq(bg.bgStartBody(B, tf, tf.placements[1]).body,

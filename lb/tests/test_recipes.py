@@ -67,7 +67,7 @@ def test_every_model_has_one_recipe_and_every_recipe_passes_the_library_check():
     models = [m["id"] for m in json.loads((LIBRARY_DIR / "models.json").read_text())["models"]]
     assert sorted(lib) == sorted(models)
     for mid, r in lib.items():
-        assert r.file == f"recipes/{mid}/recipe.yml"
+        assert r.file == f"recipes/{r.base}/recipe.yml"
 
 
 def test_every_cluster_recipe_states_its_gb10_pair_target_and_every_stated_knob_says_where_it_comes_from():
@@ -553,7 +553,7 @@ def test_a_named_setting_carrying_a_line_break_or_a_stray_character_is_refused_a
 
 
 
-_FLEET_DOC = ("model: {m}\nname: x\nnode_engine: vllm\nnode_draft_checkpoint: false\nlaunch: {launch}\n"
+_FLEET_DOC = ("model: {m}\nname: x\nversion: null\nversions: {{}}\nnode_engine: vllm\nnode_draft_checkpoint: false\nlaunch: {launch}\n"
               "overrides: {{}}\ntargets: {{}}\n")
 
 
@@ -582,7 +582,7 @@ def test_launch_fleet_is_refused_not_true_or_beside_another_launch(launch, says)
 
 
 
-_LAUNCH_DOC = ("model: m\nname: x\nnode_engine: vllm\nnode_draft_checkpoint: false\nlaunch:\n  {mode}:\n"
+_LAUNCH_DOC = ("model: m\nname: x\nversion: null\nversions: {{}}\nnode_engine: vllm\nnode_draft_checkpoint: false\nlaunch:\n  {mode}:\n"
                "    {key}: {value}\noverrides: {{}}\ntargets: {{}}\n")
 
 
@@ -610,3 +610,62 @@ def test_both_qwen4_recipes_serve_one_window_and_stream_count():
     mlx = lib["qwen4-35b-a3b-tensorfold-mlx"].targets["1x-radeon8060s"].settings
     nv = lib["qwen4-35b-a3b-tensorfold-nvfp4"].targets["1x-gb10"].settings
     assert (mlx["max_model_len"], mlx["max_num_seqs"]) == (nv["max_model_len"], nv["max_num_seqs"]) == (131072, 4)
+
+
+@pytest.mark.parametrize("uncensored, original, target", [
+    ("qwen4-35b-a3b-uncensored-tensorfold-mlx", "qwen4-35b-a3b-tensorfold-mlx", "1x-radeon8060s"),
+    ("qwen4-35b-a3b-uncensored-tensorfold-nvfp4", "qwen4-35b-a3b-tensorfold-nvfp4", "1x-gb10"),
+    ("inkling-2-mini-derisked-tensorfold-nvfp4", "inkling-2-mini-tensorfold-nvfp4", "1x-gb10"),
+])
+def test_an_uncensored_model_stands_beside_its_original_never_in_its_place(uncensored, original, target):
+    """The operator, 2026-12-15: the uncensored models are set up ALONGSIDE the originals. Each is a model of its own —
+    its own served name, so no request for the original is ever answered by it — launched exactly as its original is."""
+    rows = {m["id"]: m for m in catalog_mod.document()["models"]}
+    assert rows[uncensored]["served_name"] != rows[original]["served_name"]
+    assert rows[uncensored]["path"] != rows[original]["path"]
+    lib = recipes.library()
+    assert lib[uncensored].launch == lib[original].launch
+    assert lib[uncensored].targets[target].settings == lib[original].targets[target].settings
+    assert lib[original].targets[target].variant is None
+
+
+# ── versions: one recipe, several weights (operator, 2026-12-15) ─────────────────────────────────────
+
+MLX, MLX_UNC = "qwen4-35b-a3b-tensorfold-mlx", "qwen4-35b-a3b-uncensored-tensorfold-mlx"
+
+
+def test_one_recipe_launches_every_version_at_the_settings_it_states_once():
+    lib = recipes.library()
+    assert (lib[MLX].version, lib[MLX].base, lib[MLX].name) == ("Original", MLX, "qwen4-tf")
+    assert (lib[MLX_UNC].version, lib[MLX_UNC].base, lib[MLX_UNC].name) == ("Uncensored", MLX, "qwen4-unc-tf")
+    assert lib[MLX_UNC].targets is lib[MLX].targets and lib[MLX_UNC].launch is lib[MLX].launch
+    assert lib[DENSE].version is None and lib[DENSE].base == DENSE and not lib[DENSE].versions
+
+
+def test_a_version_says_its_weights_file_name():
+    rows = {m["id"]: m for m in json.loads((LIBRARY_DIR / "models.json").read_text())["models"]}
+    assert recipes.weights_file(rows[MLX]) == "Qwen4-35B-A3B-4bit"
+    assert recipes.weights_file(rows[MLX_UNC]) == "Qwen4-35B-A3B-Uncensored-MLX-4bit"
+    assert recipes.weights_file({"sources": {"weights": None}}) is None
+
+
+@pytest.mark.parametrize("edit, said", [
+    (lambda d: d.update(version=None), "state it exactly when `versions` names others"),
+    (lambda d: d.update(versions={}), "state it exactly when `versions` names others"),
+    (lambda d: d["versions"][MLX_UNC].update(label="Original"), f"'Original' is already {MLX}'s"),
+    (lambda d: d["versions"][MLX_UNC].update(name="qwen4-tf"), f"'qwen4-tf' is already {MLX}'s"),
+    (lambda d: d["versions"][MLX_UNC].update(label="a\nb"), "must be a short label"),
+    (lambda d: d["versions"][MLX_UNC].update(settings={}), "unknown key"),
+    (lambda d: d["versions"].update({MLX: {"label": "X", "name": "x"}}), "is the recipe's own model"),
+    (lambda d: d["versions"].update({"nope": {"label": "X", "name": "x"}}), "'nope' is in no library/models.json row"),
+    (lambda d: d["versions"].update({DENSE: {"label": "X", "name": "x"}}), "a model is launched by one recipe"),
+], ids=["unlabelled", "label-alone", "label-twice", "name-twice", "label-line", "own-settings", "itself", "unknown", "two-recipes"])
+def test_a_broken_version_is_refused_naming_it(tmp_path, monkeypatch, edit, said):
+    assert said in _refused(tmp_path, monkeypatch, {f"recipes/{MLX}/recipe.yml": edit})
+
+
+def test_a_version_not_measured_is_refused_never_called_measured(tmp_path, monkeypatch):
+    def unmeasure(doc):
+        doc["measurements"] = [m for m in doc["measurements"] if m["model"] != MLX_UNC]
+    why = _refused(tmp_path, monkeypatch, {"measurements.json": unmeasure})
+    assert f"no measurement of {MLX_UNC} covers" in why, why

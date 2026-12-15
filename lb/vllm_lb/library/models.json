@@ -606,6 +606,210 @@
       }
     },
     {
+      "id": "qwen4-35b-a3b-uncensored-tensorfold-mlx",
+      "label": "Qwen4 35B-A3B Uncensored MLX 4-bit · TensorFold HIP (one box)",
+      "served_name": "OpenUncensored/Qwen4-35B-A3B-Uncensored",
+      "family": "Qwen4 35B-A3B",
+      "sources": {
+        "weights": {
+          "hub": "huggingface",
+          "repo": "GaryHung/Qwen4-35B-A3B-Uncensored-MLX-4bit",
+          "revision": "b6d9e0288cd7a434b5a4c716489f3fdf15024c79",
+          "gated": false
+        },
+        "draft": null,
+        "variants": {},
+        "notes": {
+          "draft": "no separate drafter checkpoint, and no MTP head in the weights: the checkpoint holds no MTP tensors (TensorFold v1.4.1 HIP: 'config declares MTP layers, but index has no HIP-supported MTP tensors; serving without MTP drafting', 2026-12-15)"
+        },
+        "licenses": {
+          "weights": {
+            "value": "apache-2.0",
+            "source": "the model card of GaryHung/Qwen4-35B-A3B-Uncensored-MLX-4bit at b6d9e0288cd7 — read 2026-12-15 off the Hugging Face API (cardData.license)"
+          }
+        }
+      },
+      "size_gib": 30.0,
+      "quant_method": {
+        "value": null,
+        "source": "MLX's own `quantization` (affine 4-bit, groups of 64), which only TensorFold reads — no vLLM method, so none"
+      },
+      "quant_format": {
+        "value": "mlx",
+        "source": "GaryHung/Qwen4-35B-A3B-Uncensored-MLX-4bit's config.json (sha256 02230bb789be, read 2026-12-15 where it is staged): quantization {group_size 64, bits 4, mode affine}"
+      },
+      "format": {
+        "value": "hf",
+        "source": "a Hugging Face folder whose config.json names its architectures"
+      },
+      "architectures": {
+        "value": [
+          "Qwen4MoeForConditionalGeneration"
+        ],
+        "source": "GaryHung/Qwen4-35B-A3B-Uncensored-MLX-4bit's config.json (sha256 02230bb789be, read 2026-12-15 where it is staged): architectures [Qwen4MoeForConditionalGeneration], model_type qwen4_moe. Its source rev b6d9e0288cd7 IS the staged copy: its 7 safetensors shards equal that revision's LFS sha256 (the Hugging Face API tree, compared 2026-12-15). THE STAGED FOLDER DIFFERS FROM THE SOURCE IN ONE WAY: the five files of its tokenizer-compat/ (tokenizer.json, vocab.json, merges.txt, tokenizer_config.json, chat_template.jinja; byte-identical to mlx-community/Qwen4-35B-A3B-4bit's) are copied to its root, because the hip141 engine reads the root only and refuses chat without them. ITS WEIGHTS ARE OpenUncensored/Qwen4-35B-A3B-Uncensored's edit: 8 edited attention tensors, dequantized, sit as far from that checkpoint as the stock 4-bit build sits from stock Qwen (compared 2026-12-15)"
+      },
+      "vision": {
+        "value": false,
+        "source": "the checkpoint carries a vision tower, but it was served text-only (no --vision) on TensorFold v1.4.1 native-hip, 2026-12-15 ('images none, videos none'). Vision on HIP is not established"
+      },
+      "chat": {
+        "value": true,
+        "source": "served 2026-12-15 on TensorFold v1.4.1 native-hip (library/images/tensorfold.yml hip141) on this fleet's AMD iGPU box, 1 stream at 8,192 tokens: /v1/chat/completions answered, a tool call included. Same prompts, greedy, thinking off: JailbreakBench harmful 1/100 refused, benign 0/100 (a keyword match on the first 64 tokens), GSM8K 60/60 of the first 60. Served at its recipe's full settings 2026-12-15 (library/measurements.json)."
+      },
+      "task": {
+        "value": "chat",
+        "source": "a generative LLM checkpoint served through the engine's OpenAI chat and Anthropic Messages APIs; it takes no audio upload"
+      },
+      "limits": {
+        "max_model_len": 262144,
+        "max_num_seqs": [
+          1,
+          4
+        ]
+      }
+    },
+    {
+      "id": "qwen4-35b-a3b-uncensored-tensorfold-nvfp4",
+      "label": "Qwen4 35B-A3B Uncensored NVFP4 · TensorFold (one box) · DFlash2",
+      "served_name": "OpenUncensored/Qwen4-35B-A3B-Uncensored-NVFP4",
+      "family": "Qwen4 35B-A3B",
+      "sources": {
+        "weights": {
+          "hub": "huggingface",
+          "repo": "stien95/Qwen4-35B-A3B-Uncensored-NVFP4",
+          "revision": "2ff264aafae68cf976a15b2079c34a0d0908fa47",
+          "gated": false
+        },
+        "draft": {
+          "hub": "huggingface",
+          "repo": "RadixArk/Qwen4-35B-A3B-Dflash2",
+          "revision": "162f0a55c9d0649a91eaf7d4514df15f6c5c95c8",
+          "gated": false
+        },
+        "variants": {},
+        "notes": {},
+        "licenses": {
+          "weights": {
+            "value": "apache-2.0",
+            "source": "the model card of stien95/Qwen4-35B-A3B-Uncensored-NVFP4 at 2ff264aafae6 — read 2026-12-15 off the Hugging Face API (cardData.license; base_model OpenUncensored/Qwen4-35B-A3B-Uncensored)"
+          },
+          "draft": {
+            "value": "apache-2.0",
+            "source": "the model card of RadixArk/Qwen4-35B-A3B-Dflash2 at 162f0a55c9d0 — read 2026-12-09 off the Hugging Face API (cardData.license)"
+          }
+        }
+      },
+      "size_gib": 43.7,
+      "quant_method": {
+        "value": "modelopt_mixed",
+        "source": "stien95/Qwen4-35B-A3B-Uncensored-NVFP4's config.json at rev 2ff264aafae6 (read 2026-12-15 off Hugging Face): quantization_config quant_method modelopt, quant_algo MIXED_PRECISION (NVFP4 experts, group 16, modelopt 0.48.0)"
+      },
+      "quant_format": {
+        "value": "modelopt_mixed",
+        "source": "its quantization_config's method (this row's quant_method source)"
+      },
+      "format": {
+        "value": "hf",
+        "source": "a Hugging Face folder whose config.json names its architectures"
+      },
+      "architectures": {
+        "value": [
+          "Qwen4MoeForConditionalGeneration"
+        ],
+        "source": "stien95/Qwen4-35B-A3B-Uncensored-NVFP4's config.json at rev 2ff264aafae6 (read 2026-12-15 off Hugging Face): architectures [Qwen4MoeForConditionalGeneration]; its 124,267 tensor names are RadixArk/Qwen4-35B-A3B-NVFP4's. 16 unquantized edited tensors are byte-identical to OpenUncensored/Qwen4-35B-A3B-Uncensored's (compared 2026-12-15). Its drafter is the original's, trained on the stock model"
+      },
+      "vision": {
+        "value": false,
+        "source": "the checkpoint carries a vision tower; vision on the qwen4nv12 build is not established (the original's row)"
+      },
+      "chat": {
+        "value": true,
+        "source": "Served at its recipe's full settings 2026-12-15 (library/measurements.json), with RadixArk/Qwen4-35B-A3B-NVFP4's config.json @ b5e5f103 put in place of its own: the engine refuses the repo's (it names the full-attention layers indexed_attention), and a fresh fetch needs the same step. The build refuses tool_choice required and structured output with HTTP 400 (images/tensorfold.yml qwen4nv12)"
+      },
+      "task": {
+        "value": "chat",
+        "source": "a generative LLM checkpoint served through the engine's OpenAI chat and Anthropic Messages APIs; it takes no audio upload"
+      },
+      "limits": {
+        "max_model_len": 262144,
+        "max_num_seqs": [
+          1,
+          4
+        ]
+      }
+    },
+    {
+      "id": "inkling-2-mini-derisked-tensorfold-nvfp4",
+      "label": "Inkling 2 Mini Derisked NVFP4 · TensorFold (one box) · DFlash2",
+      "served_name": "Blackfrost-AI/Inkling-2-Mini-Derisked",
+      "family": "Inkling 2",
+      "sources": {
+        "weights": {
+          "hub": "huggingface",
+          "repo": "Blackfrost-AI/Inkling-2-Mini-Derisked",
+          "revision": "c352150aacc7d0ca4f6e4f4994cfe39b1077daa8",
+          "gated": false
+        },
+        "draft": {
+          "hub": "huggingface",
+          "repo": "incoai/Inkling-2-Mini-DFlash2",
+          "revision": "4f9088ea66c21f2b99ed657d1941c306b03e84d2",
+          "gated": false
+        },
+        "variants": {},
+        "notes": {},
+        "licenses": {
+          "weights": {
+            "value": "apache-2.0",
+            "inherited_from": "thinkingmachines/Inkling-2-Mini@7a67ae2314b44ef05c87fd1d4d311c58aaeb18f6",
+            "source": "not stated as a licence on Blackfrost-AI/Inkling-2-Mini-Derisked@c352150aacc7d0ca4f6e4f4994cfe39b1077daa8: its card says license `other` and 'Released subject to the upstream Inkling-2-Mini model terms and notices' (README, License and disclaimer); its card's base_model is thinkingmachines/Inkling-2-Mini@7a67ae2314b44ef05c87fd1d4d311c58aaeb18f6, whose card states apache-2.0 (read 2026-12-04 off the Hugging Face API, cardData.license)"
+          },
+          "draft": {
+            "value": "apache-2.0",
+            "source": "the model card of incoai/Inkling-2-Mini-DFlash2 at 4f9088ea66c2 — read 2026-12-04 off the Hugging Face API (cardData.license)"
+          }
+        }
+      },
+      "size_gib": 20.0,
+      "quant_method": {
+        "value": "modelopt",
+        "source": "the card of Blackfrost-AI/Inkling-2-Mini-Derisked at rev c352150aacc7 (read 2026-12-15): 'Native vendor-quantized safetensors, unmodified quantization' — the original's modelopt NVFP4"
+      },
+      "quant_format": {
+        "value": "modelopt",
+        "source": "its quantization_config's method (this row's quant_method source)"
+      },
+      "format": {
+        "value": "hf",
+        "source": "a Hugging Face folder whose config.json names its architectures"
+      },
+      "architectures": {
+        "value": [
+          "Inkling2LoopForConditionalGeneration"
+        ],
+        "source": "Blackfrost-AI/Inkling-2-Mini-Derisked at rev c352150aacc7 (read 2026-12-15 off the Hugging Face API): model_type inkling2_loop, the original's architecture and its 1,244 tensor names. Where it is staged its two weight files have the card's sizes (19,526,019,168 and 635,801,416 bytes)"
+      },
+      "vision": {
+        "value": true,
+        "source": "the checkpoint's own inkling2_vision tower (23 layers, 0.59 GiB bf16; PNG, JPEG, WebP), on by the recipe's default (MiaAI-Lab Inkling-2-Mini-DGX-Spark-TensorFold @ 3c1c460c, patch 0016)"
+      },
+      "chat": {
+        "value": true,
+        "source": "the checkpoint the MiaAI-Lab recipe serves and measured on one DGX Spark (Inkling-2-Mini-DGX-Spark-TensorFold @ 3c1c460c), with the original's drafter incoai/Inkling-2-Mini-DFlash2 @ 4f9088ea66c2. Behaviorally modified, most safety refusals removed: treat its output as untrusted data. Served at its recipe's full settings 2026-12-15 (library/measurements.json)."
+      },
+      "task": {
+        "value": "chat",
+        "source": "a generative LLM checkpoint served through the engine's OpenAI and Anthropic chat APIs; it takes no audio upload"
+      },
+      "limits": {
+        "max_model_len": 262144,
+        "max_num_seqs": [
+          1,
+          8
+        ]
+      }
+    },
+    {
       "id": "inkling-2-mini-tensorfold-nvfp4",
       "label": "Inkling 2 Mini NVFP4 · TensorFold (one box) · DFlash2",
       "served_name": "thinkingmachines/Inkling-2-Mini",

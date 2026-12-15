@@ -4,6 +4,8 @@
 # Start takes, each with its source. A null knob is one the engine refuses: it is not sent. Every key is required.
 model: whisper-large-v3-turbo
 name: whisper-turbo
+version: null
+versions: {}
 node_engine: vllm
 node_draft_checkpoint: false
 launch:

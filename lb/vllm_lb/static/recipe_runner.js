@@ -86,10 +86,27 @@ function rrRecipes(B, key, q) {
   if (!lb) return [];
   const words = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
   const rs = fbRecipes(B).filter((r) => r.task === lb.task).filter((r) => {
-    const hay = [r.name, r.model, r.id].filter((x) => x != null).join(' ').toLowerCase();
+    const hay = [r.name, r.model, r.id, r.version, r.file].filter((x) => x != null).join(' ').toLowerCase();
     return words.every((w) => hay.includes(w));
   });
-  return [...rs.filter((r) => r.lit), ...rs.filter((r) => !r.lit)];
+  // ONE ROW A RECIPE, its versions switched inside it (operator, 2026-12-15): a search that only one version matches
+  // ("uncensored") leaves that one standing for the recipe, so it is the one picked
+  return rrLitFirst(fbGrouped(B, rs));
+}
+const rrLitFirst = (rs) => [...rs.filter((r) => r.lit), ...rs.filter((r) => !r.lit)];
+
+/** The recipe row server `s` runs — its version — or null (written by hand, or no longer in the library). */
+const rrServed = (B, s) => (s.recipe ? fbRecipe(B, s.recipe) : null);
+
+/** Can server `s` switch version here: {versions, ok, why} — null where its recipe has one model. Only a stopped
+ *  one-box server does (servers_api.py `version`). */
+function rrSwitchable(B, x) {
+  const r = rrServed(B, x.s);
+  const versions = r ? fbVersions(B, r) : [];
+  if (versions.length < 2) return null;
+  if ((x.s.boxes || []).length > 1) return { r, versions, ok: false, why: 'A server across two boxes keeps its version' };
+  if (x.s.removing_at) return { r, versions, ok: false, why: 'Being removed' };
+  return { r, versions, ok: x.phase.cls === 'stopped', why: x.phase.cls === 'stopped' ? '' : 'Stop it first to switch version' };
 }
 
 /** A recipe's engine and targets in a few words: "TensorFold · 1 box", "vLLM · 2 boxes · TP=2". */
@@ -242,6 +259,10 @@ function rrRowHtml(B, st, x, tab) {
   }
   const plus = `<button class="rr-btn rr-plus" type="button" data-act="plus" data-v="${id}"${x.plus.ok ? '' : ` disabled title="${rrE(x.plus.why)}"`} aria-label="Add a box running ${id}'s recipe">+</button>`;
   const more = `<button class="rr-btn rr-more" type="button" data-act="menu" data-v="${id}" aria-label="More for ${id}" aria-expanded="${st.menu === s.name}">⋯</button>`;
+  // ITS VERSION: one recipe, several weights — a select while it is stopped, greyed with why while it is not
+  const sv = rrSwitchable(B, x);
+  const ver = !sv ? '' : `<select class="rr-ver" data-act="version" data-v="${id}" aria-label="Version ${id} runs"${sv.ok ? '' : ` disabled title="${rrE(sv.why)}"`}>${sv.versions.map((v) => `<option value="${rrE(v.id)}"${v.id === s.recipe ? ' selected' : ''}>${rrE(v.version)}</option>`).join('')}</select>`;
+  const model = sv ? `${fbRecipeName(B, sv.r)}${sv.r.file ? ` · ${sv.r.file}` : ''}` : s.model;
   let menu = '';
   if (st.menu === s.name) {
     const others = fbLbs(B).filter((l) => l.name !== s.load_balancer && (s.task == null || l.task === s.task));
@@ -250,8 +271,8 @@ function rrRowHtml(B, st, x, tab) {
   }
   return `<li class="rr-row${sel ? ' rr-sel' : ''}" data-server="${id}"><button class="rr-pick" type="button" data-act="select" data-v="${id}" aria-current="${sel}">
     <i class="rr-dot rr-${ph.mark}" aria-hidden="true"></i><b>${rrE(x.label)}</b><span class="rr-state">${rrE(ph.text)}</span>
-    <span class="rr-sub">${rrE((s.boxes || []).join(' + '))}${s.model ? ` · ${rrE(s.model)}` : ''}</span></button>
-    <span class="rr-acts">${plus}${sw}${more}</span>${why}${menu}</li>`;
+    <span class="rr-sub">${rrE((s.boxes || []).join(' + '))}${model ? ` · ${rrE(model)}` : ''}</span></button>
+    <span class="rr-acts">${ver}${plus}${sw}${more}</span>${why}${menu}</li>`;
 }
 
 /** The port shown in load balancer `name`'s input: the one being typed, else its own, else the range's lowest free. */
@@ -368,13 +389,19 @@ function rrWizHeadHtml(B, st) {
   return `<h3 class="rr-title">${title}</h3><button class="rr-x" type="button" data-act="close" aria-label="Close">×</button>`;
 }
 
+/** The picked recipe's version: the switch while running one, its label for "+" (one more of what the server runs). */
+function rrVersionHtml(B, r, mode) {
+  if (mode === 'run') return fbVersionHtml(B, r) && `<span class="rr-versions">${fbVersionHtml(B, r)}</span>`;
+  return r.version ? `<span class="rr-versions">${rrE(r.version)}<span class="fb-file">${rrE(r.file || '')}</span></span>` : '';
+}
+
 /** Step 1: the recipe list under the search — or the recipe picked. */
 function rrRecipesHtml(B, st) {
   const w = st.wiz;
   if (w.recipe) {
     const r = fbRecipe(B, w.recipe);
     if (!r) return '<p class="rr-bad">The recipe picked is no longer in the library.</p>';
-    return `<p class="rr-picked"><b>${rrE(fbPickName(r))}</b>${r.size_gib != null ? ` · ${fbGb(r.size_gib)} GB` : ''}<span class="rr-sub">${rrE(rrRecipeWords(r))}</span>${w.mode === 'run' ? '<button class="rr-link" type="button" data-act="recipe" data-v="">change</button>' : ''}</p>`;
+    return `<p class="rr-picked"><b>${rrE(fbRecipeName(B, r))}</b>${r.size_gib != null ? ` · ${fbGb(r.size_gib)} GB` : ''}<span class="rr-sub">${rrE(rrRecipeWords(r))}</span>${w.mode === 'run' ? '<button class="rr-link" type="button" data-act="recipe" data-v="">change</button>' : ''}${rrVersionHtml(B, r, w.mode)}</p>`;
   }
   const rs = rrRecipes(B, w.lb, w.q);
   if (!rs.length) return w.q ? `<p class="rr-empty">No recipe matches “${rrE(w.q)}”.</p>` : `<p class="rr-empty">No recipe of ${rrE(fbTask((fbLbs(B).find((l) => l.name === w.lb) || {}).task))} is in the recipe library.</p>`;
@@ -385,9 +412,9 @@ function rrRecipesHtml(B, st) {
     const label = fbCause(r.kind);
     const sz = r.size_gib != null ? `<span class="rr-sz">${fbGb(r.size_gib)} GB</span>` : '';
     if (r.lit) {
-      return `<button class="rr-recipe" type="button" data-act="recipe" data-v="${rrE(r.id)}" aria-disabled="false"><b>${rrE(fbPickName(r))}</b>${sz}<span class="rr-sub">${rrE(rrRecipeWords(r))}</span></button>`;
+      return `<button class="rr-recipe" type="button" data-act="recipe" data-v="${rrE(r.id)}" aria-disabled="false"><b>${rrE(fbRecipeName(B, r))}</b>${sz}<span class="rr-sub">${rrE([rrRecipeWords(r), fbVersionWords(B, r)].filter(Boolean).join(' · '))}</span></button>`;
     }
-    return `<div class="rr-recipe rr-off"><button class="rr-rname" type="button" data-act="recipe" data-v="${rrE(r.id)}" aria-disabled="true"><b>${rrE(fbPickName(r))}</b>${sz}<span class="rr-sub">${rrE(rrRecipeWords(r))}</span></button>
+    return `<div class="rr-recipe rr-off"><button class="rr-rname" type="button" data-act="recipe" data-v="${rrE(r.id)}" aria-disabled="true"><b>${rrE(fbRecipeName(B, r))}</b>${sz}<span class="rr-sub">${rrE(rrRecipeWords(r))}</span></button>
       <span class="rr-why">not available · ${rrE(label || r.reason)} <button class="rr-link" type="button" data-act="why" data-v="r:${rrE(r.id)}" aria-expanded="${open}">${open ? 'hide' : 'why'}</button></span>${open ? `<span class="rr-full">${rrE(r.reason)}</span>` : ''}</div>`;
   }).join('')}</div>`;
 }
@@ -519,6 +546,12 @@ function rrAct(act, d) {
     w.recipe = v; w.picks = new Set(); w.refused = null; w.why = null;
     return rrRender();
   }
+  if (act === 'version' && w) {
+    const r = fbRecipe(B, v);
+    if (!r || !r.lit || w.mode !== 'run') return undefined;
+    w.recipe = v; w.refused = null; w.why = null;          // the ticks stay: the same boxes, judged for this version
+    return rrRender();
+  }
   if (act === 'pick' && w) {
     const dd = rrWizData(B, st);
     const o = dd && dd.options.find((x) => x.key === v);
@@ -582,6 +615,12 @@ function rrChange(t) {
   if (act === 'lbTask' && st.newLb) { st.newLb.task = t.value; return rrRender(); }
   if (act === 'lbNewPort' && st.newLb) { st.newLb.port = t.value; st.newLb.err = ''; return rrRender(); }
   if (act === 'lbPort') { st.port = { lb: t.dataset.v, value: t.value, err: '' }; return rrRender(); }
+  if (act === 'version') {
+    const n = t.dataset.v;
+    const to = fbRecipe(fbState.B || {}, t.value);
+    if (!to) return undefined;
+    return rrAfter(fbSend('POST', `${rrSrv(n)}/version`, { model: to.id }, `${n} now runs ${to.version} (${to.file}) at its next Start`));
+  }
   if (act === 'move') {
     const n = t.dataset.v;
     st.menu = null;

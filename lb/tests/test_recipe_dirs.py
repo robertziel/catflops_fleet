@@ -44,10 +44,13 @@ def test_every_shipped_recipe_directory_meets_the_standard():
 
 def test_the_standalone_files_exist_exactly_where_a_one_box_target_has_tested_settings():
     for mid, recipe in recipes.library(ROOT).items():
+        if recipe.version_of:
+            continue                                    # a version has no directory of its own
         files = recipe_dirs.files_of(ROOT / mid)
         runnable = recipe_dirs.standalone_targets(recipe)
         assert (".env.example" in files) == bool(runnable), mid
-        assert {f for f in files if f.startswith("targets/")} == {f"targets/{t.key}.env" for t in runnable}, mid
+        assert {f for f in files if f.startswith("targets/")} == {
+            f"targets/{recipe_dirs.target_file(v, t.key)}.env" for v in recipe_dirs.versions_of(ROOT, recipe) for t in runnable}, mid
         assert {"README.md", "NOTICE", "LICENSE", "CHANGELOG.md", ".gitignore", "tests/check.sh"} <= files, mid
     assert [t.key for t in recipe_dirs.standalone_targets(recipes.library(ROOT)[TF27])] == ["1x-gb10"]
     # an untested one-box target (settings: null) is no standalone
@@ -60,6 +63,8 @@ def test_every_recipe_naming_an_engine_build_has_an_image_and_only_one_naming_no
     file's launch block names its image) has none, and its README says why — that case and no other."""
     with_image = without = 0
     for mid, recipe in recipes.library(ROOT).items():
+        if recipe.version_of:
+            continue                                    # a version has no directory of its own
         files = recipe_dirs.files_of(ROOT / mid)
         readme = (ROOT / mid / "README.md").read_text()
         names_build = recipe.node_build is not None or recipe.cluster is not None
@@ -92,7 +97,7 @@ def test_a_recipe_naming_a_build_with_no_target_to_build_it_for_is_refused(root)
 
 
 def test_every_recipe_carries_the_repositorys_licence_as_its_own():
-    for mid in recipes.library(ROOT):
+    for mid in recipe_dirs.directories(ROOT):
         assert (ROOT / mid / "LICENSE").read_text() == (recipe_dirs.TEMPLATE_DIR / "LICENSE").read_text(), mid
     assert "Apache License" in (recipe_dirs.TEMPLATE_DIR / "LICENSE").read_text()
 
@@ -148,7 +153,8 @@ def test_the_dockerfile_is_the_template_byte_for_byte_and_copies_no_weights():
 def test_the_notice_names_every_checkpoint_and_its_licence():
     from vllm_lb.catalog import library_sources
     for mid, s in library_sources().items():
-        text = (ROOT / mid / "NOTICE").read_text()
+        # a version's checkpoints are in the NOTICE of the recipe that launches it
+        text = (ROOT / recipes.library(ROOT)[mid].base / "NOTICE").read_text()
         for role, lic in s.licenses.items():
             src = s.roles()[role]
             assert f"- {role}: " in text and lic.value in text, (mid, role)
@@ -157,7 +163,7 @@ def test_the_notice_names_every_checkpoint_and_its_licence():
 
 
 def test_the_readme_has_the_standard_sections_in_order():
-    for mid in recipes.library(ROOT):
+    for mid in recipe_dirs.directories(ROOT):
         heads = re.findall(r"^## (.+)$", (ROOT / mid / "README.md").read_text(), re.M)
         assert tuple(heads) == recipe_dirs.README_SECTIONS, mid
 
@@ -370,7 +376,7 @@ def test_an_inherited_licence_renders_in_notice_as_its_chain_never_as_a_bare_lic
     template's branch for an inherited licence (catalog.License.inherited_from), never hand-written text."""
     from vllm_lb.catalog import model_sources
     seen = 0
-    for mid in recipes.library(ROOT):
+    for mid in recipe_dirs.directories(ROOT):
         notice = (ROOT / mid / "NOTICE").read_text()
         s = model_sources(recipe_dirs._row(mid))
         for role, lic in s.licenses.items():
@@ -409,7 +415,7 @@ def _supported_rows(text: str) -> dict[str, str]:
 def test_the_supported_table_has_one_row_per_recipe_linking_its_directory():
     text = recipe_dirs.supported(ROOT, "lb/vllm_lb/library/recipes/")
     rows = _supported_rows(text)
-    assert list(rows) == sorted(recipes.library(ROOT))
+    assert list(rows) == sorted(recipe_dirs.directories(ROOT))
     assert f"[`{TF27}`](lb/vllm_lb/library/recipes/{TF27}/README.md)" in rows[TF27]
 
 
@@ -435,3 +441,17 @@ def test_the_cli_table_prints_the_render(capsys, monkeypatch):
     monkeypatch.setenv("LB_RECIPES_ROOT", str(ROOT))
     assert recipe_dirs.main(["table", "x/"]) == 0
     assert capsys.readouterr().out == recipe_dirs.supported(ROOT, "x/")
+
+
+def test_a_version_has_a_target_file_and_no_directory():
+    base, other = "qwen4-35b-a3b-tensorfold-mlx", "qwen4-35b-a3b-uncensored-tensorfold-mlx"
+    assert base in recipe_dirs.directories(ROOT) and other not in recipe_dirs.directories(ROOT)
+    own = (ROOT / base / "targets" / "1x-radeon8060s.env").read_text()
+    unc = (ROOT / base / "targets" / "1x-radeon8060s.uncensored.env").read_text()
+    assert "EDGE_NODE_SERVED_NAME=Qwen/Qwen4-35B-A3B\n" in own
+    assert "EDGE_NODE_SERVED_NAME=OpenUncensored/Qwen4-35B-A3B-Uncensored\n" in unc
+    with pytest.raises(recipe_dirs.Problem, match=f"a version of {base}"):
+        recipe_dirs.render(ROOT, other)
+    readme, notice = (ROOT / base / "README.md").read_text(), (ROOT / base / "NOTICE").read_text()
+    for name in ("Qwen4-35B-A3B-4bit", "Qwen4-35B-A3B-Uncensored-MLX-4bit"):
+        assert name in readme and name in notice, name

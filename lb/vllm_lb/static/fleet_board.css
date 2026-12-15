@@ -48,6 +48,8 @@
 .fb-seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: var(--radius-pill); overflow: hidden; }
 .fb-seg button { border: 0; background: transparent; padding: 4px 10px; cursor: pointer; min-height: 30px; }
 .fb-seg button[aria-pressed="true"] { background: var(--ink); color: var(--panel); }
+.fb-seg button:disabled { color: var(--muted); cursor: not-allowed; }
+.fb-file { color: var(--muted); font-size: var(--fs-82); overflow-wrap: anywhere; }
 .fb-fail { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 14px 12px; border-top: 1px solid var(--line); }
 .fb-fail span { flex: 1 1 200px; overflow-wrap: anywhere; }
 

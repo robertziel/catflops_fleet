@@ -521,9 +521,9 @@ def _as_json(body: bytes, content_type: str | None) -> dict | None:
 #: successor from — so a refusal never names a route that does not exist.
 SERVER_ACTIONS = {"": "POST", "estimate": "GET", "attach": "POST", "detach": "POST", "kv/clear": "POST",
                   "default": "POST", "default/clear": "POST", "keep": "POST", "retry": "POST", "label": "POST",
-                  "move": "POST"}
+                  "move": "POST", "version": "POST"}
 #: The Fleet board's server actions (servers_api.py) — and DELETE of the server itself, its bin.
-BOARD_ACTIONS = ("keep", "retry", "label", "move")
+BOARD_ACTIONS = ("keep", "retry", "label", "move", "version")
 #: The words a caller starts and stops a server with, and the switch's `enabled` each one means (no route was ever
 #: named so; the switch is what STARTS a server).
 SWITCH_WORDS = {"start": True, "stop": False}
@@ -3255,7 +3255,7 @@ class Proxy:
             if method == "POST":
                 h.read_body()
             return self._not_in_run(h, name)
-        if action in ("retry", "move"):
+        if action in ("retry", "move", "version"):
             return getattr(self.servers_api, action)(h, name)
         if action == "estimate":
             return self.cluster_estimate(h, urllib.parse.urlsplit(h.path).query, name=name)

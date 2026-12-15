@@ -4,6 +4,8 @@
 # Start takes, each with its source. A null knob is one the engine refuses: it is not sent. Every key is required.
 model: qwen3.8-27b-sglang-dflash2
 name: qwen27b-sglang
+version: null
+versions: {}
 node_engine: sglang
 node_draft_checkpoint: false
 launch:

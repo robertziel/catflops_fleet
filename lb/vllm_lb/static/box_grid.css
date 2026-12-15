@@ -278,3 +278,11 @@
 /* THE (load balancer, model)'s WINDOW CONTROL on the row head (box_grid.js bgWindowHtml): small, inline, no dialog */
 .bg-win-edit { display: inline-flex; gap: 4px; align-items: center; }
 .bg-win-n { width: 9ch; font: inherit; font-size: 0.85em; padding: 1px 4px; }
+
+/* ONE RECIPE, SEVERAL VERSIONS (2026-12-15): the version beside a row's name, and the switch in the modal and a pill */
+.bg-version { flex: none; padding: 0 .45rem; border: 1px solid var(--line-strong); border-radius: var(--radius-pill);
+  color: var(--ink-dim); font-size: var(--small); }
+.bg-versions { justify-self: start; }
+.bg-versions button { font: inherit; font-size: var(--small); color: inherit; }
+.bg-versions button[aria-pressed="true"] { color: var(--panel); }
+.bg-list .bg-versions { margin: .35rem 0 .2rem; }

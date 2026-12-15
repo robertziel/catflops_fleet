@@ -21,11 +21,27 @@ the file tables below equal to the code.
 |---|---|
 | `model` | the models.json id; must equal its directory's name |
 | `name` | the stem for server names (a taken name gets `-2`, `-3`, …) |
+| `version` | what the recipe's own model is called among its versions (`Original`), or null when it has one model only |
+| `versions` | `<model-id>` → `{label, name}`: the other weights this recipe launches exactly as it states (an uncensored edit of the original), each a models.json row of its own with its served name, source and measurement; `{}` for one model |
 | `node_engine` | the engine a one-box fleet node runs it on, or null |
 | `node_draft_checkpoint` | true when a node also mounts a separate drafter checkpoint |
 | `launch` | how it is launched, whatever the hardware: `launch.<mode>` (`cluster`, `classic`) gives the engine, build, parsers, drafter, `engine_args` and flags; `launch.node.build` names the build of `node_engine` a one-box target's local node runs (required by a one-box target with settings); `launch.fleet: true` says the fleet file's server entry (its image and launch block) runs this model and the recipe states no launch of its own: `true` only, beside no other launch, and its README says so. An empty `launch` is refused by `check` ("launch is empty: fill it") |
 | `overrides` | `overrides.<accelerator>`: launch keys that change on one accelerator (DeepSeek-V4's B12X kernels on `nvidia-sm121`) |
 | `targets` | `<boxes>x-<type>` → one hardware shape and the settings stated for it; `{}` for a model only a node or the broker launches |
+
+### Versions of a recipe
+
+Weights that differ only in what was trained into them (the original, an uncensored edit of it) launch alike, so they
+are one recipe. The file states the launch once; `version` labels its own model, `versions` each other one. A version
+has no directory, and no launch key or setting of its own. It keeps its own models.json row (served name, source,
+licence) and its own measurement, because `estimated` must be true of every version. Its model id still names it
+everywhere a recipe id is taken: a fleet entry, a Start, the catalog. So a request for the original never reaches
+another version.
+
+The recipe runner shows one row per recipe and a switch between its versions, with the weights' file name
+(`sources.weights.repo` without its publisher). `POST /lb/servers/<n>/version {model}` switches a stopped one-box
+server in place: its name, box, port, load balancer and last settings stay, and nothing is started. It is refused when
+the server is not off, or when that version's files are not on its box.
 
 ## Target keys
 
@@ -93,6 +109,7 @@ both boxes): a standalone compose for it would be a second launch path, so it ha
 | `tests/smoke.sh` | the template's: a running standalone lists its served name on `/v1/models` and passes the inference-stats check ("Inference stats") |
 | `compose/` | the node's compose files copied byte for byte from `deploy/standalone` (`node.yml`, `node-gpu.<runtime>.yml`, `node-mfu.<on\|off>.yml`, `node-engine.<engine>.yml`) |
 | `targets/<target>.env` | one per such target: `COMPOSE_FILE`, the engine image, and the node-env lines of the target's launch — the gateway's own assembly (`fleet.recipe_launch`, `fleet.launch_lines`) |
+| `targets/<target>.<version>.env` | the same for each other version of the recipe (`versions`), its label in lower case |
 
 A standalone runs as `docker compose --env-file .env --env-file targets/<target>.env up -d node`; its checkpoints sit
 on the model drive at the standard layout (`hub/models--<org>--<name>/snapshots/<revision>`), so boxes that mount one

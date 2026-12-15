@@ -10,6 +10,7 @@
   POST   /lb/servers/<n>/retry               a failed (or stalled) server asked up again: 202 {desired}
   POST   /lb/servers/<n>/label {label}       its board name, display only: 200 {server, label}
   POST   /lb/servers/<n>/move {group, box?}  a recipe server moved to another lane: 202 {server, moved_to, removing_at}
+  POST   /lb/servers/<n>/version {model}     a stopped recipe server's other weights: 200 {server, recipe, version}
 
 A DROP (`create`) is one step under the run's lock (ClusterRun.lock, then the fleet store's — the one lock order of every
 fleet write): placed (placement.py: the target that fits the lane, the candidate priced by `ClusterRun.blockers_for`),
@@ -69,6 +70,11 @@ MOVING: a recipe server dropped on another lane is placed there afresh (same rec
 the settings its switch holds now, behind the load balancer it is behind now, and the old one gets a pending removal
 that names the new one (`moved_to`): Keep on the old one is the Undo — it cancels the removal and removes the new one
 at once.
+
+SWITCHING VERSION (`version`; recipes.py VERSIONS): a STOPPED one-box recipe server takes another version of its recipe
+(the original, an uncensored edit) in place — its name, box, port and load balancer stay, and so do the settings its
+last Start ran at: every version launches alike. Nothing is stopped or started by it (the Start is the operator's), and
+a version whose files are not on the box is refused naming what is missing: "+ Run recipe" fetches them.
 """
 from __future__ import annotations
 
@@ -1031,6 +1037,62 @@ class ServersApi:
         self.proxy.hub.notify_change()
         return h.send_json(202, {"server": name, "moved_to": answer["server"], "removing_at": pending["removing_at"],
                                  "boxes": answer["boxes"], "load_balancer": answer["load_balancer"]})
+
+    def version(self, h, name: str) -> None:
+        """POST /lb/servers/<n>/version {model} — another version of its recipe, in place (see the module)."""
+        from vllm_lb import node_control as nc
+        from vllm_lb import recipes
+        body = self._body(h, f"a version switch (POST /lb/servers/{name}/version)", ("model",))
+        if body is None:
+            return None
+        server = self.run.cfg.fleet.servers.get(name) if self.run.cfg.fleet is not None else None
+        if server is None or server.recipe is None:
+            return _refuse(h, 409, "server_has_no_recipe", f"{name} was not started from a recipe: it has no versions")
+        lib = recipes.library()
+        now, new = lib[server.recipe], lib.get(body["model"])
+        if new is None or new.base != now.base:
+            have = ", ".join(f"{r.model} ({r.version})" for r in lib.values() if r.base == now.base and r.version)
+            return _refuse(h, 409, "not_a_version", f"{body['model']!r} is no version of {name}'s recipe {now.base}: "
+                                                    f"its versions are {have or 'none but its own model'}")
+        if new.model == now.model:
+            return _refuse(h, 409, "version_unchanged", f"{name} already runs {new.version}")
+        if new.targets[server.target].boxes != 1:
+            return _refuse(h, 409, "version_not_switchable", f"{name} runs across {len(server.boxes)} boxes: only a "
+                                                             f"one-box server switches version in place")
+        if self.provisioner.phase(name) is not None:
+            return _refuse(h, 409, "server_not_off", f"{name} is being prepared: stop it first")
+        box = server.boxes[0].name
+        why = self.look(new.model, server.group, box, server.target)       # what its box holds, asked now
+        if why:
+            return _refuse(h, 503, "box_not_ready", why)
+        with self.run.lock:
+            if not self._off(name):
+                return _refuse(h, 409, "server_not_off", f"{name} is not off: stop it first, then switch its version")
+            p = placement.place(self.run, new.model, server.group, box, catalog=self.proxy.catalog,
+                                inventory=inv.inventory_of(self.run.cfg), pins_dir=self.pins_dir, name=name,
+                                target=server.target, seen=self.provisioner.seen, share=True)
+            if not p.lit:
+                return _refuse(h, 409, "recipe_unplaceable", f"{new.model} cannot run on {box}: {p.reason}")
+            if p.provision:
+                return _refuse(h, 409, "version_not_on_box", (
+                    f"{new.version} is not ready on {box} ({', '.join(str(s['phase']) for s in p.provision)} first): run "
+                    f"it there once with + Run recipe, which prepares it"))
+            store = nc.IntentStore(self.proxy.hub.cluster_cfgs[name].cluster_state_path)
+            try:
+                wish = store.read()
+            except ValueError as exc:
+                return _refuse(h, 409, "intent_unreadable", f"{name}'s stored wish cannot be read: {exc}")
+            try:
+                self._put(name, "recipe", new.model)
+            except FleetRefused as exc:
+                return _refuse(h, exc.status, exc.kind, str(exc))
+            if wish is not None:
+                # THE SETTINGS ITS LAST START RAN AT STAY, the model they name moves with the entry (its next Start
+                # reads this wish); the image is the recipe's build, the same for every version.
+                store.write(nc.DOWN, {**wish["launch"], "model": new.model}, now=self.proxy.hub.clock())
+        log.info("[servers] %s switched from %s to %s (%s)", name, now.model, new.model, new.version)
+        self.proxy.hub.notify_change()
+        return h.send_json(200, {"server": name, "recipe": new.model, "version": new.version})
 
     @staticmethod
     def _knobs() -> tuple[str, ...]:

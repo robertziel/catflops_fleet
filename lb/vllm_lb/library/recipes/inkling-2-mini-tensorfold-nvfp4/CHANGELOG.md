@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-15
+
+- Version `Uncensored`: inkling-2-mini-derisked-tensorfold-nvfp4, launched at the same settings as the original and run at them on this fleet
+  (library/measurements.json). It replaces that model's own recipe directory.
+
 ## 2026-12-04 (measured)
 
 - Measured on one GB10 of this fleet at the target's own settings (8 x 262,144, fp8 KV, DFlash2, vision, thinking): loaded in 57.9 s; 8 concurrent 7,215-token prompts x 1,500 generated tokens all answered 200 in 54-77 s; peak 65.23 GiB. `1x-gb10` kv_cache_memory 37 → 40 GiB (the engine's own 4.91 GiB a stream x 8 = 39.28, rounded up; the page's 4.59 is under it), `estimated: false`; library/measurements.json gains its engine_memory, 26.0 GiB beside the streams, so a Start is no longer refused. Its /metrics + /health pass `python -m vllm_lb.stats_check`.
