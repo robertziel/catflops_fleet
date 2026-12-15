@@ -5,8 +5,16 @@ This directory holds no weights and no engine. A launch of it fetches the checkp
 the licence it is published under, and runs the engine build(s) below.
 
 CHECKPOINTS
+
+version Original (qwen4-35b-a3b-tensorfold-nvfp4)
 - weights: RadixArk/Qwen4-35B-A3B-NVFP4 @ b5e5f103d0413640b83981af5b9cb932fd0e6d53 (huggingface)
   licence: apache-2.0 — the model card of RadixArk/Qwen4-35B-A3B-NVFP4 at b5e5f103d041 — read 2026-12-09 off the Hugging Face API (cardData.license; base_model Qwen/Qwen4-35B-A3B)
+- draft: RadixArk/Qwen4-35B-A3B-Dflash2 @ 162f0a55c9d0649a91eaf7d4514df15f6c5c95c8 (huggingface)
+  licence: apache-2.0 — the model card of RadixArk/Qwen4-35B-A3B-Dflash2 at 162f0a55c9d0 — read 2026-12-09 off the Hugging Face API (cardData.license)
+
+version Uncensored (qwen4-35b-a3b-uncensored-tensorfold-nvfp4)
+- weights: stien95/Qwen4-35B-A3B-Uncensored-NVFP4 @ 2ff264aafae68cf976a15b2079c34a0d0908fa47 (huggingface)
+  licence: apache-2.0 — the model card of stien95/Qwen4-35B-A3B-Uncensored-NVFP4 at 2ff264aafae6 — read 2026-12-15 off the Hugging Face API (cardData.license; base_model OpenUncensored/Qwen4-35B-A3B-Uncensored)
 - draft: RadixArk/Qwen4-35B-A3B-Dflash2 @ 162f0a55c9d0649a91eaf7d4514df15f6c5c95c8 (huggingface)
   licence: apache-2.0 — the model card of RadixArk/Qwen4-35B-A3B-Dflash2 at 162f0a55c9d0 — read 2026-12-09 off the Hugging Face API (cardData.license)
 

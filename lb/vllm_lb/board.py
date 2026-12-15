@@ -84,7 +84,7 @@ def document(proxy) -> dict:
         if unknown:
             # ITS ROW fails, never the document: a target whose engine the library lacks (see `_targets`).
             out_recipes.append({
-                "id": rid, "name": recipe.name, "model": _value(row.get("label")) if row.get("label") else None,
+                "id": rid, **_version(recipe, row), "name": recipe.name, "model": _value(row.get("label")) if row.get("label") else None,
                 "family": _value(row.get("family", "")), "task": _value(row.get("task")),
                 "size_gib": _value(row.get("size_gib")), "lit": False, "reason": unknown, "kind": None,
                 "targets": {}, "placements": [], "blocked": []})
@@ -102,7 +102,7 @@ def document(proxy) -> dict:
         reason = "" if lit else (fitting[0].reason if fitting
                                  else next((p.reason for p in places if p.reason), placement.needs(recipe)))
         out_recipes.append({
-            "id": rid, "name": recipe.name, "model": _value(row.get("label")) if row.get("label") else None,
+            "id": rid, **_version(recipe, row), "name": recipe.name, "model": _value(row.get("label")) if row.get("label") else None,
             "family": _value(row.get("family", "")), "task": _value(row.get("task")),
             "size_gib": _value(row.get("size_gib")), "lit": lit,
             "reason": reason, "kind": kind_of(reason), "targets": targets,
@@ -121,6 +121,14 @@ def document(proxy) -> dict:
             "servers": _servers(proxy),
             # STARTS QUEUED UNTIL THEIR PLACE IS FREE (inform.WAIT): what each waits on, or why it was refused
             "waiting": proxy.servers_api.waiting()}
+
+
+def _version(recipe, row: dict) -> dict:
+    """What tells a recipe's versions apart (recipes.py VERSIONS): `recipe`, the one id they share — the runner shows one
+    recipe for it and switches between them — `version`, this one's label (None: the recipe has one model), and `file`,
+    its weights as their publisher names them."""
+    from vllm_lb.recipes import weights_file
+    return {"recipe": recipe.base, "version": recipe.version, "file": weights_file(row)}
 
 
 def _targets(recipe) -> tuple[dict, str]:

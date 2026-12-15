@@ -4,6 +4,11 @@
 # Every key is required.
 model: qwen4-35b-a3b-tensorfold-mlx
 name: qwen4-tf
+version: Original
+versions:
+  qwen4-35b-a3b-uncensored-tensorfold-mlx:
+    label: Uncensored
+    name: qwen4-unc-tf
 node_engine: tensorfold
 node_draft_checkpoint: false
 launch:

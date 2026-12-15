@@ -44,6 +44,15 @@ each refusal names the file and what is wrong:
      refuses it, `estimated: false`
      only with a measurement covering the shape, seats and context within the model's own limits, the variant one the
      model has a source for.
+VERSIONS (operator, 2026-12-15: "since only model changed, can't we have one recipe that allows load multiple model
+versions"). Weights that differ only in what was trained into them (the original, an uncensored edit of it) launch
+alike, so they are ONE recipe: `version` labels the recipe's own model and `versions.<model-id>` each other one, with
+its server-name stem. Every launch key and setting is the recipe's, stated once. A version keeps its own models.json row
+— its served name, source, licence — and its own measurement, because those ARE different: a request for the original
+never reaches another version. `load` gives each version a Recipe of its own under its model id (`Recipe.base` names the
+directory it is from), so a fleet entry, a Start and the catalog read a version as they read any recipe. A version is
+held to the same library check, so `estimated` must be true of every version: one not measured yet is measured first.
+
 Check 5 — whether a target can be PLACED — is runtime state, never a refusal: `unlit` says "not available to install yet"
 and why (the image pin incomplete, a checkpoint role with no source). A one-box target is placed like a two-box one:
 its recipe server runs as a local node of the recipe's node build (`launch.node.build`) on that box.
@@ -60,7 +69,7 @@ from __future__ import annotations
 import functools
 import re
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Mapping
@@ -80,7 +89,9 @@ RECIPE_FILE = "recipe.yml"
 PINS_DIR = Path(__file__).resolve().parents[2] / "deploy" / "images"
 
 #: THE SCHEMA: every key of a recipe and of a target, all required — a null is stated, never defaulted.
-RECIPE_KEYS = ("model", "name", "node_engine", "node_draft_checkpoint", "launch", "overrides", "targets")
+RECIPE_KEYS = ("model", "name", "version", "versions", "node_engine", "node_draft_checkpoint", "launch", "overrides", "targets")
+#: A VERSION of a recipe (`versions.<model-id>`): other weights of the same model, launched exactly as the recipe states.
+VERSION_KEYS = ("label", "name")
 TARGET_KEYS = ("type", "boxes", "cards_per_box", "link", "variant", "settings", "source", "estimated")
 SCHEMA: Mapping[str, tuple[str, ...]] = MappingProxyType({"recipe": RECIPE_KEYS, "target": TARGET_KEYS})
 
@@ -225,6 +236,14 @@ class Target:
 
 
 @dataclass(frozen=True)
+class Version:
+    """Other weights a recipe launches (module docstring, VERSIONS): what they are called, and their server-name stem."""
+
+    label: str
+    name: str
+
+
+@dataclass(frozen=True)
 class Recipe:
     """One library/recipes/<model-id>/recipe.yml, read (`parse`) — its shape only; `check_library` judges it."""
 
@@ -240,6 +259,22 @@ class Recipe:
     node_build: str | None = None
     #: `launch.fleet: true` — the fleet file's server entry runs it; False: the recipe states its own launch.
     fleet_launch: bool = False
+    #: What this model is called among the recipe's versions ("Original"); None: the recipe has one model only.
+    version: str | None = None
+    #: model id → the OTHER versions the recipe file states ({} on a recipe of one model, and on a version's own).
+    versions: Mapping[str, Version] = MappingProxyType({})
+    #: The model id whose directory states this recipe, for a version; "" where that is its own.
+    version_of: str = ""
+
+    @property
+    def base(self) -> str:
+        """The model id whose recipe directory states this launch — the one id every version of it shares."""
+        return self.version_of or self.model
+
+    def expanded(self) -> "list[Recipe]":
+        """This recipe, then one for each of its versions: the same launch and targets under the version's model."""
+        return [self, *(replace(self, model=mid, name=v.name, version=v.label, versions=MappingProxyType({}),
+                                version_of=self.model) for mid, v in self.versions.items())]
 
     @property
     def cluster(self) -> Mapping[str, Any] | None:
@@ -353,6 +388,7 @@ def parse(stem: str, text: str, where: str) -> Recipe:
                                  f"launches")
     if not isinstance(raw["name"], str) or not _STEM.fullmatch(raw["name"]):
         raise r.fail(("name",), f"the server-name stem must match {_STEM.pattern}, got {raw['name']!r}")
+    version, versions = _versions(r, raw)
     if raw["node_engine"] is not None and not isinstance(raw["node_engine"], str):
         raise r.fail(("node_engine",), f"must be an engine name or null, got {raw['node_engine']!r}")
     if not isinstance(raw["node_draft_checkpoint"], bool):
@@ -409,7 +445,51 @@ def parse(stem: str, text: str, where: str) -> Recipe:
     return Recipe(model=model, name=raw["name"], node_engine=raw["node_engine"],
                   node_draft_checkpoint=raw["node_draft_checkpoint"], launch=MappingProxyType(dict(launch)),
                   overrides=MappingProxyType(dict(raw["overrides"])), targets=MappingProxyType(targets), file=where,
-                  node_build=node_build, fleet_launch=fleet_launch)
+                  node_build=node_build, fleet_launch=fleet_launch, version=version, versions=versions)
+
+
+#: A version's label: printable and short — a switch's button.
+_VERSION_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .+-]{0,23}")
+
+
+def version_slug(label: str) -> str:
+    """A version's label as a file name part (targets/<target>.<slug>.env): "Uncensored" → "uncensored"."""
+    return re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")
+
+
+def _versions(r: _Reader, raw: Mapping[str, Any]) -> tuple[str | None, Mapping[str, Version]]:
+    """`version` and `versions`: a label for the recipe's own model exactly when it has others, each other one a
+    models.json id with its own label and server-name stem — no two alike, so a switch never shows two same words."""
+    own, others = raw["version"], raw["versions"]
+    if not isinstance(others, dict):
+        raise r.fail(("versions",), "must map each other version's model id to its label and name ({} for a recipe of "
+                                    "one model)")
+    if (own is None) != (not others):
+        raise r.fail(("version",), "labels the recipe's own model among its versions: state it exactly when `versions` "
+                                   "names others, else null")
+    out, labels, stems = {}, {}, {raw["name"]: raw["model"]}
+    if own is not None:
+        _version_label(r, ("version",), own)
+        labels[version_slug(own)] = raw["model"]
+    for mid, v in others.items():
+        path = ("versions", mid)
+        if not isinstance(mid, str) or mid == raw["model"]:
+            raise r.fail(path, "is the recipe's own model: `version` labels that one")
+        r.keys(path, v, VERSION_KEYS)
+        _version_label(r, (*path, "label"), v["label"])
+        if not isinstance(v["name"], str) or not _STEM.fullmatch(v["name"]):
+            raise r.fail((*path, "name"), f"the server-name stem must match {_STEM.pattern}, got {v['name']!r}")
+        for key, value, seen in (("label", version_slug(v["label"]), labels), ("name", v["name"], stems)):
+            if value in seen:
+                raise r.fail((*path, key), f"{v[key]!r} is already {seen[value]}'s")
+            seen[value] = mid
+        out[mid] = Version(v["label"], v["name"])
+    return own, MappingProxyType(out)
+
+
+def _version_label(r: _Reader, path: tuple, v: Any) -> None:
+    if not isinstance(v, str) or not _VERSION_LABEL.fullmatch(v):
+        raise r.fail(path, f"must be a short label ({_VERSION_LABEL.pattern}), got {v!r}")
 
 
 def _target(r: _Reader, key: str, raw: Any) -> Target:
@@ -537,7 +617,11 @@ def load(directory: str | Path | None = None) -> Mapping[str, Recipe]:
             raise ValueError(f"{label(d, sub.name)}: missing — a recipe directory holds its {RECIPE_FILE} "
                              f"(docs/design/recipes.md)")
         recipe = parse(sub.name, yamlfile.read_text(f), label(d, sub.name))
-        out[recipe.model] = recipe
+        for one in recipe.expanded():
+            if one.model in out:
+                raise ValueError(f"{recipe.file}: {one.model} is already {out[one.model].file}'s: a model is launched "
+                                 f"by one recipe — its own directory, or one recipe's `versions`")
+            out[one.model] = one
     return MappingProxyType(out)
 
 
@@ -547,6 +631,13 @@ def load(directory: str | Path | None = None) -> Mapping[str, Recipe]:
 def _value(fact: Any) -> Any:
     """A models.json `{value, source}` fact's value (a bare value as it is)."""
     return fact.get("value") if isinstance(fact, dict) and "value" in fact else fact
+
+
+def weights_file(row: Mapping[str, Any]) -> str | None:
+    """THE FILE NAME of a model's weights as its publisher names them — its source's repository name (models.json
+    `sources.weights.repo` without the publisher), what tells two versions apart; None where no source is stated."""
+    src = (row.get("sources") or {}).get("weights") or {}
+    return str(src["repo"]).rsplit("/", 1)[-1] if src.get("repo") else None
 
 
 def has_ple_table(measured: Mapping[str, Any] | None) -> bool:

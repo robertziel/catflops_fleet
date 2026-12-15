@@ -191,6 +191,26 @@ const fbRecipes = (B) => (Array.isArray(B.recipes) ? B.recipes : []);
 const fbGroups = (B) => (Array.isArray(B.groups) ? B.groups : []);
 const fbBoxes = (B) => fbGroups(B).flatMap((g) => g.boxes || []);
 const fbBox = (B, name) => fbBoxes(B).find((b) => b.name === name) || null;
+/** THE VERSIONS of recipe row `r` — every row of the same recipe (`recipe`), the recipe's own model first; [r] alone for a
+ *  recipe of one model. The weights differ (the original, an uncensored edit), the launch is one. */
+const fbVersions = (B, r) => (r.recipe == null ? [r] : fbRecipes(B).filter((x) => x.recipe === r.recipe));
+/** ONE ROW PER RECIPE from rows `rs` (a filtered list): its name is the recipe's own model's; picking it picks the
+ *  version it stands for — the first of `rs` that can run, else the first. */
+function fbGrouped(B, rs) {
+  const seen = new Set();
+  return rs.filter((r) => { const k = r.recipe == null ? r.id : r.recipe; return seen.has(k) ? false : seen.add(k); })
+    .map((r) => { const same = rs.filter((x) => x.id === r.id || (r.recipe != null && x.recipe === r.recipe)); return same.find((x) => x.lit) || r; });
+}
+/** The recipe's name, whichever version `r` is: its own model's. */
+const fbRecipeName = (B, r) => fbPickName(fbVersions(B, r)[0] || r);
+/** "Original / Uncensored", for a recipe's row; '' for one model. */
+const fbVersionWords = (B, r) => { const vs = fbVersions(B, r); return vs.length > 1 ? vs.map((v) => v.version).join(' / ') : ''; };
+/** THE VERSION SWITCH: one button a version, the picked one pressed, and its file's name under it; '' for one model. */
+function fbVersionHtml(B, r) {
+  const vs = fbVersions(B, r);
+  if (vs.length < 2) return '';
+  return `<span class="fb-seg" role="group" aria-label="Version">${vs.map((v) => `<button type="button" data-act="version" data-v="${fbEsc(v.id)}" aria-pressed="${v.id === r.id}"${v.lit ? '' : ` disabled title="${fbEsc(v.reason || '')}"`}>${fbEsc(v.version)}</button>`).join('')}</span><span class="fb-file">${fbEsc(r.file || '')}</span>`;
+}
 const fbRecipe = (B, id) => fbRecipes(B).find((r) => r.id === id) || null;
 /** The REPLICAS of `s`'s model: every server of the same model ref (`model_id`, any box) — a model dropped on two boxes
  *  is two servers, `<name>` and `<name>-2` (placement.py). `s` alone when it names no model. Not all of them take
@@ -682,7 +702,7 @@ function fbBarHtml(B, ui, now) {
       : ui.why ? `<span class="fb-bad">${fbEsc(ui.why)}</span>`
       : picks.length ? `<b>${fbPlural(picks.length, 'server')}</b>: ${fbEsc(picks.map((p) => p.boxes.join(' + ')).join(', '))}${fbEsc(fbProvision(picks))}`
         : `<b>${fbEsc(fbPickName(r))}</b>${r.size_gib != null ? ` · ${fbGb(r.size_gib)} GB` : ''} — ${ui.n > 1 ? 'tap the linked boxes' : npl > 1 ? 'tap a lit box, or two' : 'tap the lit box'}`;
-    let h = `<span class="fb-msg">${msg}</span>`;
+    let h = `<span class="fb-msg">${msg}</span>${fbVersionHtml(B, r)}`;
     if (spans.length > 1) {
       h += `<span class="fb-seg" role="group" aria-label="How many boxes per server">${spans.map((n) => `<button type="button" data-act="n" data-v="${n}" aria-pressed="${ui.n === n}">${n > 1 ? `Across ${n} boxes` : '1 box each'}</button>`).join('')}</span>`;
     }
@@ -864,15 +884,15 @@ function fbPickerHtml(B, ui) {
   let rows = 0;
   tasks.forEach((task) => {
     if (forLb && forLb.task !== task) return;
-    const rs = fbRecipes(B).filter((r) => r.task === task);
+    const rs = fbGrouped(B, fbRecipes(B).filter((r) => r.task === task));
     h += `<div class="fb-pk-group">${fbEsc(fbTask(task))}</div>`;
     rs.forEach((r) => {
       rows += 1;
       const spans = fbSpans(r);
       const fits = (r.placements || []).map((p) => p.boxes.join(' + ') + (spans.length > 1 && p.span > 1 ? ' as one' : ''));
       if ((r.placements || []).length) {
-        h += `<button class="fb-pk-row" type="button" data-recipe="${fbEsc(r.id)}" aria-disabled="false"><span class="fb-nm">${fbEsc(fbPickName(r))}</span><span class="fb-sz">${r.size_gib != null ? `${fbGb(r.size_gib)} GB` : ''}</span>
-        <span class="fb-why">fits ${fbEsc(fits.slice(0, 3).join(' · '))}</span></button>`;
+        h += `<button class="fb-pk-row" type="button" data-recipe="${fbEsc(r.id)}" aria-disabled="false"><span class="fb-nm">${fbEsc(fbRecipeName(B, r))}</span><span class="fb-sz">${r.size_gib != null ? `${fbGb(r.size_gib)} GB` : ''}</span>
+        <span class="fb-why">${fbVersionWords(B, r) ? `${fbEsc(fbVersionWords(B, r))} · ` : ''}fits ${fbEsc(fits.slice(0, 3).join(' · '))}</span></button>`;
         return;
       }
       // NOT AVAILABLE: a tag, the cause's label (its kind) and "why" — a tap opens the gateway's whole sentence; a kind
@@ -880,7 +900,7 @@ function fbPickerHtml(B, ui) {
       const c = fbRowCause(r);
       const label = fbCause(c.kind);
       const open = ui.pkWhy === r.id;
-      h += `<button class="fb-pk-row fb-pk-off" type="button" data-recipe="${fbEsc(r.id)}" aria-disabled="true"${label ? ` aria-expanded="${open}"` : ''}><span class="fb-nm">${fbEsc(fbPickName(r))}</span><span class="fb-sz">${r.size_gib != null ? `${fbGb(r.size_gib)} GB` : ''}</span>
+      h += `<button class="fb-pk-row fb-pk-off" type="button" data-recipe="${fbEsc(r.id)}" aria-disabled="true"${label ? ` aria-expanded="${open}"` : ''}><span class="fb-nm">${fbEsc(fbRecipeName(B, r))}</span><span class="fb-sz">${r.size_gib != null ? `${fbGb(r.size_gib)} GB` : ''}</span>
         <span class="fb-why"><span class="fb-tag"><svg class="fb-lock" viewBox="0 0 10 12" aria-hidden="true"><path d="M2.5 5V3.5a2.5 2.5 0 0 1 5 0V5"/><rect x="1" y="5" width="8" height="6.5" rx="1.2"/></svg>not available</span>${label
           ? ` ${fbEsc(c.prefix + label)}<span class="fb-more">${open ? 'hide' : 'why'}</span></span>${open ? `<span class="fb-why-full">${fbEsc(c.text)}</span>` : ''}`
           : `</span><span class="fb-why-full">${fbEsc(c.text)}</span>`}</button>`;
@@ -1020,6 +1040,12 @@ function fbAct(act, d) {
   if (act === 'refusedWhy') { if (ui.refused) ui.refused.open = !ui.refused.open; return fbRender(); }
   if (act === 'folders') { ui.fold = 'files'; return fbOpen('box', id, fbState.opener); }
   if (act === 'retryRead') return fbRefresh();
+  if (act === 'version') {
+    ui.recipe = d.v; ui.picks.clear(); ui.why = null; ui.refused = null;
+    const spans = fbSpans(fbRecipe(B, d.v));
+    if (!spans.includes(ui.n)) ui.n = spans[0];
+    return fbRender();
+  }
   if (act === 'n') {
     ui.n = +d.v; ui.picks.clear(); ui.why = null; ui.refused = null;
     const now = fbEntries(fbRecipe(B, ui.recipe), ui.n).pl;

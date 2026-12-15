@@ -4,6 +4,11 @@
 # Start takes, each with its source. A null knob is one the engine refuses: it is not sent. Every key is required.
 model: inkling-2-mini-tensorfold-nvfp4
 name: inkling2
+version: Original
+versions:
+  inkling-2-mini-derisked-tensorfold-nvfp4:
+    label: Uncensored
+    name: inkling2-unc
 node_engine: tensorfold
 node_draft_checkpoint: true
 launch:

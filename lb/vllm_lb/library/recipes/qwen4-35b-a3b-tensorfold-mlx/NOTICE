@@ -5,8 +5,14 @@ This directory holds no weights and no engine. A launch of it fetches the checkp
 the licence it is published under, and runs the engine build(s) below.
 
 CHECKPOINTS
+
+version Original (qwen4-35b-a3b-tensorfold-mlx)
 - weights: mlx-community/Qwen4-35B-A3B-4bit @ 8f55c0174eea7d6ee46ccaefdc1b59b219800209 (huggingface)
   licence: apache-2.0 — the model card of mlx-community/Qwen4-35B-A3B-4bit at 8f55c0174eea — read 2026-12-08 off the Hugging Face API (cardData.license; base_model Qwen/Qwen4-35B-A3B)
+
+version Uncensored (qwen4-35b-a3b-uncensored-tensorfold-mlx)
+- weights: GaryHung/Qwen4-35B-A3B-Uncensored-MLX-4bit @ b6d9e0288cd7a434b5a4c716489f3fdf15024c79 (huggingface)
+  licence: apache-2.0 — the model card of GaryHung/Qwen4-35B-A3B-Uncensored-MLX-4bit at b6d9e0288cd7 — read 2026-12-15 off the Hugging Face API (cardData.license)
 
 ENGINE BUILDS
 - tensorfold build hip141: deploy/images/tensorfold (TARGET hip141): TensorFold v1.4.1 (2ff9f5c3) built as native-hip for one AMD arch over the ROCm 10.1.0 dev base (pin hip141.amd-gfx1151.env), libtfgrammar from the same version's signed release archive

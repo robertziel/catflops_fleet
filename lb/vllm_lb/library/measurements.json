@@ -456,6 +456,22 @@
       }
     },
     {
+      "model": "inkling-2-mini-derisked-tensorfold-nvfp4",
+      "covers": [
+        {
+          "engine": "tensorfold",
+          "accelerator": "nvidia-sm121",
+          "tp": 1
+        }
+      ],
+      "covers_source": "the engine_memory source below names the run it was measured on",
+      "engine_memory": {
+        "gib": 27.1,
+        "max_num_seqs": 8,
+        "source": "measured 2026-12-15 on one GB10 of this fleet, tensorfold-inkling2:c4-dc2ca8a-1cc8894236e5-fleet.1 (TensorFold 1.3.2, images/tensorfold.yml inkling2), Blackfrost-AI/Inkling-2-Mini-Derisked @ c352150a + incoai/Inkling-2-Mini-DFlash2 @ 4f9088ea, vision on, thinking on, fp8 KV, 8 streams at a 262,144-token window, the image's 9 GiB reserve: the engine's start line states the model at 64.37 GiB with 8 streams of 4.91 GiB each (39.28 GiB). Under 8 concurrent prompts of about 4,600 tokens each generating 1,500 (all 200, 94 s) /health memory.peak was 70,841,103,272 B = 65.98 GiB and nvidia-smi used_memory, read once after them, 67,927 MiB = 66.33 GiB, so 27.05 GiB beside the 39.28 GiB of streams; kept as 27.1, the larger reading rounded up. NOT counted: the engine's prompt cache (13.4 GiB at most here), which it sizes at start from the memory left above its reserve"
+      }
+    },
+    {
       "model": "qwen4-35b-a3b-tensorfold-mlx",
       "covers": [
         {
@@ -472,6 +488,22 @@
       }
     },
     {
+      "model": "qwen4-35b-a3b-uncensored-tensorfold-mlx",
+      "covers": [
+        {
+          "engine": "tensorfold",
+          "accelerator": "amd-gfx1151",
+          "tp": 1
+        }
+      ],
+      "covers_source": "the engine_memory source below names the run it was measured on",
+      "engine_memory": {
+        "gib": 27.6,
+        "max_num_seqs": 4,
+        "source": "measured 2026-12-15 on this fleet's Radeon 8060S box (124.9 GiB MemTotal), tensorfold-hip141:v1.4.1-gfx1151-fleet.1 (TensorFold v1.4.1 2ff9f5c3 native-hip, images/tensorfold.yml hip141), GaryHung/Qwen4-35B-A3B-Uncensored-MLX-4bit @ b6d9e028, bf16 KV, no MTP, --context 131072 --parallel 4 --prompt-cache-gib 4, beside the original model's server, idle but for its health checks. The engine's start line: '23.29 GiB on the device, 4 streams of 131136 positions, 3.44 GiB each' — 13.76 GiB of stream caches, which the recipe's kv_cache_memory (14 GiB, whole) states. The WHOLE engine, read as the drop of /proc/meminfo MemAvailable from before it started (59.25 GiB) to its lowest under 4 concurrent prompts of about 102,800 tokens (19.57 GiB, sampled every 2 s): 39.68 GiB — 25.92 beside the stream caches. Its prompt cache then held 2,382 of the 4,096 MiB it may fill: the 1.67 GiB left is added, 27.59, kept as 27.6. The startup reserve (12.5 GiB, the image's TENSORFOLD_MEMORY_RESERVE_GIB) is not in it"
+      }
+    },
+    {
       "model": "qwen4-35b-a3b-tensorfold-nvfp4",
       "covers": [
         {
@@ -485,6 +517,22 @@
         "gib": 26.5,
         "max_num_seqs": 4,
         "source": "measured 2026-12-09 on one GB10 (DGX Spark) of this fleet, tensorfold-qwen4nv12:c05d9ff3-v1.2-fleet.1 (images/tensorfold.yml qwen4nv12) started the way node-engine.tensorfold.yml starts it (--backend cuda, the DFlash2 drafter RadixArk/Qwen4-35B-A3B-Dflash2 @ 162f0a55, --context 131072 --parallel 4 --prompt-cache-gib 0), RadixArk/Qwen4-35B-A3B-NVFP4 @ b5e5f103. The engine's start line: 'model 24.94 GiB; 4 streams at once, 3.50 GiB each at a 131072-token window, of 71.3 GiB left after a 12.2 GiB reserve' — 14.0 GiB of stream caches, which the recipe's kv_cache_memory (14 GiB) states; it sizes them itself and reads no TENSORFOLD_KV_POOL_GIB. The WHOLE engine, read as the drop of /proc/meminfo MemAvailable from the engine stopped (110.10 GiB) to its lowest under 4 concurrent 126,049-token prompts (69.62 GiB, sampled every 1 s; all 4 answered, prefill ~3,650 tok/s across the 4): 40.48 GiB — 14.0 of stream caches and 26.48 beside them (weights, the drafter, workspace); kept as 26.5, rounded up. The same day at --context 65536 (4 x 1.91 GiB of streams) the part beside them read 26.41 under 4 x 62,319-token prompts: it does not grow with the window. The startup reserve (12.2 GiB here: max(4 GiB, a tenth of the memory), images/tensorfold.yml qwen4nv12 startup_reserve) is not in it"
+      }
+    },
+    {
+      "model": "qwen4-35b-a3b-uncensored-tensorfold-nvfp4",
+      "covers": [
+        {
+          "engine": "tensorfold",
+          "accelerator": "nvidia-sm121",
+          "tp": 1
+        }
+      ],
+      "covers_source": "the engine_memory source below names the run it was measured on",
+      "engine_memory": {
+        "gib": 31.8,
+        "max_num_seqs": 4,
+        "source": "measured 2026-12-15 on one GB10 (DGX Spark) of this fleet, tensorfold-qwen4nv12:c05d9ff3-v1.2-fleet.1 (images/tensorfold.yml qwen4nv12), stien95/Qwen4-35B-A3B-Uncensored-NVFP4 @ 2ff264aa with RadixArk/Qwen4-35B-A3B-NVFP4's config.json in place of its own, the DFlash2 drafter RadixArk/Qwen4-35B-A3B-Dflash2 @ 162f0a55, --context 131072 --parallel 4 --prompt-cache-gib 0. The engine's start line: 'model 24.94 GiB; 4 streams at once, 3.50 GiB each at a 131072-token window, of 65.2 GiB left after a 12.2 GiB reserve' — 14.0 GiB of stream caches, which the recipe's kv_cache_memory (14 GiB) states. The WHOLE engine, read as the drop of /proc/meminfo MemAvailable from the engine stopped (104.03 GiB) to its lowest under 4 concurrent prompts of about 124,500 tokens (58.32 GiB, sampled every 1 s; all 4 answered, 140 s): 45.71 GiB — 31.71 beside the stream caches, kept as 31.8, rounded up. The original reads 26.48 the same way with the same start line; the 5.2 GiB between them is not explained and is kept, not trimmed. The startup reserve (12.2 GiB here) is not in it"
       }
     }
   ]

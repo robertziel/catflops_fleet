@@ -875,3 +875,98 @@ def test_a_staged_folder_with_a_stamp_not_ours_is_there_never_downloaded_into(li
     from vllm_lb import inventory
     p = _placed_staged(tmp_path, {WEIGHTS27: inventory.FOREIGN, DRAFT27: inventory.PRESENT})
     assert (p.lit, p.reason) == (True, "") and [s for s in p.provision if s.get("staged")] == [], p.provision
+
+
+# ── switching version in place (servers_api `version`; operator, 2026-12-15) ─────────────────────────
+
+TF27_UNC = f"{TF27}-unc"
+
+
+def _two_versions(library) -> None:
+    """The copied library's 27B with a second version: the same weights' row under another id and served name."""
+    import json
+    for name, key, field in (("models.json", "models", "id"), ("measurements.json", "measurements", "model")):
+        doc = json.loads((library / name).read_text())
+        row = json.loads(json.dumps(next(m for m in doc[key] if m[field] == TF27)))
+        row[field] = TF27_UNC
+        if key == "models":
+            row["served_name"] = "Test/27B-Uncensored"
+        doc[key].append(row)
+        (library / name).write_text(json.dumps(doc))
+    p = library / "recipes" / TF27 / "recipe.yml"
+    t = p.read_text()
+    assert "version: null\nversions: {}\n" in t
+    p.write_text(t.replace("version: null\nversions: {}\n",
+                           f"version: Original\nversions:\n  {TF27_UNC}: {{label: Uncensored, name: tf-unc}}\n"))
+
+
+@pytest.fixture
+def versioned(library, tmp_path, monkeypatch):
+    """`declared`, the 27B's recipe having two versions, both staged."""
+    import sys
+    from vllm_lb import node_control as nc
+    _two_versions(library)
+    monkeypatch.setattr(sys.modules[__name__], "STAGED", STAGED + f"  {TF27_UNC}: {{path: Qwen3.8-27B-Unc, draft: Qwen3.8-27B-DFlash2}}\n")
+    monkeypatch.setenv("LB_FLEET", str(tmp_path / "fleet.yml"))     # the gateway's catalog reads ITS fleet's folders
+    g = _gateway(tmp_path, text())
+    g.state = g.hub.cluster_cfgs["tf"].cluster_state_path
+    g.nc = nc
+    yield g
+    g.proxy.stop()
+
+
+def test_a_stopped_server_switches_version_in_place_keeping_its_settings(versioned):
+    g = versioned
+    g.off("tf")
+    store = g.nc.IntentStore(g.state)
+    store.write(g.nc.DOWN, {"model": TF27, "image": IMAGE_ID, "max_num_seqs": 2}, now=1.0)
+    before = g.fleet()["servers"]["tf"]
+    status, body = g.call("POST", "/lb/servers/tf/version", {"model": TF27_UNC})
+    assert status == 200 and body == {"server": "tf", "recipe": TF27_UNC, "version": "Uncensored"}, body
+    assert g.fleet()["servers"]["tf"] == {**before, "recipe": TF27_UNC}, "only its recipe: name, box, port stay"
+    wish = store.read()
+    assert (wish["state"], wish["launch"]) == (g.nc.DOWN, {"model": TF27_UNC, "image": IMAGE_ID, "max_num_seqs": 2})
+    g.off("tf")
+    status, body = g.call("POST", "/lb/servers/tf", {"enabled": True})
+    assert status == 200, body
+    assert (body["desired"]["launch"]["model"], body["desired"]["launch"]["max_num_seqs"]) == (TF27_UNC, 2)
+
+
+def test_a_running_server_never_switches_version(versioned):
+    g = versioned
+    g.hub.set_cluster({**(g.hub.cluster_views.get("tf") or {}), "state": "running"}, "tf")
+    status, body = g.call("POST", "/lb/servers/tf/version", {"model": TF27_UNC})
+    assert status == 409 and body["error"]["type"] == "server_not_off", body
+    assert g.fleet()["servers"]["tf"]["recipe"] == TF27
+
+
+@pytest.mark.parametrize("server, model, kind", [
+    ("tf", "qwen3.8-27b-nvidia-nvfp4", "not_a_version"), ("tf", TF27, "version_unchanged"),
+    ("pair", TF27, "server_has_no_recipe")])
+def test_a_version_switch_refuses_what_is_no_version_of_it(versioned, server, model, kind):
+    versioned.off("tf")
+    status, body = versioned.call("POST", f"/lb/servers/{server}/version", {"model": model})
+    assert status == 409 and body["error"]["type"] == kind, body
+
+
+def test_a_version_whose_files_are_not_on_the_box_is_refused_and_nothing_written(versioned):
+    g = versioned
+    g.off("tf")
+
+    class OnlyTheOriginal:
+        def probe(self, box, ssh, paths):
+            return {p: "Unc" not in p for p in paths}
+
+        def markers(self, box, ssh, paths):
+            return {p: None for p in paths}
+    g.proxy.servers_api.provisioner._remote = OnlyTheOriginal()
+    status, body = g.call("POST", "/lb/servers/tf/version", {"model": TF27_UNC})
+    assert status == 409 and body["error"]["type"] in ("version_not_on_box", "recipe_unplaceable"), body
+    assert "verify" not in body["error"]["message"] and "node-1" in body["error"]["message"], body
+    assert g.fleet()["servers"]["tf"]["recipe"] == TF27
+
+
+def test_the_board_says_each_versions_recipe_label_and_file(versioned):
+    rows = {r["id"]: r for r in versioned.call("GET", "/lb/board")[1]["recipes"]}
+    assert (rows[TF27]["recipe"], rows[TF27]["version"]) == (TF27, "Original")
+    assert (rows[TF27_UNC]["recipe"], rows[TF27_UNC]["version"]) == (TF27, "Uncensored") and rows[TF27_UNC]["file"]

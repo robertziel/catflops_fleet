@@ -185,6 +185,46 @@ const doc = () => ({
   ok(rr.rrState.wiz.recipe === 'tf27' && rr.rrState.wiz.picks.size === 0, 'a lit one is picked; nothing pre-ticked');
 }
 
+// ── 2b. versions: one recipe, its weights switched inside it (operator, 2026-12-15) ─────────────────────────
+{
+  const two = () => {
+    const B = doc();
+    const tf = B.recipes[0];
+    Object.assign(tf, { recipe: 'tf27', version: 'Original', file: 'Qwen-27B-NVFP4' });
+    B.recipes.splice(1, 0, Object.assign({}, tf, { id: 'tf27-unc', name: 'tf27-unc', model: 'Qwen 27B Uncensored', version: 'Uncensored', file: 'Qwen-27B-Abliterated' }));
+    return B;
+  };
+  const B = two();
+  eq(rr.rrRecipes(B, 'chat', '').map((r) => r.id), ['tf27', 'wide', 'grey'], 'two versions are one recipe row');
+  eq(rr.rrRecipes(B, 'chat', 'uncensored').map((r) => r.id), ['tf27-unc'], 'a search only one version matches picks that one');
+  eq(rr.rrRecipes(B, 'chat', 'abliterated').map((r) => r.id), ['tf27-unc'], 'a file name is searched too');
+  const st = Object.assign(rr.rrFresh(), { lb: 'chat', wiz: { mode: 'run', lb: 'chat', recipe: null, q: '', picks: new Set() } });
+  ok(rr.rrRecipesHtml(B, st).includes('Original / Uncensored'), 'the row names its versions');
+  st.wiz.recipe = 'tf27-unc';
+  const h = rr.rrRecipesHtml(B, st);
+  ok(h.includes('<b>Qwen 27B · TensorFold</b>'), 'the recipe keeps its one name');
+  ok(/data-v="tf27"[^>]*aria-pressed="false"/.test(h) && /data-v="tf27-unc"[^>]*aria-pressed="true"/.test(h), 'the switch, the picked version pressed');
+  ok(h.includes('Qwen-27B-Abliterated'), "the picked version's file name");
+  st.wiz.mode = 'more';
+  ok(!rr.rrRecipesHtml(B, st).includes('data-act="version"'), '"+" adds the same version: no switch');
+  B.servers[0].recipe = 'tf27-unc';
+  B.servers[2] = Object.assign(B.servers[2], { recipe: 'tf27', boxes: ['box-b'] });
+  const top = rr.rrTopHtml(B, Object.assign(rr.rrFresh(), { lb: 'chat' }), NOW);
+  ok(/class="rr-ver"[^>]*data-v="tf"[^>]*disabled title="Stop it first/.test(top), 'a running server: its version greyed, saying why');
+  ok(/class="rr-ver"[^>]*data-v="pair"[^>]*aria-label="[^"]*">/.test(top), 'a stopped one switches');
+  ok(top.includes('Qwen-27B-Abliterated'), 'a server row says its file');
+  ok(!rr.rrTopHtml(doc(), Object.assign(rr.rrFresh(), { lb: 'chat' }), NOW).includes('rr-ver'), 'one model: no version select');
+  rr.fbState.B = B;
+  rr.rrState.wiz = Object.assign({}, st.wiz, { mode: 'run', recipe: 'tf27', picks: new Set(['x']) });
+  rr.rrAct('version', { v: 'tf27-unc' });
+  eq([rr.rrState.wiz.recipe, [...rr.rrState.wiz.picks]], ['tf27-unc', ['x']], 'switching keeps the ticked boxes');
+  rr.rrState.wiz = null;
+  calls.length = 0;
+  rr.rrChange({ value: 'tf27-unc', dataset: { act: 'version', v: 'pair' } });
+  eq(calls[0], ['POST', '/lb/servers/pair/version', { model: 'tf27-unc' }], "a stopped server's switch is one POST");
+  calls.length = 0;
+}
+
 // ── 3. options ───────────────────────────────────────────────────────────────────────────────────────────
 {
   const B = doc();

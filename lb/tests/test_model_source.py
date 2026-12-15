@@ -183,6 +183,11 @@ STATED = {
     ("qwen4-35b-a3b-tensorfold-mlx", "weights"): "mlx-community/Qwen4-35B-A3B-4bit@8f55c0174eea7d6ee46ccaefdc1b59b219800209",
     ("qwen4-35b-a3b-tensorfold-nvfp4", "weights"): "RadixArk/Qwen4-35B-A3B-NVFP4@b5e5f103d0413640b83981af5b9cb932fd0e6d53",
     ("qwen4-35b-a3b-tensorfold-nvfp4", "draft"): "RadixArk/Qwen4-35B-A3B-Dflash2@162f0a55c9d0649a91eaf7d4514df15f6c5c95c8",
+    ("qwen4-35b-a3b-uncensored-tensorfold-mlx", "weights"): "GaryHung/Qwen4-35B-A3B-Uncensored-MLX-4bit@b6d9e0288cd7a434b5a4c716489f3fdf15024c79",
+    ("qwen4-35b-a3b-uncensored-tensorfold-nvfp4", "weights"): "stien95/Qwen4-35B-A3B-Uncensored-NVFP4@2ff264aafae68cf976a15b2079c34a0d0908fa47",
+    ("qwen4-35b-a3b-uncensored-tensorfold-nvfp4", "draft"): "RadixArk/Qwen4-35B-A3B-Dflash2@162f0a55c9d0649a91eaf7d4514df15f6c5c95c8",
+    ("inkling-2-mini-derisked-tensorfold-nvfp4", "weights"): "Blackfrost-AI/Inkling-2-Mini-Derisked@c352150aacc7d0ca4f6e4f4994cfe39b1077daa8",
+    ("inkling-2-mini-derisked-tensorfold-nvfp4", "draft"): "incoai/Inkling-2-Mini-DFlash2@4f9088ea66c21f2b99ed657d1941c306b03e84d2",
 }
 
 
@@ -374,7 +379,7 @@ def test_an_inherited_licence_states_its_chain_to_the_card_that_states_it():
             assert lic.value.split("-")[0] in lic.source.split("whose card states ", 1)[1], (row["id"], role)
             # the chain is DATA too: the pinned base whose card states it, the one the NOTICE names
             assert lic.inherited_from == m.group(1), (row["id"], role)
-    assert inherited == 8
+    assert inherited == 9       # the Derisked Inkling twice: its original's twin, and its own model (2026-12-15)
     assert all(lic.inherited_from is None for row in _models() for lic in model_sources(row).licenses.values()
                if lic.source.startswith("the model card of "))
 

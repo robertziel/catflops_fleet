@@ -173,7 +173,8 @@ SOURCES: dict[str, Callable[[Path], list]] = {
     # A model whose row has an uncensored twin: where it is staged, the twin's folder is asked too (checkpoint.*).
     "uncensored_models": lambda r: [m["id"] for m in _json_rows(r, "models.json", "models") if "uncensored" in m],
     # A model whose recipe drafts with a SEPARATE checkpoint (DFlash2): the deployment names the drafter's folder.
-    "draft_models": lambda r: [x["model"] for x in _recipe_rows(r)
+    # Every version of such a recipe drafts too (`versions`: lb/vllm_lb/recipes.py).
+    "draft_models": lambda r: [mid for x in _recipe_rows(r) for mid in (x["model"], *x["versions"])
                                if x.get("node_draft_checkpoint")
                                or any(p.get("draft_checkpoint") for m, p in x["launch"].items()
                                       if m != FLEET_LAUNCH)],

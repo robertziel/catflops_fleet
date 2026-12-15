@@ -329,7 +329,7 @@ table differs from that render.
 | [`faster-whisper-large-v3`](lb/vllm_lb/library/recipes/faster-whisper-large-v3/README.md) | Whisper large-v3 · faster-whisper CT2 FP16 | transcription | the fleet file's server entry (`launch.fleet`) |
 | [`faster-whisper-large-v3-turbo`](lb/vllm_lb/library/recipes/faster-whisper-large-v3-turbo/README.md) | Whisper large-v3-turbo · faster-whisper CT2 FP16 | transcription | the fleet file's server entry (`launch.fleet`) |
 | [`glm-5.3-flash-nvfp4`](lb/vllm_lb/library/recipes/glm-5.3-flash-nvfp4/README.md) | GLM-5.3-Flash · MoE NVFP4 | chat | `2x-gb10` · vllm `glm53` · measured |
-| [`inkling-2-mini-tensorfold-nvfp4`](lb/vllm_lb/library/recipes/inkling-2-mini-tensorfold-nvfp4/README.md) | Inkling 2 Mini NVFP4 · TensorFold (one box) · DFlash2 | chat | `1x-gb10` · tensorfold `inkling2` · measured |
+| [`inkling-2-mini-tensorfold-nvfp4`](lb/vllm_lb/library/recipes/inkling-2-mini-tensorfold-nvfp4/README.md) | Inkling 2 Mini NVFP4 · TensorFold (one box) · DFlash2<br>Original: `Inkling-2-Mini`<br>Uncensored: `Inkling-2-Mini-Derisked` | chat | `1x-gb10` · tensorfold `inkling2` · measured |
 | [`mai-ui-2b`](lb/vllm_lb/library/recipes/mai-ui-2b/README.md) | MAI-UI 2B · Qwen3-VL BF16 | chat | the fleet file's server entry (`launch.fleet`) |
 | [`parakeet-tdt-0.6b-v3`](lb/vllm_lb/library/recipes/parakeet-tdt-0.6b-v3/README.md) | Parakeet TDT 0.6B v3 · NeMo | transcription | the fleet file's server entry (`launch.fleet`) |
 | [`qwen3.8-27b-dflash2`](lb/vllm_lb/library/recipes/qwen3.8-27b-dflash2/README.md) | Qwen3.8 27B · dense NVFP4, BF16 head · DFlash2 | chat | `2x-gb10` · vllm `fleet` · measured |
@@ -342,8 +342,8 @@ table differs from that render.
 | [`qwen3.8-flash-next-sglang`](lb/vllm_lb/library/recipes/qwen3.8-flash-next-sglang/README.md) | Qwen3.8 Flash-Next hibrid48 · MoE NVFP4 · SGLang NEXTN | chat | `2x-gb10` · sglang `fleet.4` · measured |
 | [`qwen3.8-flash-next-tensorfold-mlx-mtp`](lb/vllm_lb/library/recipes/qwen3.8-flash-next-tensorfold-mlx-mtp/README.md) | Qwen3.8 Flash-Next MLX 4-bit MTP · TensorFold 0.6.6 | chat | `2x-gb10` · tensorfold `py066` · measured |
 | [`qwen3.8-flash-next-tensorfold-nvfp4`](lb/vllm_lb/library/recipes/qwen3.8-flash-next-tensorfold-nvfp4/README.md) | Qwen3.8 Flash-Next NVFP4 · TensorFold native · RoCE | chat | `2x-gb10` · tensorfold `native` · measured |
-| [`qwen4-35b-a3b-tensorfold-mlx`](lb/vllm_lb/library/recipes/qwen4-35b-a3b-tensorfold-mlx/README.md) | Qwen4 35B-A3B MLX 4-bit · TensorFold HIP (one box) | chat | `1x-radeon8060s` · tensorfold `hip141` · measured |
-| [`qwen4-35b-a3b-tensorfold-nvfp4`](lb/vllm_lb/library/recipes/qwen4-35b-a3b-tensorfold-nvfp4/README.md) | Qwen4 35B-A3B NVFP4 · TensorFold (one box) · DFlash2 | chat | `1x-gb10` · tensorfold `qwen4nv12` · measured |
+| [`qwen4-35b-a3b-tensorfold-mlx`](lb/vllm_lb/library/recipes/qwen4-35b-a3b-tensorfold-mlx/README.md) | Qwen4 35B-A3B MLX 4-bit · TensorFold HIP (one box)<br>Original: `Qwen4-35B-A3B-4bit`<br>Uncensored: `Qwen4-35B-A3B-Uncensored-MLX-4bit` | chat | `1x-radeon8060s` · tensorfold `hip141` · measured |
+| [`qwen4-35b-a3b-tensorfold-nvfp4`](lb/vllm_lb/library/recipes/qwen4-35b-a3b-tensorfold-nvfp4/README.md) | Qwen4 35B-A3B NVFP4 · TensorFold (one box) · DFlash2<br>Original: `Qwen4-35B-A3B-NVFP4`<br>Uncensored: `Qwen4-35B-A3B-Uncensored-NVFP4` | chat | `1x-gb10` · tensorfold `qwen4nv12` · measured |
 | [`whisper-large-v3-turbo`](lb/vllm_lb/library/recipes/whisper-large-v3-turbo/README.md) | Whisper large-v3-turbo · vLLM FP16 | transcription | the fleet file's server entry (`launch.fleet`) |
 <!-- supported-recipes:end -->
 

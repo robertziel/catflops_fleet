@@ -159,3 +159,9 @@ button.rr-recipe:hover { background: var(--row-hover); }
 
 /* a busy place: a quiet mark, its reason in the hover title (inform.WAIT) */
 .rr-wait { opacity: .6; font-size: .92em; cursor: help; }
+
+/* ONE RECIPE, SEVERAL VERSIONS (2026-12-15): the switch with the picked file's name, and a server row's own select */
+.rr-versions { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .5rem; padding-top: .25rem; }
+.rr-ver { min-height: 30px; max-width: 9rem; border: 1px solid var(--line-strong); border-radius: var(--radius-pill); background: var(--panel);
+  color: var(--ink); padding: 0 .4rem; }
+.rr-ver:disabled { color: var(--muted); }
