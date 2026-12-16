@@ -2749,31 +2749,79 @@ class Proxy:
                     f"(a Stop writes a new wish) or fix {cfg.cluster_state_path}")}})
             launch = self._local_launch(cfg, body)
             model = launch.get("model") or getattr(getattr(cluster, "model", None), "ref", None)
-            a = self._assess(cluster, model)
-            own, whose = self._own_window(cluster, body, launch, current)
-            refused = lb_window.start_refusal(cluster.name, cluster.load_balancer, a, own, whose) if a.holds else None
+            refused = self._window_refusal(cluster, body, launch, current, model)
             if refused is not None:
-                return h.send_json(409, {"error": {"type": refused[0], "message": refused[1],
-                                                   **self._held_said(cluster, a.window),
-                                                   **({"unknown": [list(u) for u in a.unknown]} if a.unknown else {})}})
-            if a.window is not None:
-                if own is None and "max_model_len" in self._launch_reads(cluster, launch.get("model")):
-                    launch["max_model_len"] = a.window.tokens   # nothing of its own states one: it runs the window
-                # A START THAT CANNOT HOLD IT is refused BEFORE anything is written: the model's max, the recipe's tested
-                # max, the engine's fit at that window — each named, with what fits. No silent clamp.
-                why = lb_window.node_problem(cluster, launch, cluster.load_balancer, a.window.tokens)
-                if why:
-                    return h.send_json(409, {"error": {"type": lb_window.UNFIT, "message": why,
-                                                       "box": cluster.boxes[0].name,
-                                                       **self._held_said(cluster, a.window)}})
+                return h.send_json(*refused)
             return self._local_write(h, body, cfg, cluster, store, now, force, anyway, launch,
                                      written=lambda wish: self._started(cluster, model, launch.get("max_model_len"),
                                                                         "id", wish["id"]))
 
+    def _window_refusal(self, cluster, body: dict, launch: dict, current, model) -> tuple[int, dict] | None:
+        """Why node `cluster` may not start `model` at `launch` behind its load balancer (lb_window.py) — (status, body),
+        None when it may; a launch stating no window of its own takes the held one. Under `_window_lock`."""
+        a = self._assess(cluster, model)
+        own, whose = self._own_window(cluster, body, launch, current)
+        refused = lb_window.start_refusal(cluster.name, cluster.load_balancer, a, own, whose) if a.holds else None
+        if refused is not None:
+            return 409, {"error": {"type": refused[0], "message": refused[1], **self._held_said(cluster, a.window),
+                                   **({"unknown": [list(u) for u in a.unknown]} if a.unknown else {})}}
+        if a.window is not None:
+            if own is None and "max_model_len" in self._launch_reads(cluster, launch.get("model")):
+                launch["max_model_len"] = a.window.tokens   # nothing of its own states one: it runs the window
+            # A START THAT CANNOT HOLD IT is refused BEFORE anything is written: the model's max, the recipe's tested
+            # max, the engine's fit at that window — each named, with what fits. No silent clamp.
+            why = lb_window.node_problem(cluster, launch, cluster.load_balancer, a.window.tokens)
+            if why:
+                return 409, {"error": {"type": lb_window.UNFIT, "message": why, "box": cluster.boxes[0].name,
+                                       **self._held_said(cluster, a.window)}}
+        return None
+
+    def _launch_refusal(self, cluster, launch: dict, starts: bool) -> tuple[int, dict] | None:
+        """Why `launch` is none the node `cluster` can be given — (status, body), None when it is one. A recipe server's
+        start takes its image here: the id its box holds the build's tag under (servers_api `image_id`) — the intent
+        carries it, so a rebuilt tag never runs bits the look did not find."""
+        from vllm_lb.fleet import MOVABLE, validate_launch
+        if cluster.recipe is not None and starts:
+            image, why = self.servers_api.image_id(cluster)
+            if image is None:
+                return 409, {"error": {"type": "image_missing", "message": why}}
+            launch["image"] = image
+        try:
+            validate_launch(cluster, launch)
+        except ValueError as exc:
+            return 400, {"error": {"type": "invalid_launch", "message": str(exc), "movable": list(MOVABLE)}}
+        return None
+
+    def relaunch_refusal(self, cluster, launch: dict, current, *, anyway: bool,
+                         unloading: bool = False) -> tuple[int, dict] | None:
+        """WHY A RELAUNCH OF RECIPE SERVER `cluster` AT `launch` WOULD BE REFUSED, asked before it is unloaded — the
+        Start's own checks (`_switch_body`, `_local_switch`, `_local_write`), nothing written: its box, who else holds
+        it, its load balancer's window, its launch, the box's memory with what it holds now given back. `cluster` may be
+        a candidate the fleet file does not declare yet (a version switch's), `current` the wish it runs at. A judgement
+        is `overridable`, as a Start's is (inform.py). `unloading`: it is on its way out already, so what it holds cannot
+        be told from its box's report — its room is judged at the start, which waits for it. Under the run's lock."""
+        why = self._recipe_box_problem(cluster)
+        if why:
+            return 503, {"error": {"type": "box_not_ready", "message": why}}
+        soft, hard = inform.by_server([b for b in self.run.blockers_for(cluster, launch) if not b.get("alert")])
+        message = f"server {cluster.name!r} cannot start: " + "; ".join(b["reason"] for b in soft + hard)
+        if hard:
+            return 409, {"error": {"type": "server_blocked", "message": message}}
+        with self._window_lock:
+            refused = self._window_refusal(cluster, {}, launch, current, launch["model"])
+        refused = refused or self._launch_refusal(cluster, launch, True)
+        if refused is not None:
+            return refused
+        short = "" if unloading else self._start_memory(cluster, launch, self.hub.cluster_cfgs[cluster.name])
+        warnings = [b["reason"] for b in soft] + ([short] if short else [])
+        if warnings and not anyway:
+            return inform.overridable(409, "server_blocked" if soft else "box_memory_short",
+                                      message if soft else short, warnings)
+        return None
+
     def _local_write(self, h, body, cfg, cluster, store, now, force, anyway, launch, written=None) -> None:
         """The rest of a node's switch, the window settled: its image, its validation, its box's memory, the wish written
         — `written(wish)` called before the answer is sent (a start's pending window, held before anyone hears 200)."""
-        from vllm_lb.fleet import MOVABLE, validate_launch
         if launch is None:
             launch = self._local_launch(cfg, body)
         if cluster.recipe is not None and not body["enabled"] and "image" not in launch:
@@ -2781,17 +2829,9 @@ class Proxy:
             # or none at all — means this gateway never asked its box for a node. Nothing to stop, nothing written
             # (a Remove of a server whose provisioning never finished goes on at once).
             return h.send_json(200, {"desired": None, "detail": f"{cluster.name} was never started: nothing to stop"})
-        if cluster.recipe is not None and body["enabled"]:
-            # A RECIPE SERVER'S IMAGE, RESOLVED AT ITS START (servers_api `image_id`): the id its box holds the build's
-            # tag under — the intent carries it, so a rebuilt tag never runs bits the look did not find.
-            image, why = self.servers_api.image_id(cluster)
-            if image is None:
-                return h.send_json(409, {"error": {"type": "image_missing", "message": why}})
-            launch["image"] = image
-        try:
-            validate_launch(cluster, launch)
-        except ValueError as exc:
-            return h.send_json(400, {"error": {"type": "invalid_launch", "message": str(exc), "movable": list(MOVABLE)}})
+        refused = self._launch_refusal(cluster, launch, bool(body["enabled"]))
+        if refused is not None:
+            return h.send_json(*refused)
         why = self._start_memory(cluster, launch, cfg) if body["enabled"] else ""
         if why and not anyway:
             return h.send_json(*inform.overridable(409, "box_memory_short", why, [why]))
@@ -2825,7 +2865,8 @@ class Proxy:
             if (self.hub.cluster_views.get(cfg.cluster_name) or {}).get("state") in self.ENGINE_UP:
                 # A RELAUNCH: its engine frees what it holds (its pool need at the wish it runs) before the new start.
                 current = nc.IntentStore(cfg.cluster_state_path).read()
-                held = pool_need(cluster, current["launch"] if current else {})
+                # — of the server as it is declared: `cluster` may be the version it is about to take
+                held = pool_need(topology.fleet_cluster(cfg) or cluster, current["launch"] if current else {})
             why_none = self.hw.dropped_why(box) if self.hw is not None else ""
             return start_memory_problem(cluster, launch, sample, held_gib=held, no_report_why=why_none)
         except ValueError as exc:
@@ -3698,6 +3739,7 @@ class Proxy:
                 # deletes, so a Start after a bin — inside its Undo window or past it — is that bin's Keep, and a
                 # later ordinary Stop never takes the entry out.
                 self.servers_api.disarm(name)
+                self.servers_api.cancel_switching(h, name)
                 # A START OF A SERVER WHOSE PROVISIONING WAS STOPPED (or failed) PLANS IT AGAIN (provision.py
                 # `restart`): its job runs from the top and switches it up once its checkpoints are in place.
                 again = self.servers_api.provisioner.restart(name)
@@ -3721,6 +3763,8 @@ class Proxy:
         if body.get("enabled") is False and self.run is not None:
             # A STOP CANCELS A RUNNING PROVISIONING JOB (provision.py `stop`): it never switches the server up after.
             self.servers_api.provisioner.stop(name)
+            with self.run.lock:
+                self.servers_api.cancel_switching(h, name)
         return self._switch_apply(h, body, cfg, switch, anyway=anyway)
 
     def _not_in_run(self, h: _Handler, name: str) -> None:

@@ -19,7 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **`lb` grid: one row per recipe, its version chosen in the row's head.** The versions of a recipe no longer take a
   row each. Choosing one changes what the row shows and starts in this browser and sends nothing; a stopped server
-  takes the chosen version when it is started, and another version up on a box is one line in its cell.
+  takes the chosen version when it is started.
+- **`lb`: switching version unloads the running one, then loads the other in its place.** A recipe's versions are one
+  server per box whose model file is swapped, at the same settings: `POST /lb/servers/<n>/version {model, restart: true}`,
+  "Switch to <version>" in the grid, and the Run recipe dialog where that recipe already has the box. The gateway carries
+  it through a closed page or its own restart, and checks the version's files before it unloads anything.
 
 ### Fixed
 - **`lb` grid: updated in place.** A figure that moves changes that figure; the buttons beside it stay the same

@@ -63,7 +63,7 @@ from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from vllm_lb import topology
+from vllm_lb import topology, version_switch
 from vllm_lb.catalog import CLUSTER_MODE
 from vllm_lb.cluster_defaults import desired_store
 from vllm_lb.config import Config
@@ -468,7 +468,8 @@ class ClusterRun:
     def holding(self, name: str) -> bool:
         """THE ONE ANSWER to "does declared server `name` hold its boxes" (see the module): its stored wish wants it up,
         or — in the run — its view says an engine may be there (`view_holds`), or it is being provisioned (`preparing`:
-        written, its job fetching what it needs before its switch goes up), or its view is `unknown` and hides what
+        written, its job fetching what it needs before its switch goes up), or it is between the unload and the load of a
+        version switch (version_switch.py: nothing else takes the room it comes back to), or its view is `unknown` and hides what
         may still be there: it was last SEEN holding (`Hub.seen_holding`: a Stop with an unread box publishes `unknown`
         while that box's rank runs) or a Start recorded its boxes (boxes.json) and it has not been seen `off` since.
         `unknown` holds nothing only for a server never seen holding and never started here — a node that never started
@@ -480,6 +481,8 @@ class ClusterRun:
         if self._declared(name).control == topology.NONE:
             return view is not None and view.get("state") != "off"
         if view_holds(view) or self.wants_up(name) or name in self.preparing:
+            return True
+        if version_switch.under_way(os.path.dirname(self.cfg.for_cluster(name).cluster_state_path), name):
             return True
         if view is None or view.get("state") != "unknown":
             return False

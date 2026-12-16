@@ -270,6 +270,9 @@ def _servers(proxy) -> list[dict]:
                     "task": getattr(routed.get(s.name), "task", None),
                     "memory_gib": _memory(view, s), "busy": _busy(head), "seats": view.get("max_depth"),
                     "removing_at": api.removing_at(s.name), "protocols": spoken(head),
+                    # A VERSION SWITCH UNDER WAY (servers_api.py `version`, restart): the version it becomes, its step
+                    # (unload | start), or why it stopped half way; null otherwise
+                    "switching": api.switching(s.name),
                     # ITS LOAD BALANCER'S ESTABLISHED WINDOW, who holds it, the one it serves (lb_window.py): a live
                     # server off it is not routed to — `problem` says both numbers, the grid draws it in its cell
                     "window": proxy._server_window(s.name, attached.get(s.name, s.load_balancer), snap, table, cands, memo),
@@ -283,7 +286,7 @@ def _servers(proxy) -> list[dict]:
                               "step": None, "percent": None},
                     **_model(rows, getattr(routed.get(b.name), "ref", None)),
                     "task": getattr(routed.get(b.name), "task", None), "memory_gib": None, "busy": _busy(live),
-                    "seats": run.cfg.vllm_max_depth, "removing_at": None, "protocols": spoken(live),
+                    "seats": run.cfg.vllm_max_depth, "removing_at": None, "protocols": spoken(live), "switching": None,
                     "window": proxy._server_window(b.name, attached.get(b.name, b.load_balancer), snap, table, cands, memo),
                     **_may(api, b.name)})
     return out

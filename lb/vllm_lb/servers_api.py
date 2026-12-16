@@ -10,7 +10,8 @@
   POST   /lb/servers/<n>/retry               a failed (or stalled) server asked up again: 202 {desired}
   POST   /lb/servers/<n>/label {label}       its board name, display only: 200 {server, label}
   POST   /lb/servers/<n>/move {group, box?}  a recipe server moved to another lane: 202 {server, moved_to, removing_at}
-  POST   /lb/servers/<n>/version {model}     a stopped recipe server's other weights: 200 {server, recipe, version}
+  POST   /lb/servers/<n>/version {model,     a recipe server's other weights: 200 {server, recipe, version}; `restart`:
+                    restart?}                unloaded first, then loaded as that version: 202 {…, switching: true}
 
 A DROP (`create`) is one step under the run's lock (ClusterRun.lock, then the fleet store's — the one lock order of every
 fleet write): placed (placement.py: the target that fits the lane, the candidate priced by `ClusterRun.blockers_for`),
@@ -75,6 +76,14 @@ SWITCHING VERSION (`version`; recipes.py VERSIONS): a STOPPED one-box recipe ser
 (the original, an uncensored edit) in place — its name, box, port and load balancer stay, and so do the settings its
 last Start ran at: every version launches alike. Nothing is stopped or started by it (the Start is the operator's), and
 a version whose files are not on the box is refused naming what is missing: "+ Run recipe" fetches them.
+
+WITH `restart` (operator, 2026-12-16: "change should unload other type model and load new one, not load on top of running
+current model") the RUNNING server is unloaded, takes the version once it is off, and is started at the same settings:
+one server, its model file swapped. What could refuse its start as that version (proxy.py `relaunch_refusal`: the Start's
+own checks) is asked before anything is unloaded, and it keeps its box until it is back (cluster_run.py `holding`). The switch is a
+file beside the server's wish (servers/<n>/switching.json) carried on by the gateway's tick, so a closed tab or a gateway
+restart never leaves it half done; the requests in flight finish first (the switch's own Stop). A start refused after the
+unload is shown on the server with its reason; the operator's own Start or Stop ends a switch under way.
 """
 from __future__ import annotations
 
@@ -84,14 +93,21 @@ import os
 import time
 
 from vllm_lb import inventory as inv
-from vllm_lb import inform, placement, topology
+from vllm_lb import inform, placement, topology, version_switch
 from vllm_lb.causes import Why, joined, kind_of
 from vllm_lb.fleet_store import FleetRefused
+from vllm_lb.version_switch import START, UNLOAD
 
 log = logging.getLogger("vllm_lb.servers_api")
 
 #: The pending removal written beside a server's switch.
 REMOVING_FILE = "removing.json"
+#: The refusals of a start whose box may have room in a moment: the memory its engine just freed is not reported yet.
+NO_ROOM_YET = ("box_memory_short", "server_blocked")
+#: How long such a start is asked again after the unload (several hardware reports of the box), in seconds.
+START_WITHIN_S = 120.0
+#: How long one the operator starts `anyway` waits for that report first: the room may be there after all.
+ANYWAY_AFTER_S = 30.0
 #: Where a removed server's state directory goes, beside lb/state/servers/.
 REMOVED_DIR = "removed"
 #: What a Remove does at its deadline (`then`, said on the pending removal and its 202).
@@ -118,6 +134,11 @@ class _Kept:
 
     def __getattr__(self, name):
         return getattr(self._h, name)
+
+
+def _model_ref(recipe, target) -> str:
+    """The model a one-box launch of `recipe` on `target` names: the recipe's, at the target's variant."""
+    return recipe.model + (f"@{target.variant}" if target.variant else "")
 
 
 def _refuse(h, status: int, kind: str, message: str) -> None:
@@ -803,7 +824,7 @@ class ServersApi:
     def _node_body(self, recipe, target, settings: dict | None) -> dict:
         """The first switch of a ONE-BOX recipe server (a local node): its model — every figure its launch's, which IS
         its target's (fleet `recipe_launch`), so nothing is restated — or `settings` (a move's: the wish it held)."""
-        body = {"enabled": True, "model": recipe.model + (f"@{target.variant}" if target.variant else "")}
+        body = {"enabled": True, "model": _model_ref(recipe, target)}
         body.update(settings or {})
         return body
 
@@ -1039,12 +1060,14 @@ class ServersApi:
                                  "boxes": answer["boxes"], "load_balancer": answer["load_balancer"]})
 
     def version(self, h, name: str) -> None:
-        """POST /lb/servers/<n>/version {model} — another version of its recipe, in place (see the module)."""
-        from vllm_lb import node_control as nc
+        """POST /lb/servers/<n>/version {model, restart?, anyway?} — another version of its recipe, in place (see the
+        module). `anyway`: the operator's "start it anyway" (inform.py), for a `restart`."""
         from vllm_lb import recipes
-        body = self._body(h, f"a version switch (POST /lb/servers/{name}/version)", ("model",))
+        body = self._body(h, f"a version switch (POST /lb/servers/{name}/version)", ("model",),
+                          flags=("restart", inform.ANYWAY))
         if body is None:
             return None
+        restart, anyway = body.get("restart", False), body.get(inform.ANYWAY, False)
         server = self.run.cfg.fleet.servers.get(name) if self.run.cfg.fleet is not None else None
         if server is None or server.recipe is None:
             return _refuse(h, 409, "server_has_no_recipe", f"{name} was not started from a recipe: it has no versions")
@@ -1054,7 +1077,7 @@ class ServersApi:
             have = ", ".join(f"{r.model} ({r.version})" for r in lib.values() if r.base == now.base and r.version)
             return _refuse(h, 409, "not_a_version", f"{body['model']!r} is no version of {name}'s recipe {now.base}: "
                                                     f"its versions are {have or 'none but its own model'}")
-        if new.model == now.model:
+        if new.model == now.model and self.switching(name) is None:
             return _refuse(h, 409, "version_unchanged", f"{name} already runs {new.version}")
         if new.targets[server.target].boxes != 1:
             return _refuse(h, 409, "version_not_switchable", f"{name} runs across {len(server.boxes)} boxes: only a "
@@ -1066,8 +1089,18 @@ class ServersApi:
         if why:
             return _refuse(h, 503, "box_not_ready", why)
         with self.run.lock:
-            if not self._off(name):
-                return _refuse(h, 409, "server_not_off", f"{name} is not off: stop it first, then switch its version")
+            off, under = self._off(name), self.switching(name)
+            if not restart and under is not None and not under["error"]:
+                return _refuse(h, 409, "version_switching", f"{name} is switching to {under['version']}: ask for "
+                                                            f"`restart` to switch it to {new.version} instead, or stop it")
+            if under is not None and not under["error"] and under["model"] == new.model:
+                return _refuse(h, 409, "version_switching", f"{name} is already switching to {new.version}")
+            if not off and not restart:
+                return _refuse(h, 409, "server_not_off", f"{name} is not off: stop it first, or ask for `restart` (it is "
+                                                         f"unloaded, then loaded as {new.version})")
+            if self.pending(name) is not None:
+                return _refuse(h, 409, "server_being_removed", f"{name} is being removed: keep it first")
+            # EVERYTHING THAT COULD REFUSE THE NEW VERSION IS ASKED BEFORE ANYTHING IS UNLOADED
             p = placement.place(self.run, new.model, server.group, box, catalog=self.proxy.catalog,
                                 inventory=inv.inventory_of(self.run.cfg), pins_dir=self.pins_dir, name=name,
                                 target=server.target, seen=self.provisioner.seen, share=True)
@@ -1077,22 +1110,162 @@ class ServersApi:
                 return _refuse(h, 409, "version_not_on_box", (
                     f"{new.version} is not ready on {box} ({', '.join(str(s['phase']) for s in p.provision)} first): run "
                     f"it there once with + Run recipe, which prepares it"))
-            store = nc.IntentStore(self.proxy.hub.cluster_cfgs[name].cluster_state_path)
             try:
-                wish = store.read()
-            except ValueError as exc:
-                return _refuse(h, 409, "intent_unreadable", f"{name}'s stored wish cannot be read: {exc}")
-            try:
-                self._put(name, "recipe", new.model)
+                if not restart:
+                    self._take_version(name, new)
+                    self._drop_switching(name)          # one that failed: this is what the operator asked instead
+                else:
+                    wish = self._wish(name)             # a wish nobody can read is refused now, not once it is unloaded
+                    refused = self.proxy.relaunch_refusal(
+                        self._as_version(server, new), self._version_launch(server, new, wish), wish, anyway=anyway,
+                        unloading=under is not None and not under["error"])
+                    if refused is not None:
+                        return h.send_json(*refused)
+                    self._write_switching(name, {
+                        "server": name, "model": new.model, "version": new.version, "step": UNLOAD,
+                        "asked_at": self.clock(), "anyway": anyway, "short_since": None, "waiting": "", "error": ""})
+                    if not off:
+                        self._stop(name)
             except FleetRefused as exc:
                 return _refuse(h, exc.status, exc.kind, str(exc))
-            if wish is not None:
-                # THE SETTINGS ITS LAST START RAN AT STAY, the model they name moves with the entry (its next Start
-                # reads this wish); the image is the recipe's build, the same for every version.
-                store.write(nc.DOWN, {**wish["launch"], "model": new.model}, now=self.proxy.hub.clock())
-        log.info("[servers] %s switched from %s to %s (%s)", name, now.model, new.model, new.version)
+            except OSError as exc:
+                self._drop_switching(name)
+                return _refuse(h, 409, "server_not_stopped", f"{name} was not unloaded: {exc}")
+        log.info("[servers] %s %s from %s to %s (%s)%s", name, "switching" if restart else "switched", now.model,
+                 new.model, new.version, " anyway (the operator's choice)" if anyway else "")
         self.proxy.hub.notify_change()
+        if restart:
+            return h.send_json(202, {"server": name, "recipe": new.model, "version": new.version, "switching": True})
         return h.send_json(200, {"server": name, "recipe": new.model, "version": new.version})
+
+    def _as_version(self, server, new):
+        """Fleet server `server` as its entry would read naming version `new` — nothing written."""
+        return placement.candidate(self.run.cfg.fleet, server.name, new, new.targets[server.target],
+                                   [b.name for b in server.boxes], self.run.cfg.fleet.box_groups[server.group],
+                                   server.load_balancer, catalog=self.proxy.catalog)
+
+    @staticmethod
+    def _version_launch(server, new, wish: dict | None) -> dict:
+        """THE SETTINGS ITS LAST START RAN AT, STAY (seats, window, KV pool …: a version is other weights, nothing else);
+        the model they name moves, and the image is the recipe's build, the same for every version."""
+        return {**(wish["launch"] if wish is not None else {}), "model": _model_ref(new, new.targets[server.target])}
+
+    def _wish(self, name: str) -> dict | None:
+        """Server `name`'s stored wish (None: never started) — FleetRefused when it cannot be read."""
+        from vllm_lb import node_control as nc
+        try:
+            return nc.IntentStore(self.proxy.hub.cluster_cfgs[name].cluster_state_path).read()
+        except ValueError as exc:
+            raise FleetRefused(409, "intent_unreadable", f"{name}'s stored wish cannot be read: {exc}") from None
+
+    def _take_version(self, name: str, new) -> None:
+        """Stopped server `name`'s entry and its stored settings name version `new` (recipes.Recipe), under the run's
+        lock. TWO FILES, EACH WRITTEN ONLY IF IT DOES NOT SAY SO YET: a crash between them is mended by asking again.
+        FleetRefused: nothing changed."""
+        from vllm_lb import node_control as nc
+        wish, server = self._wish(name), self.run.cfg.fleet.servers[name]
+        if server.recipe != new.model:
+            self._put(name, "recipe", new.model)
+        launch = self._version_launch(server, new, wish)
+        if wish is not None and wish["launch"] != launch:
+            nc.IntentStore(self.proxy.hub.cluster_cfgs[name].cluster_state_path).write(
+                nc.DOWN, launch, now=self.proxy.hub.clock())
+
+    # ── a switch under way (`version` with `restart`) ──────────────────────────────────────────
+
+    def switching(self, name: str) -> dict | None:
+        """Server `name`'s version switch under way, or that failed (version_switch.py `read`) — None: none."""
+        if self.run is None or name not in {c.name for c in self.run.cfg.clusters}:
+            return None
+        return version_switch.read(self._state_dir(name), name)
+
+    def _write_switching(self, name: str, switching: dict) -> None:
+        from vllm_lb.atomic import write_json
+        write_json(version_switch.path_of(self._state_dir(name)), switching)
+
+    def _drop_switching(self, name: str) -> None:
+        try:
+            os.unlink(version_switch.path_of(self._state_dir(name)))
+        except FileNotFoundError:
+            pass
+
+    def cancel_switching(self, h, name: str) -> None:
+        """THE OPERATOR'S OWN Start or Stop of `name` (the switch's path) ends a version switch under way, or clears one
+        that failed. The gateway's own steps of it (`_Kept`) do not. One ended between its two files (`_take_version`)
+        leaves the settings naming the entry's version, so the server can start."""
+        if isinstance(h, _Kept) or self.switching(name) is None:
+            return
+        from vllm_lb import recipes
+        server = self.run.cfg.fleet.servers[name]
+        try:
+            if server.recipe is not None and not self.run.wants_up(name):
+                self._take_version(name, recipes.library()[server.recipe])
+        except (FleetRefused, OSError) as exc:
+            log.error("[servers] %s: its settings were not moved to its version: %s", name, exc)
+        self._drop_switching(name)
+        log.info("[servers] %s: its version switch is cancelled by a Start or Stop", name)
+
+    def _carry_switching(self, name: str, s: dict, now: float) -> None:
+        """One tick of a version switch, under the run's lock: once `name` is off it takes the version, then starts at
+        the settings it had. NOT YET is no failure: a box not set up yet (its first contact after a gateway restart) is
+        waited for, and a start without room (the memory just freed is not in the box's next report) is asked again for
+        START_WITHIN_S — or, the operator having said `anyway`, for ANYWAY_AFTER_S, then started as they said. What it
+        waits for is its `waiting`; any other refusal, or that time over, is kept as `error` and shown."""
+        from vllm_lb import recipes
+        if s["step"] == UNLOAD:
+            if not self._off(name):
+                return
+            new = recipes.library().get(s["model"])
+            if new is None:
+                raise FleetRefused(409, "not_a_version", f"the library has no {s['model']} any more")
+            self._take_version(name, new)
+            s = {**s, "step": START, "waiting": ""}
+            self._write_switching(name, s)
+            log.info("[servers] %s unloaded: it takes %s (%s)", name, new.model, new.version)
+        server = self.run.cfg.fleet.servers[name]
+        unready = self.proxy._recipe_box_problem(server) or "; ".join(b["reason"] for b in self.run.unset_boxes(name))
+        if unready:
+            return self._say_switching(name, s, waiting=unready, short_since=None)
+        short = now - s["short_since"] if s["short_since"] is not None else 0.0
+        kept = _Kept(None)
+        self.proxy._switch_body(kept, {"enabled": True, inform.ANYWAY: s["anyway"] and short >= ANYWAY_AFTER_S}, name)
+        err = (kept.body or {}).get("error", {}) if isinstance(kept.body, dict) else {}
+        why = err.get("message") or f"HTTP {kept.status}"
+        if kept.status in (200, 202):
+            self._drop_switching(name)
+            log.info("[servers] %s starting as %s", name, s["version"])
+        elif err.get("type") in NO_ROOM_YET and short < START_WITHIN_S:
+            self._say_switching(name, s, waiting=why, short_since=now if s["short_since"] is None else s["short_since"])
+        else:
+            self._say_switching(name, s, error=f"unloaded, and not started as {s['version']}: {why}")
+            log.error("[servers] %s not started as %s: %s", name, s["version"], why)
+        self.proxy.hub.notify_change()
+
+    def _say_switching(self, name: str, s: dict, **said) -> None:
+        """`s` with `said` in it, written only when that changes it."""
+        if {**s, **said} != s:
+            self._write_switching(name, {**s, **said})
+
+    def _tick_switching(self, name: str, now: float) -> None:
+        """Carry server `name`'s version switch on, if one is under way. A write the disk refuses is asked again next
+        tick (said as its `waiting`); what the fleet refuses ends it (`error`)."""
+        s = self.switching(name)
+        if s is None or s["error"]:
+            return
+        with self.run.lock:
+            s = self.switching(name)            # as it stands now: the operator may have ended it, or binned the server
+            if s is None or s["error"] or self.pending(name) is not None:
+                return
+            try:
+                self._carry_switching(name, s, now)
+            except (FleetRefused, OSError) as exc:
+                held = isinstance(exc, OSError)
+                if s["waiting"] != str(exc):
+                    log.error("[servers] %s: its version switch %s: %s", name, "is held up" if held else "failed", exc)
+                try:
+                    self._say_switching(name, self.switching(name) or s, **{"waiting" if held else "error": str(exc)})
+                except OSError:
+                    pass                        # the same disk: logged above, and asked again next tick
 
     @staticmethod
     def _knobs() -> tuple[str, ...]:
@@ -1111,6 +1284,7 @@ class ServersApi:
         self._start_waiting()
         now = self.clock() if now is None else now
         for name in [c.name for c in self.run.cfg.clusters]:
+            self._tick_switching(name, now)
             p = self.pending(name)
             if p is None or now < p.get("removing_at", 0):
                 continue

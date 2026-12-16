@@ -11,9 +11,9 @@
  *             hover title.
  *   VERSIONS  a recipe may launch several weights (the original, an uncensored edit: lb/vllm_lb/recipes.py). The modal
  *             and the grid list it ONCE: one row, its version chosen in the row's head (`bgVersionOf`: this browser's
- *             choice, no request). The row shows and starts THAT version; another one up on a box is one line in its
- *             cell, a click away. A stopped server takes the chosen version when it is started (operator, 2026-12-16:
- *             "can't we simply add type select in left column? Instead of duplicating rows").
+ *             choice, no request; operator, 2026-12-16: "can't we simply add type select in left column? Instead of
+ *             duplicating rows"). Its server on a box is ONE, its model file swapped at the same settings: stopped, its
+ *             Start loads the chosen version; up, "Switch to …" unloads it and loads that one (`bgSwitchHtml`).
  *   LAST ROW  "+ Run recipe" under every box: a modal of the recipes that can run on that box, each started with one
  *             click on the default load balancer of its task.
  *
@@ -75,11 +75,15 @@ const BG_STOPPED = ['off', 'box off'];
 /** THE PHASES OF A SERVER THAT IS NOT UP, nor on its way. */
 const BG_DOWN = ['off', 'box off', 'idle', 'failed', 'stalled', 'unknown'];
 
+/** Is a version switch of `s` under way (one that failed is not)? */
+const bgSwitching = (s) => !!(s.switching && !s.switching.error);
+
 /** A ROW FOLDS (operator 2026-12-09: "how can we view more sparsed, or collapse some rows and open when
  *  clicked?"): the chevron on its head folds it to that head's one line — name, N of M serving, its figures — and its
  *  cells hold nothing (box_grid.css, the matrix only: on a phone an empty cell already takes no room). `choice`: the
  *  operator's for this row (`bgFoldStore`), else undefined; `h`: its bgRowHead. Nobody chose: a row whose servers are
- *  all stopped starts folded, any other open. Pure. */
+ *  all stopped starts folded, any other open — and so does one being switched, one whose switch failed, and one whose
+ *  version was chosen this visit (bgRowHead `stopped`): the operator is at work in it. Pure. */
 function bgFolded(choice, h) {
   if (choice === true || choice === false) return choice;
   return !!(h && h.stopped);
@@ -146,7 +150,7 @@ function bgRows(B, boxes) {
   });
   // a model that is up anywhere first (its engine cards line up at the top), then the stopped ones — stable within each
   const up = (row) => bgServers(B).some((s) => bgKey(s, B) === row.key && boxes.includes(s.boxes[0])
-    && !['off', 'idle', 'failed', 'stalled'].includes((s.phase || {}).name));
+    && (bgSwitching(s) || !['off', 'idle', 'failed', 'stalled'].includes((s.phase || {}).name)));      // unloaded for a moment: its row stays where it is
   // within each: the model on the most boxes first — a model scaled across boxes reads as the grid's top line
   const wide = (row) => bgServers(B).filter((s) => bgKey(s, B) === row.key && boxes.includes(s.boxes[0])).length;
   const by = (list) => list.map((row, i) => [row, i]).sort((a, b) => wide(b[0]) - wide(a[0]) || a[1] - b[1]).map((x) => x[0]);
@@ -173,46 +177,87 @@ function bgRowLive(B, row) {
   // the pill's own "on or on its way" (fleet_board.js fbLive), never a list of what is not: an unknown phase or a box
   // powered off does not make the row's "+" say Scale
   const now = fbNow();
-  return fbServers(B).some((s) => bgShown(s, row) && fbLive(s, now));
+  return fbServers(B).some((s) => bgKey(s, B) === row.key && fbLive(s, now));
 }
 
-/** Is server `s` one the row shows: of the version chosen in its head (a server written by hand: its own row). */
-const bgShown = (s, row) => (row.recipe ? s.recipe === row.recipe : `s:${s.name}` === row.key);
+const bgAtRest = (s) => BG_STOPPED.includes((s.phase || {}).name) && !s.switching;      // off, and no switch to speak of
 
-/** The servers of the row's OTHER versions on `box` that are not simply stopped — up, on their way, failed, or not
- *  answering (it may still run): one line each in the cell. */
+/** THE ONE SERVER a row has on `box` — a recipe's versions are one server whose model file is swapped, at the same
+ *  settings (operator, 2026-12-16: "settings should be unified, we just swap model file"): the one that is up (the
+ *  chosen version's first), else one in trouble, else the first listed; null when the box has none. */
+function bgBoxServer(B, row, box) {
+  const here = bgServers(B).filter((x) => x.boxes[0] === box && bgKey(x, B) === row.key);
+  const up = here.filter((x) => !BG_DOWN.includes((x.phase || {}).name));
+  const ill = here.filter((x) => !bgAtRest(x));
+  const first = (list) => list.find((x) => x.recipe === row.recipe) || list[0];
+  const asked = ill.find((x) => x.name === bgState.shown[`${row.key} ${box}`]);      // a line of `bgOthersHtml` clicked
+  if (asked) return asked;
+  return first(up) || first(ill) || here.find((x) => !x.removing_at) || here[0] || null;
+}
+
+/** Any other server of the row on `box` that is not simply stopped (two were started there): one line each. */
 function bgOthers(B, row, box) {
-  if (!row.recipe) return [];
-  return bgServers(B).filter((s) => s.boxes[0] === box && bgKey(s, B) === row.key && !bgShown(s, row)
-    && !BG_STOPPED.includes((s.phase || {}).name));
+  const s = bgBoxServer(B, row, box);
+  return bgServers(B).filter((x) => x !== s && x.boxes[0] === box && bgKey(x, B) === row.key && !bgAtRest(x));
 }
 
-/** Those lines: "Original running · qwen4-tf" — a click shows that version in the row. */
+/** Those lines: "Original running · qwen4-tf" — a click shows that server, its card and its buttons, in the cell. */
 function bgOthersHtml(B, row, box) {
   return bgOthers(B, row, box).map((s) => {
     const r = fbRecipe(B, s.recipe);
     const words = `${(r && r.version) || s.recipe} ${fbPhase(s, fbNow()).word}`;
-    return `<button class="bg-other" type="button" data-bg="rowversion" data-k="${bgE(bgBase(B, s.recipe))}" data-v="${bgE(s.recipe)}" title="${bgE(`show ${s.name}`)}">`
+    return `<button class="bg-other" type="button" data-bg="showserver" data-k="${bgE(`${row.key} ${box}`)}" data-v="${bgE(s.name)}" title="${bgE(`show ${s.name}`)}">`
       + `<i class="rr-dot rr-${bgE(fbPhase(s, fbNow()).mark)}" aria-hidden="true"></i>${bgE(words)} · ${bgE(s.label || s.name)}</button>`;
   }).join('');
 }
 
+/** THE SWITCH of a cell whose server is up as another version than the one chosen (`takes`): one click unloads it and
+ *  loads the chosen one in its place (servers_api.py `version`, restart) — never a second model on top of it. Under way:
+ *  its step; stopped half way: why. */
+function bgSwitchHtml(B, s, takes, chosen) {
+  const sw = s.switching;
+  if (sw) {
+    if (sw.error) return `<p class="bg-switch bg-bad">${bgE(sw.error)}</p>`;
+    // the operator changed their mind: the version now chosen takes the place of the one on its way
+    const back = chosen && chosen !== sw.model ? fbRecipe(B, chosen) : null;
+    return `<div class="bg-switch"><span${sw.waiting ? ` title="${bgE(sw.waiting)}"` : ''}><i class="rr-dot rr-spin" aria-hidden="true"></i>${bgE(sw.step === 'start' ? `unloaded · ${sw.waiting ? 'waiting to load' : 'loading'} ${sw.version}` : `unloading · ${sw.version} next`)}</span>`
+      + (back ? `<button class="bg-btn" type="button" data-bg="switch" data-v="${bgE(s.name)}" data-m="${bgE(back.id)}" title="${bgE(`load ${back.version} (${back.file}) instead of ${sw.version}`)}">Switch to ${bgE(back.version)}</button>` : '')
+      // it may wait for as long as its box does not answer: the way out
+      + `<button class="bg-btn" type="button" data-bg="cancelswitch" data-v="${bgE(s.name)}" title="${bgE(`${s.name} stays unloaded`)}">Cancel</button>`
+      + (sw.waiting ? `<p class="bg-why">${bgE(sw.waiting)}</p>` : '') + '</div>';
+  }
+  const to = takes ? fbRecipe(B, takes) : null;
+  if (!to || s.removing_at || BG_STOPPED.includes((s.phase || {}).name)) return '';
+  const own = fbRecipe(B, s.recipe) || {};
+  const n = typeof s.busy === 'number' && s.busy > 0 ? `, the ${s.busy} in flight finish first` : '';
+  return `<div class="bg-switch"><span>${bgE(`${own.version || s.recipe} ${fbPhase(s, fbNow()).word}`)}</span>`
+    + `<button class="bg-btn" type="button" data-bg="switch" data-v="${bgE(s.name)}" data-m="${bgE(to.id)}"${s.can_stop === false ? ` disabled title="${bgE(s.stop_reason || '')}"`
+      : ` title="${bgE(`unload ${s.name} (${own.version || s.recipe}${n}), then load ${to.version} (${to.file}) at the same settings`)}"`}>Switch to ${bgE(to.version)}</button></div>`;
+}
+
 /** THE CELL of row `row` under `box`: {kind: 'server', server} | {kind: 'plus', recipe, place, scale} | {kind: 'none', why}.
+ *  `takes`: the version the operator chose, its server being another one — its Start or its switch loads it. `other`: not
+ *  the version shown, and nobody chose: said, and started as what it is.
  *  `scale`: the row already runs elsewhere (bgRowLive) — the "+" says Scale, else Run here. */
 function bgCell(B, row, box) {
-  const here = bgServers(B).filter((x) => x.boxes[0] === box && bgKey(x, B) === row.key);
-  const mine = here.filter((x) => bgShown(x, row));
-  // the one that is up before a stopped one; none of this version here: a stopped server of another version, which
-  // takes this one when it is started (`takes`) if the operator chose it, else is shown and started as what it is
-  const s = mine.find((x) => !BG_DOWN.includes((x.phase || {}).name)) || mine.find((x) => !BG_STOPPED.includes((x.phase || {}).name)) || mine[0];
-  if (s) return { kind: 'server', server: s };
-  const idle = row.recipe ? here.find((x) => BG_STOPPED.includes((x.phase || {}).name) && !x.removing_at) : null;
-  if (idle) return { kind: 'server', server: idle, takes: row.chosen ? row.recipe : null, other: !row.chosen };
+  const s = bgBoxServer(B, row, box);
+  if (s) {
+    const differs = !!row.recipe && s.recipe !== row.recipe;
+    return { kind: 'server', server: s, takes: differs && row.chosen ? row.recipe : null, other: differs && !row.chosen };
+  }
   const r = row.recipe ? fbRecipe(B, row.recipe) : null;
   if (!r) return { kind: 'none', why: 'a server written by hand: started from its own entry' };
   const place = bgPlace(r, box);
   if (place && r.lit !== false) return { kind: 'plus', recipe: r, place, scale: bgRowLive(B, row) };
   return { kind: 'none', why: bgWhyNot(r, box) || r.reason || `${r.name || r.id} has no place on ${box}` };
+}
+
+/** THE SERVER A START OF RECIPE `r` ON `box` SWAPS ITS VERSION INTO, or null: the recipe's server there runs (or last
+ *  ran) another version, and this one's files are ready. One whose files must be fetched first is its own start. */
+function bgSwapOf(B, r, box, place) {
+  if (!r || fbVersions(B, r).length < 2 || ((place || {}).provision || []).length) return null;
+  const s = bgBoxServer(B, { key: `r:${bgBase(B, r.id)}`, recipe: r.id }, box);
+  return s && s.recipe !== r.id && !s.removing_at ? s : null;
 }
 
 /** THE MODAL'S LIST for `box`: every recipe with a one-box place there ({r, place}), then those that cannot run there
@@ -295,17 +340,20 @@ function bgStartBody(B, r, place) {
 function bgRowHead(B, row, boxes, backends) {
   const name0 = row.label || String(row.key || '').slice(2);
   if (!B) return { name: name0, model: '', lbs: [], unrouted: 0, up: 0, of: 0, stopped: false, figs: null, scale: null, defaults: [], mid: '' };
-  const rs = bgServers(B).filter((s) => bgShown(s, row) && boxes.includes(s.boxes[0]));
+  const rs = boxes.flatMap((box) => [bgBoxServer(B, row, box), ...bgOthers(B, row, box)]).filter(Boolean);
+  // what is said of a MODEL (its load balancers' windows, the default tag) is the shown version's: none has it, not said
+  const own = row.recipe ? rs.filter((s) => s.recipe === row.recipe) : rs;
+  const said = own.length ? own : rs;
   const all = bgServers(B).filter((s) => bgKey(s, B) === row.key && boxes.includes(s.boxes[0]));
   const r = row.recipe ? fbRecipe(B, row.recipe) : null;
   const model = (r && r.model) || (rs[0] && rs[0].model) || '';
   const lbs = [];
-  rs.forEach((s) => {
+  said.forEach((s) => {
     if (!s.load_balancer || lbs.some((l) => l.name === s.load_balancer)) return;
     const l = fbLbs(B).find((x) => x.name === s.load_balancer);
     // THIS ROW'S WINDOW ON THAT LOAD BALANCER (lb_window.py: per load balancer AND model — a row is one model): the
     // (load balancer, model)'s, as its servers' views carry it (`window.model_window`); null = none established
-    const mw = (rs.map((x) => x.window).find((w) => w && w.load_balancer === s.load_balancer && w.model_window) || {}).model_window || null;
+    const mw = (own.map((x) => x.window).find((w) => w && w.load_balancer === s.load_balancer && w.model_window) || {}).model_window || null;
     lbs.push(l ? { name: l.name, task: l.task || null, default: !!l.default, port: l.endpoint && l.endpoint.port != null ? l.endpoint.port : null, known: true, col: fbLbCol(B, l.name),
       ctx: mw && typeof mw.context_length === 'number' ? mw.context_length : null,
       ctxBy: mw ? mw.server || null : null, ctxWhy: mw ? mw.why || '' : '', ctxPending: !!(mw && mw.pending),
@@ -326,13 +374,13 @@ function bgRowHead(B, row, boxes, backends) {
   // a recipe's row is called by the recipe; a server written by hand by its own name (its row label is its model)
   // — and every version of it by the recipe's one name, its version and its weights' file said beside it
   const name = r ? bgRecipeName(B, r) : (rs[0] && (rs[0].label || rs[0].name)) || name0;
-  const mids = [...new Set(rs.map((s) => s.model_id).filter(Boolean))];
+  const mids = [...new Set(own.map((s) => s.model_id).filter(Boolean))];
   // THE TAG is matched BY SERVER (`tag_servers`: the gateway's own name resolution — a tag by served name, ref or id),
   // never by comparing strings here; a tag no attached server serves or can run is an ORPHAN (a removed model)
   const defaults = lbs.filter((l) => l.known).map((l) => {
     const dm = (fbLbs(B).find((x) => x.name === l.name) || {}).default_model || null;
     const on = (dm && Array.isArray(dm.tag_servers)) ? dm.tag_servers : [];
-    return dm ? { lb: l.name, tag: dm.tag, tagged: !!dm.tag && rs.some((s) => on.includes(s.name)),
+    return dm ? { lb: l.name, tag: dm.tag, tagged: !!dm.tag && own.some((s) => on.includes(s.name)),
       orphan: !!dm.tag && on.length === 0, model: dm.model, reason: dm.reason,
       loose: dm.loose !== false, error: dm.error || '' } : null;
   }).filter(Boolean);
@@ -345,10 +393,10 @@ function bgRowHead(B, row, boxes, backends) {
   // the shown version can be drawn on no box: its cells would hold nothing, so they carry the select (narrow page)
   const nowhere = versions.length > 0 && boxes.every((box) => bgCell(B, row, box).kind === 'none');
   return { name, nowhere, version: (r && r.version) || '', versions, base: row.base || '', model: r && r.version && r.file ? r.file : model === name ? '' : model, defaults, mid: mids[0] || '',
-    lbs, unrouted: rs.filter((s) => !s.load_balancer).length, up: serving.length, of: rs.length, figs,
+    lbs, unrouted: all.filter((s) => !s.load_balancer).length, up: serving.length, of: rs.length, figs,
     // every server of the row stopped (or its box off): nothing to watch, so the row may start folded (bgFolded). A
     // failed or starting one is not stopped — that is exactly what the operator must see.
-    stopped: all.length > 0 && all.every((s) => BG_STOPPED.includes((s.phase || {}).name)),
+    stopped: all.length > 0 && all.every(bgAtRest) && !bgState.open[row.key],
     scale: pick ? { recipe: pick.c.recipe, box: pick.box, place: pick.c.place, live: pick.c.scale } : null };
 }
 
@@ -454,10 +502,11 @@ function bgRowVersions(h) {
 }
 
 /** What a cell of the row shows over its server: the version select where the page is too narrow for the left column
- *  (box_grid.css `.bg-cell-versions`), then the other versions up on that box (`bgOthersHtml`). */
+ *  (box_grid.css `.bg-cell-versions`), then its switch (`bgSwitchHtml`) and any other server of the row up on that box (`bgOthersHtml`). */
 const bgCellTop = (B, row, box, h) => {
   const sel = h ? bgRowVersions(h) : '';
-  return (sel ? `<div class="bg-cell-versions">${sel}</div>` : '') + bgOthersHtml(B, row, box);
+  const c = bgCell(B, row, box);
+  return (sel ? `<div class="bg-cell-versions">${sel}</div>` : '') + (c.kind === 'server' ? bgSwitchHtml(B, c.server, c.takes, row.chosen ? row.recipe : null) : '') + bgOthersHtml(B, row, box);
 };
 
 /** THE HEADER'S MARKUP for row `ri` (`h`: bgRowHead). Figures only where measured; the +1 a plain button (no dialog).
@@ -564,8 +613,8 @@ function bgServerPill(B, s, setup, takes, other) {
   const unfit = ph.cls === 'stopped' && !takes ? bgUnfit(s) : '';
   const to = takes ? fbRecipe(B, takes) : null;
   const own = other && s.recipe ? fbRecipe(B, s.recipe) : null;        // not the version its row shows: said
-  const start = ph.cls === 'stopped' && !s.removing_at
-    ? `<button class="bg-btn" type="button" data-bg="start" data-v="${bgE(s.name)}"${takes ? ` data-m="${bgE(takes)}"` : ''}${!can ? ` disabled title="${bgE(s.stop_reason || '')}"` : unfit ? ` title="${bgE(unfit)}"` : to ? ` title="${bgE(`${s.name} takes ${to.version} (${to.file}), then starts`)}"` : ''}>Start${to ? ` ${bgE(to.version)}` : ''}</button>` : '';
+  const start = ph.cls === 'stopped' && !s.removing_at && !(s.switching && !s.switching.error)
+    ? `<button class="bg-btn" type="button" data-bg="start" data-v="${bgE(s.name)}"${takes ? ` data-m="${bgE(takes)}"` : ''}${!can ? ` disabled title="${bgE(s.stop_reason || '')}"` : unfit ? ` title="${bgE(unfit)}"` : to ? ` title="${bgE(`start ${s.name} as ${to.version} (${to.file}), at the same settings`)}"` : ''}>Start${to ? ` ${bgE(to.version)}` : ''}</button>` : '';
   // ITS OWN WINDOW DIFFERS (board `window.fixed`): beside Start, the explicit choice — start it at the window, labelled
   const w = s.window || {};
   const at = start && can && !takes && w.fixed && typeof w.context_length === 'number' && !w.unfit
@@ -725,7 +774,9 @@ function bgModalHtml(B, box, q, chosen) {
     const runs = (v) => can.some((x) => x.r.id === v.id);
     const sw = bgVersionSwitch(B, r, (v) => `data-bg="pickversion" data-v="${bgE(v.id)}" data-k="${bgE(key)}"`,
       (v) => (runs(v) ? '' : bgWhyNot(v, box) || v.reason || `no place on ${box}`));
-    const said = why || (place.warning ? `waits for the box — ${place.warning}` : `${fbTask(r.task)}${r.size_gib != null ? ` · ${r.size_gib} GiB` : ''}`);
+    const swap = bgSwapOf(B, r, box, place);
+    const was = swap ? (fbRecipe(B, swap.recipe) || {}).version || swap.recipe : '';
+    const said = why || (swap ? `${BG_STOPPED.includes((swap.phase || {}).name) ? `starts ${swap.name} as` : `unloads ${was}, then loads`} ${r.version} · same settings` : place.warning ? `waits for the box — ${place.warning}` : `${fbTask(r.task)}${r.size_gib != null ? ` · ${r.size_gib} GiB` : ''}`);
     return `<li><button class="bg-item${place.warning ? ' bg-waits' : ''}" type="button" data-bg="run" data-v="${bgE(r.id)}" data-box="${bgE(box)}"${why ? ' disabled' : ''}>`
       + `<b>${bgE(bgRecipeName(B, r))}</b><span>${bgE((r.version && r.file) || r.model || '')}</span><small title="${bgE(said)}">${bgE(said)}</small></button>${sw}</li>`;
   };
@@ -742,7 +793,7 @@ function bgModalHtml(B, box, q, chosen) {
 
 //: `settings`: the server whose settings editor is open in its grid cell (`bgSettingsToggle`), or null — kept across
 //: repaints, like a queue's open state.
-const bgState = { box: null, q: '', busy: false, settings: null, win: null, versions: {} };
+const bgState = { box: null, q: '', busy: false, settings: null, win: null, versions: {}, shown: {}, open: {} };
 
 /* ── THE SETTINGS EDITOR IN A CELL (operator 2026-12-05: "include setup, default but allow change all params like max
  *  concurrency etc. as it used to work in previous version but adjusted to new layout") ─────────────────────────────
@@ -881,6 +932,14 @@ function bgStart(id, box) {
   const r = B && fbRecipe(B, id);
   const place = r && bgPlace(r, box);
   if (!place) return fbSay(`${id} has no place on ${box} now`, true);
+  // ANOTHER VERSION OF IT HAS THE BOX: that server swaps its model file — never a second model beside it
+  const swap = bgSwapOf(B, r, box, place);
+  if (swap) {
+    return bgSwap(swap.name, r).then((j) => {
+      const d = document.getElementById('bg-modal');
+      if (j && d && d.open) d.close();
+    });
+  }
   const { body, why } = bgStartBody(B, r, place);
   if (!body) return fbSay(why, true);
   bgState.busy = true;
@@ -891,6 +950,19 @@ function bgStart(id, box) {
       const d = document.getElementById('bg-modal');
       if (j && d && d.open) d.close();
       if (typeof renderStatus === 'function' && typeof lastStatus !== 'undefined' && lastStatus) renderStatus(lastStatus);
+    });
+}
+
+/** SERVER `name` BECOMES VERSION `to`, at the settings it has: unloaded if it is up, then loaded — one POST the gateway
+ *  carries through (servers_api.py `version`, restart), whatever happens to this page. */
+function bgSwap(name, to) {
+  bgState.busy = true;
+  return fbSend('POST', `/lb/servers/${encodeURIComponent(name)}/version`, { model: to.id, restart: true }, `${name}: ${to.version} next`)
+    .then((j) => {
+      bgState.busy = false;
+      if (j && to.recipe) bgVersionStore.set(to.recipe, to.id);
+      if (typeof renderStatus === 'function' && typeof lastStatus !== 'undefined' && lastStatus) renderStatus(lastStatus);
+      return j;
     });
 }
 
@@ -909,6 +981,13 @@ function bgAct(act, d) {
   if (act === 'rowversion') {
     // the row's version: what this browser shows, drawn at once — nothing is sent
     bgVersionStore.set(d.k, d.v);
+    bgState.open[`r:${d.k}`] = true;       // its Start, its Cancel stay in sight once nothing of it is up
+    bgState.shown = {};                    // the row speaks again for its cells
+    if (typeof renderStatus === 'function' && typeof lastStatus !== 'undefined' && lastStatus) renderStatus(lastStatus);
+    return undefined;
+  }
+  if (act === 'showserver') {
+    bgState.shown[d.k] = d.v;
     if (typeof renderStatus === 'function' && typeof lastStatus !== 'undefined' && lastStatus) renderStatus(lastStatus);
     return undefined;
   }
@@ -917,15 +996,10 @@ function bgAct(act, d) {
   if (act === 'default') return fbSend('POST', `/lb/load-balancers/${encodeURIComponent(d.lb)}/default-model`, { model: d.v }, `${d.v} is the default of ${d.lb}`);
   if (act === 'undefault') return fbSend('POST', `/lb/load-balancers/${encodeURIComponent(d.lb)}/default-model/clear`, {}, `${d.lb}: default tag cleared · its loose order decides`);
   const srv = `/lb/servers/${encodeURIComponent(d.v)}`;
-  if (act === 'start' && d.m) {
-    // A STOPPED SERVER STARTED AS THE VERSION ITS ROW SHOWS: it takes that version first (servers_api.py `version`); a
-    // refusal is said in the bar and nothing starts
+  if (act === 'cancelswitch') return fbSend('POST', srv, { enabled: false }, `${d.v}: switch cancelled, it stays unloaded`);
+  if (act === 'switch' || (act === 'start' && d.m)) {
     const to = fbRecipe(fbState.B || {}, d.m);
-    if (!to || bgState.busy) return undefined;
-    bgState.busy = true;
-    return fbSend('POST', `${srv}/version`, { model: to.id }, `${d.v} takes ${to.version}`)
-      .then((j) => (j ? fbSend('POST', srv, { enabled: true }, `${d.v} starting ${to.version}`) : undefined))
-      .then(() => { bgState.busy = false; });
+    return !to || bgState.busy ? undefined : bgSwap(d.v, to);
   }
   if (act === 'start') return fbSend('POST', srv, { enabled: true }, `${d.v} starting`);
   // THE OPERATOR'S OWN "Start at W" (lb_window.py): a server whose own window differs from its (load balancer, model)'s

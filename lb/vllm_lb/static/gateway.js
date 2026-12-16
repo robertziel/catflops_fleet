@@ -5785,10 +5785,9 @@ function gridRows(s, boxes, heads) {
 /** The engine a cell of the grid shows: the head of row `row`'s server on `box` when it is up, else null. */
 function gridCellHead(s, row, box, heads) {
   const B = typeof fbState !== 'undefined' ? fbState.B : null;
-  const inRow = (name) => {                // of the version its row shows (box_grid.js `bgShown`)
-    const srv = B && Array.isArray(B.servers) ? B.servers.find((x) => x.name === name) : null;
-    return srv && typeof bgShown === 'function' ? bgShown(srv, row) : `s:${name}` === row.key;
-  };
+  // the row's one server on this box (box_grid.js `bgBoxServer`), whichever version it runs
+  const its = B && typeof bgBoxServer === 'function' ? bgBoxServer(B, row, box) : null;
+  const inRow = (name) => (its ? its.name === name : `s:${name}` === row.key);
   const head = heads.find((b) => { const on = boxesOfHead(s, b); return on.length === 1 && on[0] === box && inRow(b.server); }) || null;
   // NOT SERVING YET: the loading module (`gridLoadingHtml` / box_grid.js `bgLoadingHtml`) or the pill, not an engine card
   // that can only say "Not answering" while the server downloads, loads or failed (operator 2026-12-05)
@@ -5806,8 +5805,7 @@ function gridCellHtml(s, row, box, h) {
   if (!B || typeof bgCell !== 'function') return '';
   const cell = bgCell(B, row, box);
   const top = typeof bgCellTop === 'function' ? bgCellTop(B, row, box, h) : '';
-  // a server about to take another version: its settings line is the one of the version it ran, so it is not shown
-  if (cell.kind === 'server') return top + (gridLoadingHtml(s, cell.server, B) || bgServerPill(B, cell.server, cell.takes ? '' : gridSetupHtml(s, cell.server, B), cell.takes, cell.other));
+  if (cell.kind === 'server') return top + (gridLoadingHtml(s, cell.server, B) || bgServerPill(B, cell.server, gridSetupHtml(s, cell.server, B), cell.takes, cell.other));
   if (cell.kind === 'plus') return top + bgPlusHtml(cell.recipe, cell.place, box, cell.scale);
   const others = typeof bgOthersHtml === 'function' ? bgOthersHtml(B, row, box) : '';
   if (others) return top;
