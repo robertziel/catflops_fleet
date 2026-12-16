@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and Inkling 2 Mini Derisked (GB10), each measured at its recipe's settings.
 
 ### Changed
+- **`lb`: a recipe's versions are one model.** Another version on a box its recipe runs on is that server's switch
+  (409 `recipe_on_box` otherwise), a new server is named after the recipe and joins its recipe's load balancer, a switch
+  fetches the version's files first when they are missing, and a load balancer's context window and default tag are per
+  recipe, not per version.
 - **`lb` grid: one row per recipe, its version chosen in the row's head.** The versions of a recipe no longer take a
   row each. Choosing one changes what the row shows and starts in this browser and sends nothing; a stopped server
   takes the chosen version when it is started.

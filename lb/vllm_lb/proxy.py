@@ -2553,6 +2553,7 @@ class Proxy:
         of its task (`protocols`: a tagged model answering only one API is the substitute for the other) —, the
         servers attached to it that serve or can run the tag (`tag_servers`: what the grid marks ★, by server, so a
         tag by served name, ref or id all match; empty = the tag names nothing attached), and the tag file's error."""
+        from vllm_lb.load_balancers import model_key, serves_family
         snap = snap or self.hub.snapshot()
         tags = self.default_tags.view()
         table = router.table_of(self.cfg, self.catalog, snap.backends)
@@ -2568,8 +2569,9 @@ class Proxy:
             t = tags.get(lb.name)
             tag = t["model"] if t else None
             attached = [s for s in table.servers.values() if s.load_balancer == lb.name]
-            servers = sorted({s.name for s in attached if tag is not None and tag in s.can_run}
-                             | {c.server for c in cands if tag is not None and c.serves(tag)
+            fam = model_key(tag) if tag is not None else None
+            servers = sorted({s.name for s in attached if tag is not None and (tag in s.can_run or fam == s.recipe)}
+                             | {c.server for c in cands if tag is not None and serves_family(c, tag)
                                 and c.server in {s.name for s in attached}})
             out[lb.name] = {"tag": tag, "by": t["by"] if t else None, "at": t["at"] if t else None,
                             "model": model, "reason": found.default or None, "protocols": per,
@@ -2793,12 +2795,13 @@ class Proxy:
         return None
 
     def relaunch_refusal(self, cluster, launch: dict, current, *, anyway: bool,
-                         unloading: bool = False) -> tuple[int, dict] | None:
+                         unloading: bool = False, fetching: bool = False) -> tuple[int, dict] | None:
         """WHY A RELAUNCH OF RECIPE SERVER `cluster` AT `launch` WOULD BE REFUSED, asked before it is unloaded — the
         Start's own checks (`_switch_body`, `_local_switch`, `_local_write`), nothing written: its box, who else holds
         it, its load balancer's window, its launch, the box's memory with what it holds now given back. `cluster` may be
         a candidate the fleet file does not declare yet (a version switch's), `current` the wish it runs at. A judgement
-        is `overridable`, as a Start's is (inform.py). `unloading`: it is on its way out already, so what it holds cannot
+        is `overridable`, as a Start's is (inform.py). `fetching`: its files are fetched first (provision.py),
+        whose job resolves the image. `unloading`: it is on its way out already, so what it holds cannot
         be told from its box's report — its room is judged at the start, which waits for it. Under the run's lock."""
         why = self._recipe_box_problem(cluster)
         if why:
@@ -2809,7 +2812,7 @@ class Proxy:
             return 409, {"error": {"type": "server_blocked", "message": message}}
         with self._window_lock:
             refused = self._window_refusal(cluster, {}, launch, current, launch["model"])
-        refused = refused or self._launch_refusal(cluster, launch, True)
+        refused = refused or self._launch_refusal(cluster, launch, not fetching)
         if refused is not None:
             return refused
         short = "" if unloading else self._start_memory(cluster, launch, self.hub.cluster_cfgs[cluster.name])

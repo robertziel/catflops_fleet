@@ -273,7 +273,7 @@ class WindowRecords:
         self.records = self._parse(raw)
 
     def _parse(self, raw) -> dict:
-        from vllm_lb.load_balancers import Window
+        from vllm_lb.load_balancers import Window, model_key
         if not isinstance(raw, dict):
             self.error = f"{self.path} (the recorded context windows) is not a JSON object — fix it, or remove it"
             return {}
@@ -287,7 +287,11 @@ class WindowRecords:
                 self.error = (f"{self.path}: record {key!r} is not {{context_length, established_by, how, at}} — fix "
                               f"it, or remove the file")
                 return {}
-            out[(lb, model)] = Window(r["context_length"], r["established_by"], how=r.get("how"), at=r.get("at"))
+            # a record of a recipe VERSION is its recipe's (load_balancers.model_key): the earliest stands
+            w = Window(r["context_length"], r["established_by"], how=r.get("how"), at=r.get("at"))
+            k = (lb, model_key(model))
+            if k not in out or (w.at or 0) < (out[k].at or 0):
+                out[k] = w
         return out
 
     def replace(self, records: dict) -> bool:

@@ -2580,9 +2580,11 @@ def routing_servers(load_balancers: Mapping[str, LoadBalancer], clusters: Mappin
     `models`: every name the deployment declares, and `classic_models`: the names a classic server can run — the
     caller's, who holds the catalog (router.table_of).
     `attachments`: each server's load balancer AS IT STANDS IN THIS RUN (routes.py) — None = the file's own."""
+    from vllm_lb.load_balancers import model_key
     at = (lambda name, file: file) if attachments is None else (lambda name, file: attachments.get(name))
     servers = {c.name: RoutedServer(c.name, c.task, at(c.name, c.load_balancer),
-                                    c.model.ref if c.model is not None else None, frozenset(can_run(c.name)))
+                                    c.model.ref if c.model is not None else None, frozenset(can_run(c.name)),
+                                    model_key(c.recipe) if getattr(c, "recipe", None) else None)
                for c in clusters.values()}
     servers.update({b.name: RoutedServer(b.name, "chat", at(b.name, b.load_balancer), CLASSIC_REF,
                                          frozenset(classic_models)) for b in backends.values()})

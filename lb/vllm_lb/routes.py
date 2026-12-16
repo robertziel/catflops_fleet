@@ -133,7 +133,7 @@ class Routes:
               parked: Mapping[str, tuple] | None = None) -> "Routes":
         """The state with these load balancers and attachments (and `parked` places; None: as they are) — or
         RouteRefused 409 in `check`'s words."""
-        servers = {n: Server(s.name, s.task, attachments.get(n), s.ref, s.can_run) for n, s in self.servers.items()}
+        servers = {n: Server(s.name, s.task, attachments.get(n), s.ref, s.can_run, s.recipe) for n, s in self.servers.items()}
         try:
             check(Table(dict(load_balancers), servers), "this run")
         except ValueError as exc:

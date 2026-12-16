@@ -26,7 +26,7 @@ def read(directory: str, name: str) -> dict | None:
             raw = json.load(f)
         number = (int, float)
         if not (isinstance(raw, dict) and all(isinstance(raw.get(k), str) for k in ("model", "version", "error", "waiting"))
-                and raw.get("step") in (UNLOAD, START) and isinstance(raw.get("anyway"), bool)
+                and raw.get("step") in (UNLOAD, START) and isinstance(raw.get("anyway"), bool) and isinstance(raw.get("fetch", False), bool)
                 and isinstance(raw.get("asked_at"), number)
                 and (raw.get("short_since", "") is None or isinstance(raw.get("short_since"), number))):
             raise ValueError("not a version switch")

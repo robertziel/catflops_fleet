@@ -667,8 +667,11 @@ class ServersApi:
         from vllm_lb import recipes
         fleet = self.run.cfg.fleet
         taken_dirs = (os.listdir(self._servers_dir()) if os.path.isdir(self._servers_dir()) else []) + list(taken)
-        recipe = recipes.library().get(recipe_id)
-        name = placement.free_name(fleet, recipe.name if recipe is not None else str(recipe_id), taken_dirs)
+        lib = recipes.library()
+        recipe = lib.get(recipe_id)
+        # NAMED BY ITS RECIPE, never by a version: a server keeps its name across every version it is switched to
+        stem = lib[recipe.base].name if recipe is not None and recipe.base in lib else (recipe.name if recipe else str(recipe_id))
+        name = placement.free_name(fleet, stem, taken_dirs)
         try:
             p = placement.place(self.run, recipe_id, place["group"], place.get("box"), catalog=self.proxy.catalog,
                                 inventory=inv.inventory_of(self.run.cfg), pins_dir=self.pins_dir, name=name,
@@ -676,6 +679,19 @@ class ServersApi:
                                 share=place.get(self.SHARE) is True)
         except placement.PlacementRefused as exc:
             return exc.status, {"error": {"type": exc.kind, "message": str(exc)}}
+        # ANOTHER VERSION OF A RECIPE ON ITS BOX IS THAT SERVER'S (operator, 2026-12-16: "settings should be unified, we
+        # just swap model file"): switched in place (POST …/version), never a second server beside it with its own
+        # settings. A second server of the SAME version is a replica, as before.
+        if recipe is not None and len(p.boxes) == 1:
+            from vllm_lb.load_balancers import model_key
+            there = [n for n, s in fleet.servers.items() if n not in taken and s.recipe and len(s.boxes) == 1
+                     and s.boxes[0].name == p.boxes[0] and s.recipe != recipe.model
+                     and model_key(s.recipe) == model_key(recipe.model)
+                     and self.pending(n) is None]
+            if there:
+                return 409, {"error": {"type": "recipe_on_box", "server": there[0], "box": p.boxes[0], "message": (
+                    f"{there[0]} runs {lib[recipe.base].name if recipe.base in lib else recipe.model} on {p.boxes[0]}"
+                    f" already: switch its version (POST /lb/servers/{there[0]}/version) — a version is the same server, its model file swapped")}}
         # each refusal states its machine `kind` (causes.py) and the `box` it is about, beside its sentence: the board
         # labels the cause in one line and links a box's missing folders to where they are set — never parsing words
         box = p.blockers[0]["box"] if p.blockers else p.boxes[0] if p.boxes else None
@@ -722,6 +738,13 @@ class ServersApi:
         the one named."""
         task = self._task(recipe)
         if load_balancer is BY_RULE:
+            # THE ONE ITS RECIPE ANSWERS BEHIND already (load_balancers.check: one recipe, one load balancer), else the
+            # task's only one
+            from vllm_lb.load_balancers import model_key
+            fleet, at = self.run.cfg.fleet, self.proxy.routes.attachments
+            mine = {at.get(n) for n, s in fleet.servers.items() if s.recipe and model_key(s.recipe) == model_key(recipe.model)} - {None}
+            if mine:
+                return next(iter(mine))
             lbs = [n for n, lb in self.proxy.routes.load_balancers.items() if lb.task == task]
             return lbs[0] if len(lbs) == 1 else None
         return self._route_problem(load_balancer, recipe, task) or load_balancer
@@ -869,7 +892,7 @@ class ServersApi:
     def _write_entry(self, name: str, entry: dict, route: str | None) -> None:
         """Server `name`'s entry into the fleet file — attached to `route` (joining its `loose` order, as an attach
         does: routes.py) when one is named — and taken live (proxy `save_fleet`)."""
-        from vllm_lb.load_balancers import Server as RoutedServer
+        from vllm_lb.load_balancers import Server as RoutedServer, model_key
         from vllm_lb.routes import Routes
         from vllm_lb.fleet_store import put
         made = []
@@ -878,7 +901,8 @@ class ServersApi:
             routes = self.proxy.routes
             routes = Routes(routes.load_balancers, {**routes.attachments, name: None},
                             {**routes.servers, name: RoutedServer(name, self._task_of_entry(entry), None, None,
-                                                                  frozenset())},
+                                                                  frozenset(), model_key(entry["recipe"])
+                                                                  if entry.get("recipe") else None)},
                             routes.parked)
             if route is not None:
                 routes = routes.attach(name, {"load_balancer": route})
@@ -1106,10 +1130,11 @@ class ServersApi:
                                 target=server.target, seen=self.provisioner.seen, share=True)
             if not p.lit:
                 return _refuse(h, 409, "recipe_unplaceable", f"{new.model} cannot run on {box}: {p.reason}")
-            if p.provision:
+            fetch = bool(p.provision)
+            if fetch and not restart:
                 return _refuse(h, 409, "version_not_on_box", (
-                    f"{new.version} is not ready on {box} ({', '.join(str(s['phase']) for s in p.provision)} first): run "
-                    f"it there once with + Run recipe, which prepares it"))
+                    f"{new.version} is not ready on {box} ({', '.join(str(s['phase']) for s in p.provision)} first): "
+                    f"ask for `restart`, which fetches it, then starts {name} as {new.version}"))
             try:
                 if not restart:
                     self._take_version(name, new)
@@ -1118,12 +1143,13 @@ class ServersApi:
                     wish = self._wish(name)             # a wish nobody can read is refused now, not once it is unloaded
                     refused = self.proxy.relaunch_refusal(
                         self._as_version(server, new), self._version_launch(server, new, wish), wish, anyway=anyway,
-                        unloading=under is not None and not under["error"])
+                        unloading=under is not None and not under["error"], fetching=fetch)
                     if refused is not None:
                         return h.send_json(*refused)
                     self._write_switching(name, {
                         "server": name, "model": new.model, "version": new.version, "step": UNLOAD,
-                        "asked_at": self.clock(), "anyway": anyway, "short_since": None, "waiting": "", "error": ""})
+                        "asked_at": self.clock(), "anyway": anyway, "short_since": None, "waiting": "", "error": "",
+                        "fetch": fetch})
                     if not off:
                         self._stop(name)
             except FleetRefused as exc:
@@ -1223,6 +1249,16 @@ class ServersApi:
             self._write_switching(name, s)
             log.info("[servers] %s unloaded: it takes %s (%s)", name, new.model, new.version)
         server = self.run.cfg.fleet.servers[name]
+        if s.get("fetch"):
+            # ITS FILES FETCHED FIRST: the provisioning job (provision.py) fetches what the box lacks, then starts it —
+            # the same server, at the settings it ran (its image the job's to resolve)
+            wish = self._wish(name)
+            settings = {k: v for k, v in ((wish or {}).get("launch") or {}).items() if k not in ("model", "image")}
+            self.provisioner.start(name, recipe=s["model"], target=server.target, boxes=[b.name for b in server.boxes],
+                                   settings=settings or None, anyway=s["anyway"])
+            self._drop_switching(name)
+            log.info("[servers] %s unloaded: fetching %s, then it starts", name, s["version"])
+            return self.proxy.hub.notify_change()
         unready = self.proxy._recipe_box_problem(server) or "; ".join(b["reason"] for b in self.run.unset_boxes(name))
         if unready:
             return self._say_switching(name, s, waiting=unready, short_since=None)
