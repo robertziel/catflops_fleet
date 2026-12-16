@@ -4881,6 +4881,50 @@ function paint(el, html) {
   el.innerHTML = html;
 }
 
+/** What a node IS across two drawings: its tag and the control it is. Two buttons are the same one only when they do
+ *  the same thing to the same thing — a press begun on one never lands on another. */
+const PATCH_KEYS = ['id', 'data-bg', 'data-v', 'data-m', 'data-k', 'data-lb', 'data-box', 'data-act', 'data-server', 'data-w', 'data-bg-fold'];
+const patchSame = (a, b) => a.nodeType === b.nodeType && a.nodeName === b.nodeName
+  && (a.nodeType !== 1 || PATCH_KEYS.every((k) => a.getAttribute(k) === b.getAttribute(k)));
+const patchKeyed = (n) => n.nodeType === 1 && PATCH_KEYS.some((k) => n.hasAttribute(k));
+
+/** Make `el`'s children those of `want`, keeping every node that is still the same one (`patchSame`): its text and
+ *  attributes are brought up to date in place. A `<details>` the reader opened stays open; a field being typed in keeps
+ *  its text (its `value` attribute is the default, never the typed one). A drawing (`svg`) that changed is replaced
+ *  whole: a graph slides to its new sample because it is a new element (`sparkline`). */
+function patchChildren(el, want) {
+  let at = el.firstChild;
+  [...want.childNodes].forEach((w, i, all) => {
+    let have = at;
+    while (have && !patchSame(have, w)) have = have.nextSibling;
+    if (!have) { el.insertBefore(w, at); return; }
+    while (at !== have) {
+      // something that stays, only later (the rows changed places): the one wanted here moves before it
+      const stays = at;
+      if (patchKeyed(stays) && all.slice(i + 1).some((x) => patchSame(stays, x))) { el.insertBefore(have, at); break; }
+      const gone = at; at = at.nextSibling; el.removeChild(gone);
+    }
+    if (at === have) at = have.nextSibling;
+    if (w.nodeName === 'svg') { if (have.outerHTML !== w.outerHTML) { el.insertBefore(w, have); el.removeChild(have); } return; }
+    if (w.nodeType !== 1) { if (have.nodeValue !== w.nodeValue) have.nodeValue = w.nodeValue; return; }
+    [...have.attributes].forEach((x) => { if (!w.hasAttribute(x.name) && !(x.name === 'open' && have.nodeName === 'DETAILS')) have.removeAttribute(x.name); });
+    [...w.attributes].forEach((x) => { if (have.getAttribute(x.name) !== x.value) have.setAttribute(x.name, x.value); });
+    patchChildren(have, w);
+  });
+  while (at) { const gone = at; at = at.nextSibling; el.removeChild(gone); }
+}
+
+/** `paint` for what the reader clicks while it is redrawn (the grid's heads, cards and cells, the Run recipe dialog):
+ *  a figure that moved changes that figure, and the buttons beside it stay the same elements — replaced every second,
+ *  they lost a click half made, the keyboard's focus and the hover (operator, 2026-12-16: "it refreshes page or what?"). */
+function patch(el, html) {
+  if (painted.get(el) === html) return;
+  painted.set(el, html);
+  const t = document.createElement('template');
+  t.innerHTML = html;
+  patchChildren(el, t.content);
+}
+
 // ── press and hold ─────────────────────────────────────────────────────────────
 // Start, Stop and the test swarm must not happen by accident, so each fires only once its button has
 // been PRESSED AND HELD — CLUSTER_HOLD_MS for the cluster, 3 s for a swarm, 1 s for a request's kill × (the app's
@@ -5705,12 +5749,12 @@ const boxesOfHead = (s, b) => {
   return Array.isArray(t) && t.length ? t : (b.box ? [b.box] : []);
 };
 
-/** The engine cards the page shows: every server of the run with a visible head, the selected one first; one server
- *  alone, its head. */
+/** The engine cards the page shows: every server of the run with a visible head, the selected one first — one up
+ *  alone too, whichever is selected. */
 function engineHeads(s) {
   const head = headOf(s, theCluster(s));
   const heads = columnHeads(s);
-  return heads.length > 1 ? [head, ...heads.filter((b) => b !== head)].filter((b) => heads.includes(b))
+  return heads.length ? [head, ...heads.filter((b) => b !== head)].filter((b) => heads.includes(b))
     : visibleBackends(s).filter((b) => head && b === head);
 }
 
@@ -5741,11 +5785,11 @@ function gridRows(s, boxes, heads) {
 /** The engine a cell of the grid shows: the head of row `row`'s server on `box` when it is up, else null. */
 function gridCellHead(s, row, box, heads) {
   const B = typeof fbState !== 'undefined' ? fbState.B : null;
-  const keyOf = (name) => {
+  const inRow = (name) => {                // of the version its row shows (box_grid.js `bgShown`)
     const srv = B && Array.isArray(B.servers) ? B.servers.find((x) => x.name === name) : null;
-    return srv && typeof bgKey === 'function' ? bgKey(srv) : `s:${name}`;
+    return srv && typeof bgShown === 'function' ? bgShown(srv, row) : `s:${name}` === row.key;
   };
-  const head = heads.find((b) => { const on = boxesOfHead(s, b); return on.length === 1 && on[0] === box && keyOf(b.server) === row.key; }) || null;
+  const head = heads.find((b) => { const on = boxesOfHead(s, b); return on.length === 1 && on[0] === box && inRow(b.server); }) || null;
   // NOT SERVING YET: the loading module (`gridLoadingHtml` / box_grid.js `bgLoadingHtml`) or the pill, not an engine card
   // that can only say "Not answering" while the server downloads, loads or failed (operator 2026-12-05)
   const srv = head && B && Array.isArray(B.servers) ? B.servers.find((x) => x.name === head.server) : null;
@@ -5757,13 +5801,17 @@ function gridCellHead(s, row, box, heads) {
 
 /** One cell of the grid with no engine up in it (`gridCellHead` null): the board's cell — its state and Start / Stop,
  *  a "+" that runs the row's recipe here, or nothing with its reason on hover. An engine's cell is `paintEngines`'. */
-function gridCellHtml(s, row, box) {
+function gridCellHtml(s, row, box, h) {
   const B = typeof fbState !== 'undefined' ? fbState.B : null;
   if (!B || typeof bgCell !== 'function') return '';
   const cell = bgCell(B, row, box);
-  if (cell.kind === 'server') return gridLoadingHtml(s, cell.server, B) || bgServerPill(B, cell.server, gridSetupHtml(s, cell.server, B));
-  if (cell.kind === 'plus') return bgPlusHtml(cell.recipe, cell.place, box, cell.scale);
-  return `<div class="bg-none" title="${esc(cell.why)}"></div>`;
+  const top = typeof bgCellTop === 'function' ? bgCellTop(B, row, box, h) : '';
+  // a server about to take another version: its settings line is the one of the version it ran, so it is not shown
+  if (cell.kind === 'server') return top + (gridLoadingHtml(s, cell.server, B) || bgServerPill(B, cell.server, cell.takes ? '' : gridSetupHtml(s, cell.server, B), cell.takes, cell.other));
+  if (cell.kind === 'plus') return top + bgPlusHtml(cell.recipe, cell.place, box, cell.scale);
+  const others = typeof bgOthersHtml === 'function' ? bgOthersHtml(B, row, box) : '';
+  if (others) return top;
+  return (h && h.nowhere ? top : '') + `<div class="bg-none" title="${esc(cell.why)}"></div>`;
 }
 
 /** THE HEADS THE GRID SHOWS, as `renderMachines` last placed them: each has its requests queue under its card, and
@@ -5774,7 +5822,7 @@ let gridHeads = [];
  *  requests queue (`rqCellHtml`). The queue is built ONCE per server and kept — `renderRequests` keeps its rows as the
  *  same elements, so a kill hold or a hover is not torn down by a poll; only the card is painted again. Built with
  *  createElement, not one innerHTML, so the queue survives the card's repaint. */
-function paintEngines(el, s, heads) {
+function paintEngines(el, s, heads, others) {
   const want = heads.map((h) => h.server).join('\u0001');
   if (el.dataset.engines !== want) {
     if (el.replaceChildren) el.replaceChildren(); else el.innerHTML = '';
@@ -5809,7 +5857,18 @@ function paintEngines(el, s, heads) {
     const srv = !h.live && B && Array.isArray(B.servers) ? B.servers.find((x) => x.name === h.server) : null;
     return srv ? gridLoadingHtml(s, srv, B) : '';
   };
-  heads.forEach((h, i) => paint(el.children[i].children[0], loading(h) || serverCard(s, h) + acts(h)));
+  // `others`: the row's other versions up on this box (box_grid.js `bgOthersHtml`), over the engine's card
+  heads.forEach((h, i) => patch(el.children[i].children[0], (i === 0 && others ? others : '') + (loading(h) || serverCard(s, h) + acts(h))));
+}
+
+/** A cell's own markup, patched beside what others keep in it: the clip bar (box_grid.js `bgClipCell`) is the cell's
+ *  last child and no part of `html`. */
+function patchCell(el, html) {
+  if (painted.get(el) === html) return;
+  const bar = el.querySelector ? el.querySelector(':scope > .bg-more') : null;
+  if (bar) el.removeChild(bar);
+  patch(el, html);
+  if (bar) el.appendChild(bar);
 }
 
 /** A grid cell that holds no engine: its html, and no engine wrapper left behind. */
@@ -5818,7 +5877,7 @@ function paintCell(el, html) {
   // a cell holding the settings editor (box_grid.js `bgHostFor`) paints its body, never over the editor
   const host = el.querySelector ? el.querySelector(':scope > .bg-settings-host') : null;
   const body = host ? el.querySelector(':scope > .bg-cell-body') : null;
-  if (body) paint(body, html); else paint(el, html);
+  if (body) patch(body, html); else patchCell(el, html);
 }
 
 /** A slot's cards and strips. EVERY child of a slot is placed by its box's column and its row, never by flow order:
@@ -5878,7 +5937,7 @@ function renderMachines(s) {
     }
     if (host.firstElementChild !== hs) host.insertBefore(hs, host.firstElementChild);
     // the box row's cap carries the fleet's totals (box_grid.js `bgBoxesHead`); the other quiet rows stay blank
-    paint(hs, bgBoxesHeadHtml(bgBoxesHead(s)) + '<div class="bg-hcap"></div>'
+    patch(hs, bgBoxesHeadHtml(bgBoxesHead(s)) + '<div class="bg-hcap"></div>'
       + rowHeads.map((h, ri) => bgHeadHtml(h, ri, { key: rows[ri].key, folded: folded[ri] })).join('') + '<div class="bg-hcap"></div><div class="bg-hcap"></div>');
   }
   const at = headed ? 1 : 0;
@@ -5899,10 +5958,26 @@ function renderMachines(s) {
       slot.innerHTML = slotHeadHtml(group);
     }
     if (slot.dataset.rows !== rowKeys || !slot.querySelector('.bg-run-cell')) {
-      // the model rows changed: their cells are laid out again, in order after the strips (the cards and strips stay)
-      slot.querySelectorAll('.bg-cell').forEach((el) => el.remove());
-      const cells = slotCellsHtml(group, rows.length);
-      slot.insertAdjacentHTML('beforeend', cells.join(''));
+      // the model rows changed: each cell already drawn KEEPS ITS ELEMENT and moves to its row's new place — a server
+      // starting reorders the rows, and laying every cell out again blinked the whole grid (operator, 2026-12-16)
+      const was = new Map([...slot.querySelectorAll('.bg-cell')].map((el) => [el.dataset.cell, el]));
+      was.forEach((el, id) => { if (![...rows.flatMap((r) => group.map((box) => `${r.key}|${box}`)), 'span', ...group.map((box) => `run|${box}`)].includes(id)) { el.remove(); was.delete(id); } });
+      let next = slot.querySelector('.bg-cell');           // a cell already in its place is not touched: moved, it loses the focus and a hold
+      const typing = slot.contains(document.activeElement) ? document.activeElement : null;
+      const lay = document.createElement('div');
+      lay.innerHTML = slotCellsHtml(group, rows.length).join('');
+      [...lay.children].forEach((want) => {
+        const id = want.classList.contains('bg-run-cell') ? `run|${want.dataset.box}` : want.dataset.row === undefined ? 'span'
+          : `${rows[Number(want.dataset.row)].key}|${want.dataset.box}`;
+        const el = was.get(id) || want;
+        if (el !== want) {
+          el.style.gridArea = want.style.gridArea;
+          if (want.dataset.row !== undefined) el.dataset.row = want.dataset.row;
+        }
+        el.dataset.cell = id;
+        if (el === next) next = el.nextElementSibling; else slot.insertBefore(el, next);
+      });
+      if (typing && document.activeElement !== typing) typing.focus({ preventScroll: true });   // its own row moved up
       slot.dataset.rows = rowKeys;
     }
     if (host.children[i] !== slot) host.insertBefore(slot, host.children[i] || null);
@@ -5913,7 +5988,7 @@ function renderMachines(s) {
       if (cell.dataset.label !== label) cell.dataset.label = label;
       cell.classList.toggle('bg-folded', folded[ri]);
       const head = gridCellHead(s, r, box, heads);
-      if (head) { placed.push(head); paintEngines(cell, s, [head]); } else paintCell(cell, gridCellHtml(s, r, box));
+      if (head) { placed.push(head); paintEngines(cell, s, [head], typeof bgCellTop === 'function' ? bgCellTop(B, r, box, rowHeads[ri]) : ''); } else paintCell(cell, gridCellHtml(s, r, box, rowHeads[ri]));
     }));
     const spans = heads.filter((b) => boxesOfHead(s, b).length > 1 && boxesOfHead(s, b).every((x) => group.includes(x)));
     placed.push(...spans);

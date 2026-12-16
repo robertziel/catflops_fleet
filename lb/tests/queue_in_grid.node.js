@@ -54,10 +54,11 @@ const document = { getElementById: byId, createElementNS: (ns, t) => new El(t), 
 const window = { addEventListener() {}, innerWidth: 1280, innerHeight: 800, matchMedia: () => ({
   matches: false, addEventListener() {} }), localStorage: { getItem: () => null, setItem() {} } };
 
+// This DOM parses no markup, so the cards are painted whole here: how they are patched in place is grid_patch.node.js's.
 // `gridHeads` is what renderMachines placed in the grid; this harness sets it the way that render would.
 const api = new Function('document', 'window', 'fetch', 'location', 'setInterval', 'setTimeout',
   'getComputedStyle', 'ResizeObserver', 'localStorage', 'navigator',
-  `var selectedCluster = "node-a"; ${src}\n;return { setTimeAxis, renderRequests, requestCounts, rqCellHtml, paintEngines,
+  `var selectedCluster = "node-a"; ${src}\n;patch = paint; return { setTimeAxis, renderRequests, requestCounts, rqCellHtml, paintEngines,
     rqToggle, rqOpen, scopeQueue, restQueue, RQ_ROWS, requestRow, LIVE_HEAD, setGrid: (h) => { gridHeads = h; } };`)(
   document, window, () => new Promise(() => {}), { search: '', href: '' }, () => 0, () => 0,
   () => ({}), undefined, window.localStorage, { userAgent: 'node' });

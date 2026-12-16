@@ -13,7 +13,7 @@ const src = fs.readFileSync(path.join(st, 'box_grid.js'), 'utf8');
 const css = fs.readFileSync(path.join(st, 'box_grid.css'), 'utf8');
 const document = { getElementById: () => null, querySelector: () => null };
 const bg = new Function('document', 'fetch', `${board}\n${src}
-;return { bgState, bgWindowCheck, bgRowHead, bgHeadHtml, bgHeadLine, bgRows, bgCell, bgRecipesFor, bgLbOf, bgStartBody, bgPlusHtml, bgRunHtml, bgModalHtml, bgServerPill, bgStopActs, bgServing, BG_PLUS, bgLoading, bgLoadingHtml, bgJobFigure, bgSetupHtml, bgCardActs, bgClipFacts, bgMoreWords, bgMoreHtml, bgClipCell, bgCellOpen, bgFolded, bgFoldStore, BG_FOLD_KEY, bgFoldToggle, bgBoxesHead, bgBoxesHeadHtml };`)(document, () => Promise.reject(new Error('no fetch')));
+;return { bgState, bgVersionOf, bgVersionStore, bgOthersHtml, bgCellTop, bgShown, bgAct, fbState, bgWindowCheck, bgRowHead, bgHeadHtml, bgHeadLine, bgRows, bgCell, bgRecipesFor, bgLbOf, bgStartBody, bgPlusHtml, bgRunHtml, bgModalHtml, bgServerPill, bgStopActs, bgServing, BG_PLUS, bgLoading, bgLoadingHtml, bgJobFigure, bgSetupHtml, bgCardActs, bgClipFacts, bgMoreWords, bgMoreHtml, bgClipCell, bgCellOpen, bgFolded, bgFoldStore, BG_FOLD_KEY, bgFoldToggle, bgBoxesHead, bgBoxesHeadHtml };`)(document, () => Promise.reject(new Error('no fetch')));
 
 let checks = 0;
 const ok = (cond, msg) => { assert.ok(cond, msg); checks += 1; };
@@ -112,16 +112,57 @@ ok(/Nothing matching can run on box-a/.test(bg.bgModalHtml(B, 'box-a', 'zzz')), 
   V.recipes[1].placements = [];
   V.recipes[1].blocked = [{ target: '1x-t', boxes: ['box-a'], span: 1, reason: 'no source', kind: 'x' }];
   ok(/data-v="tf27-unc"[^>]*title="no source" disabled/.test(bg.bgModalHtml(V, 'box-a', '')), 'a version with no place here is greyed, saying why');
+  V.recipes[1].placements = V.recipes[0].placements;
   V.servers.push(srv('unc', ['box-a'], 'chat', { name: 'running' }, { recipe: 'tf27-unc', target: '1x-t' }));
-  const rows = bg.bgRows(V, ['box-a', 'box-b']);
-  eq(rows.map((x) => x.key), ['r:tf27', 'r:tf27-unc'], 'both run on one box: both are shown');
-  const h = bg.bgRowHead(V, rows[1], ['box-a', 'box-b'], []);
-  eq([h.name, h.version, h.model], ['tf27', 'Uncensored', 'Qwen-27B-Abliterated'], 'its row: the recipe, its version, its file');
-  ok(bg.bgHeadHtml(h, 1).includes('<span class="bg-version">Uncensored</span>'), 'the version beside the name');
-  const loose = V.servers.find((x) => x.name === 'loose');
-  ok(/data-bg="version" data-v="loose" data-m="tf27-unc" aria-pressed="false"/.test(bg.bgServerPill(V, loose)), 'a stopped server switches in its cell');
-  ok(!/data-bg="version"/.test(bg.bgServerPill(V, V.servers[0])), 'a running one does not');
-  ok(!/data-bg="version"/.test(bg.bgServerPill(doc(), loose)), 'one model: no switch');
+  const at = ['box-a', 'box-b'];
+  const rows = bg.bgRows(V, at);
+  eq(rows.map((x) => [x.key, x.recipe]), [['r:tf27', 'tf27']], 'two versions, ONE row; nobody chose: the first one up');
+  const h = bg.bgRowHead(V, rows[0], at, []);
+  eq([h.name, h.model, h.of], ['tf27', 'Qwen-27B-NVFP4', 3], 'the head: the recipe, the shown version file and servers');
+  eq(h.versions.map((v) => [v.label, v.on, v.up]), [['Original', true, 1], ['Uncensored', false, 1]], 'its versions, which serve');
+  ok(/data-bg="rowversion" data-k="tf27" data-v="tf27-unc" aria-pressed="false"/.test(bg.bgHeadHtml(h, 0)), 'the select is in the left column');
+  eq(bg.bgCell(V, rows[0], 'box-a').server.name, 'tf', 'the cell is the shown version');
+  ok(/data-v="tf27-unc"[^>]*>.*Uncensored .* · unc</.test(bg.bgOthersHtml(V, rows[0], 'box-a')), 'the other version up there is one line, never hidden');
+  eq(bg.bgOthersHtml(V, rows[0], 'box-b'), '', 'none up there: no line');
+  ok(/bg-cell-versions.*data-bg="rowversion"/.test(bg.bgCellTop(V, rows[0], 'box-b', h)), 'the select is in the cells too, for a page with no left column');
+  ok(/@container fleet \(min-width: 720px\) \{ \.bg-cell-versions \{ display: none/.test(css), 'and only there');
+  bg.bgAct('rowversion', { k: 'tf27', v: 'tf27-unc' });
+  const u2 = bg.bgRows(V, at);
+  eq(u2.map((x) => [x.key, x.recipe]), [['r:tf27', 'tf27-unc']], 'choosing keeps the row and its key: no cell is laid out again');
+  eq(bg.bgCell(V, u2[0], 'box-a').server.name, 'unc', 'and shows the other version');
+  const b2 = bg.bgCell(V, u2[0], 'box-b');
+  eq([b2.server.name, b2.takes], ['loose', 'tf27-unc'], 'a stopped server takes the version shown');
+  ok(/data-bg="start" data-v="loose" data-m="tf27-unc"/.test(bg.bgServerPill(V, b2.server, '', b2.takes)), 'when it is started');
+  V.servers = V.servers.filter((x) => x.name !== 'loose');
+  eq([bg.bgCell(V, u2[0], 'box-b').kind, bg.bgCell(V, u2[0], 'box-b').recipe.id], ['plus', 'tf27-unc'], 'nothing stopped: "+" runs the version shown');
+  // WHAT A REVIEW FOUND (2026-12-16): nothing starts as a version nobody chose, and no server in trouble is hidden
+  const S = (n, box, ph, recipe, more) => srv(n, [box], 'chat', { name: ph, reason: ph === 'failed' ? 'OOM' : '' }, Object.assign({ recipe, target: '1x-t' }, more || {}));
+  const W = Object.assign({}, V);
+  const rowOf = (servers, pick) => { W.servers = servers; bg.bgVersionStore.visit = pick ? { tf27: pick } : {}; return bg.bgRows(W, at)[0]; };
+  let w = rowOf([S('orig', 'box-b', 'off', 'tf27'), S('u', 'box-a', 'running', 'tf27-unc')]);
+  let c = bg.bgCell(W, w, 'box-b');
+  eq([w.recipe, w.chosen, c.server.name, c.takes], ['tf27-unc', false, 'orig', null], 'nobody chose: a stopped server stays what it is');
+  let pill = bg.bgServerPill(W, c.server, '', c.takes, c.other);
+  ok(/>Original · /.test(pill) && />Start</.test(pill) && !/data-m=/.test(pill), 'said, and started as that');
+  w = rowOf([S('orig', 'box-a', 'off', 'tf27'), S('u', 'box-b', 'failed', 'tf27-unc')]);
+  eq([w.recipe, bg.bgCell(W, w, 'box-b').server.name], ['tf27-unc', 'u'], 'nobody chose: the failed one is shown before a stopped one');
+  for (const ph of ['failed', 'unknown', 'stalled', 'idle']) {
+    w = rowOf([S('u', 'box-b', ph, 'tf27-unc')], 'tf27');
+    ok(/· u</.test(bg.bgOthersHtml(W, w, 'box-b')), `another version's ${ph} server keeps its line`);
+    const v = bg.bgRowHead(W, w, at, []).versions[1];
+    ok(v.up === 0 && v.mark, `and its version a dot (${ph}: ${v.mark})`);
+    ok(/bg-versions-live/.test(bg.bgHeadHtml(bg.bgRowHead(W, w, at, []), 0)), 'kept on a folded row');
+  }
+  w = rowOf([S('orig', 'box-b', 'off', 'tf27', { window: { load_balancer: 'chat', model: 'orig-model', context_length: 32768, own: 65536, fixed: 'orig runs 65536', problem: '', unfit: '' } })], 'tf27-unc');
+  c = bg.bgCell(W, w, 'box-b'); pill = bg.bgServerPill(W, c.server, '', c.takes, c.other);
+  ok(/>Start Uncensored</.test(pill) && !/orig-model|orig runs/.test(pill), 'a server about to take a version names it, and says nothing of the old one window');
+  W.recipes = W.recipes.map((x) => (x.id === 'tf27-unc' ? Object.assign({}, x, { placements: [] }) : x));
+  w = rowOf([S('orig', 'box-a', 'failed', 'tf27')], 'tf27-unc');
+  eq(bg.bgRowHead(W, w, at, []).nowhere, true, 'a version with no place on any box: its cells carry the select');
+  bg.bgVersionStore.visit = {};
+  eq(bg.bgVersionOf(V, 'tf27', 'gone'), 'tf27', 'a stored choice the recipe no longer has is not followed');
+  eq(bg.bgRowHead(doc(), bg.bgRows(doc(), at)[0], at, []).versions, [], 'one model: no select');
+  bg.bgVersionStore.visit = {};
 }
 // 4. THE START: its task's default load balancer, the place's group/box/target
 const tf = B.recipes[0];
