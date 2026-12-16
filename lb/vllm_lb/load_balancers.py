@@ -113,6 +113,8 @@ class Server:
     ref: str | None = None
     #: Every name it can run, by id and served name.
     can_run: frozenset[str] = frozenset()
+    #: The recipe it runs, by its base (every version of a recipe is one: `model_key`); None for a server written by hand.
+    recipe: str | None = None
 
 
 @dataclass(frozen=True)
@@ -315,9 +317,33 @@ class Window:
 
 
 def model_key(name: str) -> str:
-    """THE MODEL a name stands for, as the window groups servers: a catalog ref without its variant (`<id>@uncensored`
-    and `<id>` are the same model — the same weights family, one window), a served name as it is."""
-    return name.split("@", 1)[0]
+    """THE MODEL a name stands for, as the window and the default tag group servers: a catalog ref without its variant
+    (`<id>@uncensored` and `<id>` are the same model — the same weights family, one window), a recipe VERSION as its
+    recipe's base (recipes.py VERSIONS: other weights of one model, the same chat), a served name as it is."""
+    ref = name.split("@", 1)[0]
+    return _version_bases().get(ref, ref)
+
+
+#: Each recipe version's model id → its recipe's base, read again at most every VERSIONS_TTL_S (the library re-reads
+#: its files when they change; this asks it no more often than that, since every route asks this).
+VERSIONS_TTL_S = 5.0
+_BASES: dict = {"at": None, "map": {}}
+
+
+def _version_bases() -> Mapping[str, str]:
+    import time
+    now = time.monotonic()
+    if _BASES["at"] is None or now - _BASES["at"] >= VERSIONS_TTL_S:
+        from vllm_lb import recipes
+        _BASES["map"] = {r.model: r.base for r in recipes.library().values() if r.version_of}
+        _BASES["at"] = now
+    return _BASES["map"]
+
+
+def serves_family(c: "Candidate", model: str) -> bool:
+    """Does `c` serve `model` or another version of its recipe (`model_key`) — what a default TAG names: the recipe a
+    request naming no model reaches. A request NAMING a model is resolved by `Candidate.serves` alone."""
+    return c.serves(model) or model_key(model) in models_of(c)
 
 
 def models_of(c: Candidate) -> frozenset[str]:
@@ -546,7 +572,7 @@ def resolve(table: Table, candidates: Iterable[Candidate], *, task: str, model: 
             # THE TAG FIRST — any server attached to `lb` serving the tagged model (in the loose order or not). OFFLINE
             # = none of them READY (live; a cluster head, held) and answering this protocol, as itself (not a
             # switch's drain still answering as another model).
-            mine_t = [c for c in cands if lb_of(c) == lb.name and c.serves(tagged)]
+            mine_t = [c for c in cands if lb_of(c) == lb.name and serves_family(c, tagged)]
             up = [c for c in mine_t if c.ready and speaks(c) and not c.awaits(tagged)]
             if up:
                 return Route(LOOSE, lb.name, tuple(c.server for c in up), default="tagged", tagged=tagged)

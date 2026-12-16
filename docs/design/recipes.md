@@ -50,6 +50,13 @@ balancer window, room) are asked before anything is unloaded; a lack of room is 
 server keeps its box until it is back; `switching.waiting` says what its start waits for. Asking for another version
 turns the switch round, and a Start or Stop of the server ends it.
 
+A recipe's versions are ONE MODEL to everything but a request naming one: a server of another version is refused on a
+box where its recipe already runs (409 `recipe_on_box`, naming the server to switch; a second server of the SAME
+version is a replica, as before), a new server is named after the recipe and joins the load balancer its recipe already
+answers behind, a version switch whose files are not on the box fetches them (provision.py) once the server is
+unloaded, and a load balancer's context window and default tag are kept per recipe (`load_balancers.model_key`): a tag
+naming one version is answered by a server of either. A request NAMING a version reaches only that version.
+
 ## Target keys
 
 | key | holds |

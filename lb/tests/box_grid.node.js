@@ -172,7 +172,7 @@ ok(/Nothing matching can run on box-a/.test(bg.bgModalHtml(B, 'box-a', 'zzz')), 
   eq(bg.bgRowHead(W, w, at, []).mid, '', 'the default tag is not offered for a model the row does not show');
   eq(bg.bgRowHead(W, w, at, []).up, 1, 'what serves is counted, whichever version');
   eq(bg.bgSwapOf(W, W.recipes.find((x) => x.id === 'tf27-unc'), 'box-a', { provision: [] }).name, 'orig', 'the Run recipe dialog swaps it too');
-  eq(bg.bgSwapOf(W, W.recipes.find((x) => x.id === 'tf27-unc'), 'box-a', { provision: [{ phase: 'download' }] }), null, 'files to fetch first: its own start');
+  eq(bg.bgSwapOf(W, W.recipes.find((x) => x.id === 'tf27-unc'), 'box-a', { provision: [{ phase: 'download' }] }).name, 'orig', 'files to fetch first: the same server, fetched then loaded');
   eq(bg.bgSwapOf(W, W.recipes.find((x) => x.id === 'tf27'), 'box-a', { provision: [] }), null, 'the same version: no swap');
   W.recipes = W.recipes.map((x) => Object.assign({}, x, { placements: x.placements.map((q) => Object.assign({}, q, { provision: [] })) }));
   ok(/unloads Original, then loads Uncensored · same settings/.test(bg.bgModalHtml(W, 'box-a', '', { tf27: 'tf27-unc' })), 'and says so');
@@ -213,6 +213,11 @@ ok(/Nothing matching can run on box-a/.test(bg.bgModalHtml(B, 'box-a', 'zzz')), 
     top = bg.bgCellTop(W, w, 'box-a', null);
     ok(want.test(top) && !/data-bg="switch"/.test(top), `under way: ${sw.error || sw.step}`);
   }
+  // ITS RECIPE'S LOAD BALANCER: a version started anywhere answers where the recipe already does (both are the same chat)
+  W.servers = [S('u', 'box-a', 'off', 'tf27-unc', { load_balancer: 'chat2' })];
+  eq(bg.bgLbOf(W, W.recipes.find((x) => x.id === 'tf27')).lb, 'chat2', 'the recipe answers on chat2: so does this one');
+  W.servers = [];
+  eq(bg.bgLbOf(W, W.recipes.find((x) => x.id === 'tf27')).lb, 'chat', 'nothing of it anywhere: its task default');
   bg.bgVersionStore.visit = {};
   eq(bg.bgVersionOf(V, 'tf27', 'gone'), 'tf27', 'a stored choice the recipe no longer has is not followed');
   eq(bg.bgRowHead(doc(), bg.bgRows(doc(), at)[0], at, []).versions, [], 'one model: no select');
@@ -224,7 +229,7 @@ eq(bg.bgStartBody(B, tf, tf.placements[1]).body,
   { recipe: 'tf27', load_balancer: 'chat', placements: [{ group: 'pair', box: 'box-b', target: '1x-t' }] }, 'one POST body');
 const shared = Object.assign({}, tf.placements[1], { shares: 'classic' });
 ok(bg.bgStartBody(B, tf, shared).body.placements[0].share === true, "a place sharing the broker's lane posts share: true");
-const noLb = doc(); noLb.load_balancers.forEach((l) => { l.default = false; });
+const noLb = doc(); noLb.load_balancers.forEach((l) => { l.default = false; }); noLb.servers = noLb.servers.filter((s) => !s.recipe);   // nothing of the recipe anywhere
 const none = bg.bgStartBody(noLb, tf, tf.placements[1]);
 ok(none.body === null && /no default load balancer/.test(none.why), 'no default load balancer: no start, said why (no stand-in)');
 ok(/disabled/.test(bg.bgModalHtml(noLb, 'box-a', '')), 'its tile is disabled');

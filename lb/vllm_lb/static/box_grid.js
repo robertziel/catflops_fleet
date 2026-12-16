@@ -255,7 +255,7 @@ function bgCell(B, row, box) {
 /** THE SERVER A START OF RECIPE `r` ON `box` SWAPS ITS VERSION INTO, or null: the recipe's server there runs (or last
  *  ran) another version, and this one's files are ready. One whose files must be fetched first is its own start. */
 function bgSwapOf(B, r, box, place) {
-  if (!r || fbVersions(B, r).length < 2 || ((place || {}).provision || []).length) return null;
+  if (!r || fbVersions(B, r).length < 2) return null;     // files to fetch: the switch fetches them first
   const s = bgBoxServer(B, { key: `r:${bgBase(B, r.id)}`, recipe: r.id }, box);
   return s && s.recipe !== r.id && !s.removing_at ? s : null;
 }
@@ -306,6 +306,9 @@ function bgVersionSwitch(B, r, attrs, off) {
 
 /** The load balancer a start of recipe `r` answers on: the default of its task — or null with why (no stand-in). */
 function bgLbOf(B, r) {
+  // THE ONE ITS RECIPE ANSWERS BEHIND already (one recipe, one load balancer), else its task's default
+  const mine = fbServers(B).find((s) => s.recipe && s.load_balancer && bgBase(B, s.recipe) === bgBase(B, r.id));
+  if (mine) return { lb: mine.load_balancer, why: '' };
   const lb = fbLbs(B).find((l) => l.default && l.task === r.task);
   return lb ? { lb: lb.name, why: '' } : { lb: null, why: `no default load balancer for ${r.task || 'its'} requests: make one the default under Recipe runner` };
 }
@@ -776,7 +779,7 @@ function bgModalHtml(B, box, q, chosen) {
       (v) => (runs(v) ? '' : bgWhyNot(v, box) || v.reason || `no place on ${box}`));
     const swap = bgSwapOf(B, r, box, place);
     const was = swap ? (fbRecipe(B, swap.recipe) || {}).version || swap.recipe : '';
-    const said = why || (swap ? `${BG_STOPPED.includes((swap.phase || {}).name) ? `starts ${swap.name} as` : `unloads ${was}, then loads`} ${r.version} · same settings` : place.warning ? `waits for the box — ${place.warning}` : `${fbTask(r.task)}${r.size_gib != null ? ` · ${r.size_gib} GiB` : ''}`);
+    const said = why || (swap ? `${BG_STOPPED.includes((swap.phase || {}).name) ? `starts ${swap.name} as` : `unloads ${was}, then loads`} ${r.version}${((place || {}).provision || []).length ? ' (fetched first)' : ''} · same settings` : place.warning ? `waits for the box — ${place.warning}` : `${fbTask(r.task)}${r.size_gib != null ? ` · ${r.size_gib} GiB` : ''}`);
     return `<li><button class="bg-item${place.warning ? ' bg-waits' : ''}" type="button" data-bg="run" data-v="${bgE(r.id)}" data-box="${bgE(box)}"${why ? ' disabled' : ''}>`
       + `<b>${bgE(bgRecipeName(B, r))}</b><span>${bgE((r.version && r.file) || r.model || '')}</span><small title="${bgE(said)}">${bgE(said)}</small></button>${sw}</li>`;
   };

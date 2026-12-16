@@ -322,3 +322,44 @@ def test_a_server_running_an_unknown_variant_is_refused_for_either_ref_naming_it
         assert "gui runs an unknown variant of ui" in route.message, route.message
     assert names(resolve(T, up, task=CHAT, model="Ui/Served")) == (NAMED, "main", ("gui",), "")
     assert names(resolve(T, up, task=CHAT, model="uint8"))[0] == LOOSE, "a name that merely starts alike is not it"
+
+
+def test_a_recipe_version_is_its_recipe_to_the_window_and_the_tag(monkeypatch):
+    """Versions of one recipe are one model to a window and to a default tag (operator 2026-12-16: "both are same
+    chat"); a request NAMING a version still reaches only that version."""
+    import vllm_lb.load_balancers as lbm
+    monkeypatch.setattr(lbm, "_version_bases", lambda: {"m-unc": "m"})
+    assert (lbm.model_key("m-unc"), lbm.model_key("m"), lbm.model_key("m-unc@x"), lbm.model_key("other")) == (
+        "m", "m", "m", "other")
+
+
+def test_a_tag_naming_one_version_is_answered_by_the_other_as_tagged_and_a_named_request_never_crosses(monkeypatch):
+    import vllm_lb.load_balancers as lbm
+    from vllm_lb.load_balancers import Candidate, LoadBalancer, Server, Table, resolve
+    o, u, os_, us = "ink", "ink-unc", "org/Ink", "org/Ink-Unc"
+    monkeypatch.setattr(lbm, "_version_bases", lambda: {u: o})
+    lb = LoadBalancer("chat", "chat", True, (), (("a",), ("b",)))
+    t = Table({"chat": lb}, {"a": Server("a", "chat", "chat", o, frozenset({o, os_}), o),
+                             "b": Server("b", "chat", "chat", u, frozenset({u, us}), o)}, frozenset({o, u, os_, us}))
+
+    def c(name, model, served, live=True):
+        return Candidate(name, (served,) if live else (), live, live, None, (model,) if live else (),
+                         model=model if live else None, window=262144)
+    only_u = [c("a", o, os_, live=False), c("b", u, us)]
+    r = resolve(t, only_u, task="chat", model=None, tags={"chat": o})
+    assert (r.servers, r.default) == (("b",), "tagged"), "the recipe is up: its tag is answered, not substituted"
+    assert resolve(t, only_u, task="chat", model=os_).error == "model_not_served", "a named version never crosses"
+
+
+def test_window_records_of_a_version_are_its_recipes(monkeypatch, tmp_path):
+    import json
+    import vllm_lb.load_balancers as lbm
+    from vllm_lb.lb_window import WindowRecords
+    monkeypatch.setattr(lbm, "_version_bases", lambda: {"ink-unc": "ink"})
+    path = tmp_path / "w.json"
+    path.write_text(json.dumps({"chat\tink-unc": {"context_length": 262144, "established_by": "b", "how": "start",
+                                                  "at": 5.0},
+                                "chat\tink": {"context_length": 131072, "established_by": "a", "how": "start",
+                                              "at": 9.0}}))
+    records = WindowRecords(str(path)).records
+    assert list(records) == [("chat", "ink")] and records[("chat", "ink")].tokens == 262144, "one, the earliest"

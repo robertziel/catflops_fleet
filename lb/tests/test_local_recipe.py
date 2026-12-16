@@ -1006,9 +1006,9 @@ def test_the_operators_own_start_or_stop_ends_a_switch(versioned, enabled):
     assert (g.fleet()["servers"]["tf"]["recipe"], store.read()["state"]) == (TF27, g.nc.UP if enabled else g.nc.DOWN)
 
 
-def test_a_version_not_on_the_box_leaves_the_running_server_up(versioned):
-    g = versioned
-    store = _up(g)
+def test_a_version_not_on_the_box_is_fetched_once_the_server_is_unloaded_then_started_there(versioned, monkeypatch):
+    g, api = versioned, versioned.proxy.servers_api
+    store = _up(g, max_num_seqs=2)
 
     class OnlyTheOriginal:
         def probe(self, box, ssh, paths):
@@ -1016,9 +1016,39 @@ def test_a_version_not_on_the_box_leaves_the_running_server_up(versioned):
 
         def markers(self, box, ssh, paths):
             return {p: None for p in paths}
-    g.proxy.servers_api.provisioner._remote = OnlyTheOriginal()
+    api.provisioner._remote = OnlyTheOriginal()
+    started = []
+    monkeypatch.setattr(api.provisioner, "start", lambda name, **kw: started.append((name, kw)))
     status, body = g.call("POST", "/lb/servers/tf/version", {"model": TF27_UNC, "restart": True})
-    assert status == 409 and store.read()["state"] == g.nc.UP and _switching(g) is None, body
+    assert status == 202 and store.read()["state"] == g.nc.DOWN, body
+    api.tick()
+    assert started == [], "nothing fetched beside it while it still runs"
+    g.off("tf")
+    api.tick()
+    assert [(n, kw["recipe"], kw["settings"]) for n, kw in started] == [("tf", TF27_UNC, {"max_num_seqs": 2})]
+    assert g.fleet()["servers"]["tf"]["recipe"] == TF27_UNC and _switching(g) is None
+
+
+def test_a_drop_of_another_version_on_a_box_its_recipe_runs_on_is_refused_naming_the_server(versioned):
+    g = versioned
+    _up(g)
+    status, body = g.call("POST", "/lb/servers", {"recipe": TF27_UNC, "group": "pair", "box": "node-1",
+                                                  "target": "1x-gb10", "anyway": True})
+    assert (status, body["error"]["type"], body["error"]["server"]) == (409, "recipe_on_box", "tf"), body
+    assert "/lb/servers/tf/version" in body["error"]["message"]
+    status, body = g.call("POST", "/lb/servers", {"recipe": TF27, "group": "pair", "box": "node-1",
+                                                  "target": "1x-gb10", "anyway": True})
+    assert status == 201, "the same version again is a replica"
+
+
+def test_a_server_of_a_version_is_named_by_its_recipe_and_joins_its_load_balancer(versioned):
+    g = versioned
+    assert g.call("POST", "/lb/servers/tf/attach", {"load_balancer": "chat"})[0] == 200
+    assert g.call("DELETE", "/lb/servers/tf")[0] == 202              # its box free for another server of the recipe
+    status, body = g.call("POST", "/lb/servers", {"recipe": TF27_UNC, "group": "pair", "box": "node-1",
+                                                  "target": "1x-gb10", "anyway": True})
+    assert status == 201, body
+    assert not body["server"].endswith("unc") and body["load_balancer"] == "chat", body
 
 
 def test_a_switch_file_nobody_can_read_is_said_and_starts_nothing(versioned):
