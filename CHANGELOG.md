@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and Inkling 2 Mini Derisked (GB10), each measured at its recipe's settings.
 
 ### Changed
+- **`lb`: a stopped server can be renamed** (`POST /lb/servers/<n>/rename {name}`): its entry, load balancer order,
+  settings and state move with it. **Inkling's Uncensored weights are its recipe version only**: the old `@uncensored`
+  variant of the original is gone, so a Start of the original never runs the Derisked weights by default; a fleet file
+  still naming `checkpoints.inkling-2-mini-tensorfold-nvfp4.uncensored` is refused at load, naming it.
 - **`lb`: a recipe's versions are one model.** Another version on a box its recipe runs on is that server's switch
   (409 `recipe_on_box` otherwise), a new server is named after the recipe and joins its recipe's load balancer, a switch
   fetches the version's files first when they are missing, and a load balancer's context window and default tag are per

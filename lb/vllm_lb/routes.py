@@ -211,6 +211,17 @@ class Routes:
         return self._next(lbs, {**self.attachments, server: name},
                           {s: p for s, p in self.parked.items() if s != server})
 
+    def renamed(self, old: str, new: str) -> "Routes":
+        """Server `old` called `new` — in its load balancer's `loose` order, its attachment and its parked place, each
+        where it was."""
+        def swap(n):
+            return new if n == old else n
+        lbs = {n: replace(lb, loose=lb.loose if lb.loose is None else tuple(tuple(swap(s) for s in e) for e in lb.loose))
+               for n, lb in self.load_balancers.items()}
+        servers = {swap(n): (replace(s, name=new) if n == old else s) for n, s in self.servers.items()}
+        return Routes(MappingProxyType(lbs), MappingProxyType({swap(n): a for n, a in self.attachments.items()}),
+                      MappingProxyType(servers), MappingProxyType({swap(n): p for n, p in self.parked.items()}))
+
     def detach(self, server: str) -> "Routes":
         """`server` attached to nothing: no request reaches it. It leaves its load balancer's `loose` order."""
         self._server(server)

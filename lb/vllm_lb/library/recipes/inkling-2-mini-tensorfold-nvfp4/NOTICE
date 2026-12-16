@@ -11,9 +11,6 @@ version Original (inkling-2-mini-tensorfold-nvfp4)
   licence: apache-2.0 — the model card of thinkingmachines/Inkling-2-Mini at 7a67ae2314b4 — read 2026-12-04 off the Hugging Face API (cardData.license)
 - draft: incoai/Inkling-2-Mini-DFlash2 @ 4f9088ea66c21f2b99ed657d1941c306b03e84d2 (huggingface)
   licence: apache-2.0 — the model card of incoai/Inkling-2-Mini-DFlash2 at 4f9088ea66c2 — read 2026-12-04 off the Hugging Face API (cardData.license)
-- variants.uncensored: Blackfrost-AI/Inkling-2-Mini-Derisked @ c352150aacc7d0ca4f6e4f4994cfe39b1077daa8 (huggingface)
-  licence: the model card states no licence (Blackfrost-AI/Inkling-2-Mini-Derisked@c352150aacc7d0ca4f6e4f4994cfe39b1077daa8); its base model thinkingmachines/Inkling-2-Mini@7a67ae2314b44ef05c87fd1d4d311c58aaeb18f6 is apache-2.0
-  read: not stated as a licence on Blackfrost-AI/Inkling-2-Mini-Derisked@c352150aacc7d0ca4f6e4f4994cfe39b1077daa8: its card says license `other` and 'Released subject to the upstream Inkling-2-Mini model terms and notices' (README, License and disclaimer); its card's base_model is thinkingmachines/Inkling-2-Mini@7a67ae2314b44ef05c87fd1d4d311c58aaeb18f6, whose card states apache-2.0 (read 2026-12-04 off the Hugging Face API, cardData.license)
 
 version Uncensored (inkling-2-mini-derisked-tensorfold-nvfp4)
 - weights: Blackfrost-AI/Inkling-2-Mini-Derisked @ c352150aacc7d0ca4f6e4f4994cfe39b1077daa8 (huggingface)

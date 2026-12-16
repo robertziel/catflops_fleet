@@ -129,7 +129,6 @@ checkpoint.path:
   parakeet-tdt-0.6b-v3: parakeet-tdt-0.6b-v3
 checkpoint.uncensored:
   qwen3.8-27b-tensorfold-nvfp4: Qwen3.8-27B-NVFP4_uncensored
-  inkling-2-mini-tensorfold-nvfp4: Inkling-2-Mini-Derisked
   qwen3.8-flash-next-hibrid48: qwen38-flash-next-cluster/Qwen3.8-Flash-Next-hibrid48_uncensored
   qwen3.8-flash-next-sglang: qwen38-flash-next-cluster/Qwen3.8-Flash-Next-hibrid48_uncensored
   qwen3.8-27b-nvidia-nvfp4: Qwen3.8-27B-NVFP4_uncensored

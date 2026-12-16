@@ -669,3 +669,15 @@ def test_a_version_not_measured_is_refused_never_called_measured(tmp_path, monke
         doc["measurements"] = [m for m in doc["measurements"] if m["model"] != MLX_UNC]
     why = _refused(tmp_path, monkeypatch, {"measurements.json": unmeasure})
     assert f"no measurement of {MLX_UNC} covers" in why, why
+
+
+def test_a_recipe_with_versions_states_its_other_weights_once_as_versions_never_also_as_a_variant():
+    """ONE PLACE PER WEIGHTS FILE (architecture review 2026-12-16): the uncensored Inkling was both a recipe version and
+    the original's `@uncensored` variant, and the two behaved apart (their windows, their names). A model that has
+    versions has no variant."""
+    from vllm_lb import recipes
+    from vllm_lb.catalog import library_sources
+    sources = library_sources()
+    both = [r.model for r in recipes.library().values() if r.versions or r.version_of
+            if r.model in sources and any(sources[r.model].variants.values())]
+    assert both == []
