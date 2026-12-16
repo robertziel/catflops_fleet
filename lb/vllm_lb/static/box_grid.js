@@ -35,6 +35,10 @@ const BG_PLUS = '<svg class="bg-plus-mark" viewBox="0 0 24 24" aria-hidden="true
 /** The fold chevron: down while the row is open, turned to point right while it is folded (box_grid.css). */
 const BG_FOLD_CHEV = '<svg class="bg-fold-chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 6l5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
+/** The grip: six dots, drawn. */
+const BG_GRIP = '<svg class="bg-grip-mark" viewBox="0 0 12 16" aria-hidden="true" focusable="false">'
+  + [3, 8, 13].map((y) => `<circle cx="3.5" cy="${y}" r="1.4"/><circle cx="8.5" cy="${y}" r="1.4"/>`).join('') + '</svg>';
+
 /** The recipe a model id is launched by, whichever version of it that is — its own id where the board says no other. */
 const bgBase = (B, id) => { const r = B && id ? fbRecipe(B, id) : null; return (r && r.recipe) || id; };
 
@@ -42,7 +46,7 @@ const bgBase = (B, id) => { const r = B && id ? fbRecipe(B, id) : null; return (
 const bgKey = (s, B) => (s.recipe ? `r:${bgBase(B, s.recipe)}` : `s:${s.name}`);
 
 /** This browser's version of each recipe's row (localStorage `lb.gridVersion`: {recipe: model id}), kept as the folds
- *  are (bgFoldStore): a browser that keeps nothing keeps it for the visit. */
+ *  are (bgKept): a browser that keeps nothing keeps it for the visit. */
 const BG_VERSION_KEY = 'lb.gridVersion';
 const bgVersionStore = {
   visit: {},
@@ -78,54 +82,168 @@ const BG_DOWN = ['off', 'box off', 'idle', 'failed', 'stalled', 'unknown'];
 /** Is a version switch of `s` under way (one that failed is not)? */
 const bgSwitching = (s) => !!(s.switching && !s.switching.error);
 
-/** A ROW FOLDS (operator 2026-12-09: "how can we view more sparsed, or collapse some rows and open when
- *  clicked?"): the chevron on its head folds it to that head's one line — name, N of M serving, its figures — and its
- *  cells hold nothing (box_grid.css, the matrix only: on a phone an empty cell already takes no room). `choice`: the
- *  operator's for this row (`bgFoldStore`), else undefined; `h`: its bgRowHead. Nobody chose: a row whose servers are
- *  all stopped starts folded, any other open — and so does one being switched, one whose switch failed, and one whose
- *  version was chosen this visit (bgRowHead `stopped`): the operator is at work in it. Pure. */
-function bgFolded(choice, h) {
-  if (choice === true || choice === false) return choice;
-  return !!(h && h.stopped);
+/** ONE ROW OPEN AT A TIME (operator 2026-12-16: "make only one details open one row at a time, not open rows show only
+ *  basic graphs and details in fixed height to make dashboard table more compact"): the open row's cells carry every
+ *  detail; every other row is COMPACT — each cell one fixed height (box_grid.css `--bg-compact-h`): its server's head,
+ *  its speed graphs, a switch under way. `open`: the row key this browser keeps open (`bgOpenStore`), or null. Pure. */
+function bgFolded(open, key) {
+  return key !== open;
 }
 
-/** This browser's fold choices, by row key (localStorage `lb.gridFold`: {key: true | false}) — an open choice is kept
- *  as well as a folded one, so a stopped row the operator opened stays open. Every touch wrapped: a browser that keeps
- *  nothing keeps the choice for the visit (the same rule as the dock's fold, fleet_board.js `fbDockStore`). */
-const BG_FOLD_KEY = 'lb.gridFold';
-const bgFoldStore = {
-  visit: {},
-  read() {
-    try {
-      const v = typeof localStorage !== 'undefined' ? JSON.parse(localStorage.getItem(BG_FOLD_KEY) || '{}') : {};
-      return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
-    } catch (e) { return {}; }
-  },
-  get(key) {
-    if (key in this.visit) return this.visit[key];
-    const v = this.read()[key];
-    return v === true || v === false ? v : undefined;
-  },
-  set(key, folded) {
-    this.visit[key] = !!folded;
-    try {
-      const all = this.read();
-      all[key] = !!folded;
-      localStorage.setItem(BG_FOLD_KEY, JSON.stringify(all));
-    } catch (e) { /* this browser keeps nothing: the fold lasts the visit */ }
-  },
-};
+/** A value this browser keeps (localStorage `name`), read through `ok` — a browser that keeps nothing keeps it for the
+ *  visit (the same rule as the dock's fold, fleet_board.js `fbDockStore`). */
+function bgKept(name, ok, none) {
+  return {
+    visit: undefined,
+    get() {
+      if (this.visit !== undefined) return this.visit;
+      try {
+        const v = typeof localStorage !== 'undefined' ? JSON.parse(localStorage.getItem(name) || 'null') : null;
+        return ok(v) ? v : none;
+      } catch (e) { return none; }
+    },
+    set(v) {
+      this.visit = v;
+      try { localStorage.setItem(name, JSON.stringify(v)); } catch (e) { /* the visit's */ }
+    },
+  };
+}
 
-/** THE FOLD'S CLICK: the operator's choice kept (bgFoldStore), the row folded or opened at once — its head and its
- *  cells take their class now; the next paint (gateway.js renderMachines, from the same store) draws the same. */
-function bgFoldToggle(btn, host) {
-  const shut = btn.getAttribute('aria-expanded') === 'true';
-  bgFoldStore.set(btn.dataset.bgFold, shut);
-  const head = btn.closest('.bg-head');
-  if (head) head.classList.toggle('bg-head-folded', shut);
+/** The open row's key (localStorage `lb.gridOpen`); null: every row compact. */
+const BG_OPEN_KEY = 'lb.gridOpen';
+const bgOpenStore = bgKept(BG_OPEN_KEY, (v) => typeof v === 'string', null);
+
+/** THE ORDER OF THE ROWS (operator 2026-12-16: "make rows draggable by user instead of setting up automatically order"):
+ *  the row keys as the operator dragged them (localStorage `lb.gridOrder`). Never sorted by what runs: a row stays
+ *  where the operator put it whatever starts or stops. */
+const BG_ORDER_KEY = 'lb.gridOrder';
+const bgOrderStore = bgKept(BG_ORDER_KEY, (v) => Array.isArray(v) && v.every((x) => typeof x === 'string'), []);
+
+/** `rows` in the operator's order: the ones it names first, as it names them; any other where the fleet lists it,
+ *  after them (a new recipe joins at the end). Pure but for the store. */
+function bgOrdered(rows) {
+  const at = new Map(bgOrderStore.get().map((k, i) => [k, i]));
+  return rows.map((r, i) => [r, at.has(r.key) ? at.get(r.key) : at.size + i]).sort((a, b) => a[1] - b[1]).map((x) => x[0]);
+}
+
+/** Row `key` moved to place `to` among `keys` (the rows as drawn). Pure. */
+function bgMoved(keys, key, to) {
+  const rest = keys.filter((k) => k !== key);
+  const at = Math.max(0, Math.min(rest.length, to));
+  return [...rest.slice(0, at), key, ...rest.slice(at)];
+}
+
+/** The stored order with the drawn rows' new order MERGED in: `drawn` (the rows as drawn now) take, in their new
+ *  order, the places they hold in `stored` (a drawn row the list does not name yet goes after it); a key of a row not
+ *  drawn now (another box set, a recipe not on the board at the moment) keeps its place. Pure. */
+function bgMerged(stored, drawn, next) {
+  const full = [...stored.filter((k, i) => stored.indexOf(k) === i), ...drawn.filter((k) => !stored.includes(k))];
+  const at = new Set(drawn);
+  const order = next.slice();
+  return full.map((k) => (at.has(k) ? order.shift() : k));
+}
+
+/** Draw the grid again from the last status (a row opened, moved). */
+function bgRepaint() {
+  if (typeof renderStatus === 'function' && typeof lastStatus !== 'undefined' && lastStatus) renderStatus(lastStatus);
+}
+
+/** The row key of a cell: its `data-cell` is "<row key>|<box>" — a key may hold a '|', a box name does not. */
+function bgCellKey(cell) {
+  const id = String((cell && cell.dataset && cell.dataset.cell) || '');
+  const i = id.lastIndexOf('|');
+  return i < 0 ? id : id.slice(0, i);
+}
+
+/** A name as a selector's quoted value. */
+const bgQ = (name) => ((typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(name) : String(name).replace(/"/g, '\\"'));
+
+/** The open/close button's words: its hover says what a press does, its label never changes (the state is
+ *  `aria-expanded`'s — a label that flips with it reads twice to a screen reader). */
+function bgFoldSync(btn, shut) {
   btn.setAttribute('aria-expanded', shut ? 'false' : 'true');
-  host.querySelectorAll(`.bg-cell[data-row="${btn.dataset.row}"]`).forEach((c) => c.classList.toggle('bg-folded', shut));
-  return shut;
+  const nm = btn.dataset && btn.dataset.bgName;
+  if (nm && btn.setAttribute) btn.setAttribute('title', shut ? `show ${nm}'s details (the open row closes)` : `${nm} back to its compact line`);
+}
+
+/** THE CHEVRON'S CLICK (or a click on a compact cell): row `key` open, every other compact — or, open already, every
+ *  row compact. Applied at once to the heads, bars and cells drawn; the next paint draws the same from the store.
+ *  `anchor`: the element that was clicked — it stays where it was on the screen (the row that closes above it shrinks
+ *  the page under it), measured before and put back in the same frame, once more after the frame's clip sync. The
+ *  settings editor of a row that goes compact is closed: a compact cell clips it. */
+function bgOpenRow(key, host, anchor) {
+  const open = bgOpenStore.get() === key ? null : key;
+  bgOpenStore.set(open);
+  if (host) {
+    const top = anchor && anchor.getBoundingClientRect ? anchor.getBoundingClientRect().top : null;
+    host.querySelectorAll('.bg-head[data-k]').forEach((h) => {
+      const shut = h.dataset.k !== open;
+      h.classList.toggle('bg-head-folded', shut);
+      const btn = h.querySelector('[data-bg-fold]');
+      if (btn) bgFoldSync(btn, shut);
+      host.querySelectorAll(`.bg-cell[data-row="${h.dataset.row}"]`).forEach((c) => c.classList.toggle('bg-folded', shut));
+    });
+    host.querySelectorAll('.bg-rowbar[data-k]').forEach((bar) => {
+      const shut = bar.dataset.k !== open;
+      bar.classList.toggle('bg-rowbar-folded', shut);
+      const btn = bar.querySelector('[data-bg-fold]');
+      if (btn) bgFoldSync(btn, shut);
+    });
+    const sc = bgState.settings ? bgSettingsCell(bgState.settings) : null;
+    if (sc && sc.classList.contains('bg-folded')) { bgState.settings = null; if (typeof bgSettingsMount === 'function') bgSettingsMount(); }
+    if (top !== null && typeof window !== 'undefined' && window.scrollBy) {
+      const hold = () => {
+        if (anchor.isConnected === false) return;
+        const d = anchor.getBoundingClientRect().top - top;
+        if (Math.abs(d) >= 1) window.scrollBy(0, d);
+      };
+      hold();
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => requestAnimationFrame(hold));
+    }
+  }
+  return open;
+}
+
+/** The fold chevron's click (kept under its old name: the chevron is the row's open/close). */
+function bgFoldToggle(btn, host) {
+  return bgOpenRow(btn.dataset.bgFold, host, btn) !== btn.dataset.bgFold;
+}
+
+/** A line said to a screen reader (a polite live region beside the grid, made once). */
+function bgAnnounce(host, text) {
+  if (!host || !host.parentNode || typeof document === 'undefined' || !document.createElement) return;
+  let live = host.parentNode.querySelector ? host.parentNode.querySelector(':scope > .bg-live') : null;
+  if (!live) {
+    live = document.createElement('div');
+    live.className = 'bg-live';
+    live.setAttribute('role', 'status');
+    live.setAttribute('aria-live', 'polite');
+    host.parentNode.insertBefore(live, host.nextSibling);
+  }
+  live.textContent = text;
+}
+
+/** Row `key` moved by `by` places (the arrow keys, the bar's buttons) or to before / after row `target` (a drop): kept
+ *  (merged into the stored order, bgMerged), drawn, and said. */
+function bgMoveRow(host, key, by, target, after) {
+  const heads = [...host.querySelectorAll('.bg-heads .bg-head[data-k]')];
+  const keys = heads.map((h) => h.dataset.k);
+  const from = keys.indexOf(key);
+  if (from < 0) return keys;
+  let to = from + (by || 0);
+  if (target !== undefined) {
+    const rest = keys.filter((k) => k !== key);
+    to = rest.indexOf(target) + (after ? 1 : 0);
+  }
+  const next = bgMoved(keys, key, to);
+  bgOrderStore.set(bgMerged(bgOrderStore.get(), keys, next));
+  bgRepaint();
+  const at = next.indexOf(key);
+  if (at !== from) {
+    const nm = heads[from].querySelector ? heads[from].querySelector('.bg-head-name') : null;
+    bgAnnounce(host, `${(nm && nm.textContent) || key} moved to ${at + 1} of ${next.length}`);
+  }
+  return next;
 }
 
 /** The servers the grid lays out: one box, not the broker's classic lanes (a classic server is the broker's, started
@@ -148,13 +266,7 @@ function bgRows(B, boxes) {
     // `chosen`: the operator picked this version — only then does a stopped server of another one take it at its Start
     out.push({ key, base, recipe, chosen: !!recipe && recipe === chosen, label: (r && (r.name || r.model)) || s.model || s.name });
   });
-  // a model that is up anywhere first (its engine cards line up at the top), then the stopped ones — stable within each
-  const up = (row) => bgServers(B).some((s) => bgKey(s, B) === row.key && boxes.includes(s.boxes[0])
-    && (bgSwitching(s) || !['off', 'idle', 'failed', 'stalled'].includes((s.phase || {}).name)));      // unloaded for a moment: its row stays where it is
-  // within each: the model on the most boxes first — a model scaled across boxes reads as the grid's top line
-  const wide = (row) => bgServers(B).filter((s) => bgKey(s, B) === row.key && boxes.includes(s.boxes[0])).length;
-  const by = (list) => list.map((row, i) => [row, i]).sort((a, b) => wide(b[0]) - wide(a[0]) || a[1] - b[1]).map((x) => x[0]);
-  return by(out.filter(up)).concat(by(out.filter((row) => !up(row))));
+  return bgOrdered(out);                 // the operator's order (bgOrderStore), never what runs
 }
 
 /** The one-box place of recipe `r` on `box` (the document's placement), else null. */
@@ -342,7 +454,7 @@ function bgStartBody(B, r, place) {
  *  `B` null (the board not read yet): the row key's name alone, nothing stood in. `backends`: /lb/status `backends`. */
 function bgRowHead(B, row, boxes, backends) {
   const name0 = row.label || String(row.key || '').slice(2);
-  if (!B) return { name: name0, model: '', lbs: [], unrouted: 0, up: 0, of: 0, stopped: false, figs: null, scale: null, defaults: [], mid: '' };
+  if (!B) return { name: name0, model: '', lbs: [], unrouted: 0, up: 0, of: 0, figs: null, scale: null, defaults: [], mid: '' };
   const rs = boxes.flatMap((box) => [bgBoxServer(B, row, box), ...bgOthers(B, row, box)]).filter(Boolean);
   // what is said of a MODEL (its load balancers' windows, the default tag) is the shown version's: none has it, not said
   const own = row.recipe ? rs.filter((s) => s.recipe === row.recipe) : rs;
@@ -397,9 +509,6 @@ function bgRowHead(B, row, boxes, backends) {
   const nowhere = versions.length > 0 && boxes.every((box) => bgCell(B, row, box).kind === 'none');
   return { name, nowhere, version: (r && r.version) || '', versions, base: row.base || '', model: r && r.version && r.file ? r.file : model === name ? '' : model, defaults, mid: mids[0] || '',
     lbs, unrouted: all.filter((s) => !s.load_balancer).length, up: serving.length, of: rs.length, figs,
-    // every server of the row stopped (or its box off): nothing to watch, so the row may start folded (bgFolded). A
-    // failed or starting one is not stopped — that is exactly what the operator must see.
-    stopped: all.length > 0 && all.every(bgAtRest) && !bgState.open[row.key],
     scale: pick ? { recipe: pick.c.recipe, box: pick.box, place: pick.c.place, live: pick.c.scale } : null };
 }
 
@@ -506,11 +615,34 @@ function bgRowVersions(h) {
 
 /** What a cell of the row shows over its server: the version select where the page is too narrow for the left column
  *  (box_grid.css `.bg-cell-versions`), then its switch (`bgSwitchHtml`) and any other server of the row up on that box (`bgOthersHtml`). */
-const bgCellTop = (B, row, box, h) => {
+const bgCellTop = (B, row, box, h, bar) => {
   const sel = h ? bgRowVersions(h) : '';
   const c = bgCell(B, row, box);
-  return (sel ? `<div class="bg-cell-versions">${sel}</div>` : '') + (c.kind === 'server' ? bgSwitchHtml(B, c.server, c.takes, row.chosen ? row.recipe : null) : '') + bgOthersHtml(B, row, box);
+  return (bar || '') + (sel ? `<div class="bg-cell-versions">${sel}</div>` : '') + (c.kind === 'server' ? bgSwitchHtml(B, c.server, c.takes, row.chosen ? row.recipe : null) : '') + bgOthersHtml(B, row, box);
 };
+
+/** The open / close button of a row (its head's, and the narrow bar's): the label is fixed, `aria-expanded` is the state. */
+function bgFoldBtn(name, key, shut, extra) {
+  return `<button type="button" class="bg-fold" data-bg-fold="${bgE(key)}" aria-expanded="${shut ? 'false' : 'true'}" data-bg-name="${bgE(name)}"${extra || ''}`
+    + ` title="${bgE(shut ? `show ${name}'s details (the open row closes)` : `${name} back to its compact line`)}" aria-label="${bgE(`details of ${name}`)}">${BG_FOLD_CHEV}</button>`;
+}
+
+/** The up / down arrows' drawing (the bar's move buttons). */
+const BG_ARROW = (up) => `<svg class="bg-fold-chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="${up ? 'M3 10l5-5 5 5' : 'M3 6l5 5 5-5'}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+/** THE NARROW BAR of row `ri` of `n` (the head column is hidden below 720 px of the Fleet section): what the cell's
+ *  `data-label` line said, with the row's real controls — open / close, move up, move down. Drawn in the row's first
+ *  cell (box_grid.css shows it only where the column is gone). `h`: bgRowHead; `fold`: {key, folded}. Move buttons at
+ *  the ends stay focusable (`aria-disabled`): a focus never falls out of the row it moved. */
+function bgRowBarHtml(h, fold, ri, n) {
+  const nm = h.name;
+  const mv = (by, end) => `<button type="button" class="bg-rowbar-mv" data-bg-move="${by}"${end ? ' aria-disabled="true"' : ''}`
+    + ` title="${bgE(`move ${nm} ${by < 0 ? 'up' : 'down'} one row`)}" aria-label="${bgE(`move ${nm} ${by < 0 ? 'up' : 'down'}`)}">${BG_ARROW(by < 0)}</button>`;
+  const line = bgHeadLine(h);
+  const shut = !!fold.folded;
+  return `<div class="bg-rowbar${shut ? ' bg-rowbar-folded' : ''}" data-k="${bgE(fold.key)}">${bgFoldBtn(nm, fold.key, shut)}`
+    + `<span class="bg-rowbar-label" title="${bgE(line)}">${bgE(line)}</span>${mv(-1, ri === 0)}${mv(1, ri === n - 1)}</div>`;
+}
 
 /** THE HEADER'S MARKUP for row `ri` (`h`: bgRowHead). Figures only where measured; the +1 a plain button (no dialog).
  *  `fold` ({key, folded}): the row's fold chevron before its name — folded, the head keeps its name and figures and
@@ -531,9 +663,10 @@ function bgHeadHtml(h, ri, fold) {
   const tip = sc ? bgPlusTip(h.name, sc.box, sc.place, sc.live) : '';
   const plus = sc ? `<button class="bg-btn bg-head-plus${sc.place.warning ? ' bg-waits' : ''}" type="button" data-bg="scale" data-v="${bgE(sc.recipe.id)}" data-box="${bgE(sc.box)}" title="${bgE(tip)}" aria-label="${bgE(tip)}">+1 <small>${bgE(sc.box)}</small></button>` : '';
   const shut = !!(fold && fold.folded);
-  const chev = fold ? `<button type="button" class="bg-fold" data-bg-fold="${bgE(fold.key)}" aria-expanded="${shut ? 'false' : 'true'}" data-row="${ri}"`
-    + ` title="${bgE(shut ? `show ${h.name}'s servers` : `fold ${h.name} to this line`)}" aria-label="${bgE(shut ? `show ${h.name}'s servers` : `fold ${h.name}`)}">${BG_FOLD_CHEV}</button>` : '';
-  return `<div class="bg-head${shut ? ' bg-head-folded' : ''}"${fold ? ` data-k="${bgE(fold.key)}"` : ''} data-row="${ri}"><span class="bg-head-top">${chev}<b class="bg-head-name" title="${bgE(h.name)}">${bgE(h.name)}</b></span>`
+  const chev = fold ? bgFoldBtn(h.name, fold.key, shut, ` data-row="${ri}"`) : '';
+  // THE GRIP: drag the row by it, or its arrow keys move it one place (kept in this browser, bgOrderStore)
+  const grip = fold ? `<button type="button" class="bg-grip" data-bg-grip="${bgE(fold.key)}" title="${bgE(`drag to move ${h.name} · ↑ ↓ move it one row`)}" aria-label="${bgE(`move ${h.name}: arrow up or down`)}">${BG_GRIP}</button>` : '';
+  return `<div class="bg-head${shut ? ' bg-head-folded' : ''}"${fold ? ` data-k="${bgE(fold.key)}"` : ''} data-row="${ri}"><span class="bg-head-top">${chev}<b class="bg-head-name" title="${bgE(h.name)}">${bgE(h.name)}</b>${grip}</span>`
     + bgRowVersions(h)
     + (h.model ? `<span class="bg-head-model" title="${bgE(h.model)}">${bgE(h.model)}</span>` : '')
     + (lbs ? `<span class="bg-head-lbs">${lbs}</span>` : '')
@@ -796,7 +929,7 @@ function bgModalHtml(B, box, q, chosen) {
 
 //: `settings`: the server whose settings editor is open in its grid cell (`bgSettingsToggle`), or null — kept across
 //: repaints, like a queue's open state.
-const bgState = { box: null, q: '', busy: false, settings: null, win: null, versions: {}, shown: {}, open: {} };
+const bgState = { box: null, q: '', busy: false, settings: null, win: null, versions: {}, shown: {} };
 
 /* ── THE SETTINGS EDITOR IN A CELL (operator 2026-12-05: "include setup, default but allow change all params like max
  *  concurrency etc. as it used to work in previous version but adjusted to new layout") ─────────────────────────────
@@ -828,12 +961,21 @@ function bgEditor() {
   return bgHome;
 }
 
+/** The grid cell holding server `name` (its engine card, or the module / pill that stands for it); null: not drawn. */
+function bgSettingsCell(name) {
+  const grid = document.getElementById('lb-backends');
+  if (!grid) return null;
+  const q = bgQ(name);
+  const at = grid.querySelector(`.bg-engine[data-server="${q}"]`) || grid.querySelector(`.bg-cell [data-bg="settings"][data-v="${q}"]`);
+  return at ? at.closest('.bg-cell') : null;
+}
+
 /** The cell holding server `name`'s card or module, and the host the editor goes in — created once, a sibling of
  *  what the grid repaints (an engine's card; a loading module's body: gateway.js `paintCell`), so no poll removes it. */
 function bgHostFor(name) {
   const grid = document.getElementById('lb-backends');
   if (!grid) return null;
-  const q = (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(name) : String(name).replace(/"/g, '\\"');
+  const q = bgQ(name);
   const wrap = grid.querySelector(`.bg-engine[data-server="${q}"]`);
   if (wrap) {
     let host = wrap.querySelector(':scope > .bg-settings-host');
@@ -873,6 +1015,8 @@ function bgSettingsMount() {
   const name = bgState.settings;
   const sel = typeof selectedCluster === 'string' ? selectedCluster : null;
   if (name && sel !== name) bgState.settings = null;
+  const at = bgState.settings ? bgSettingsCell(bgState.settings) : null;
+  if (at && at.classList.contains('bg-folded')) bgState.settings = null;      // a compact cell clips it: only the open row holds the editor
   const host = bgState.settings ? bgHostFor(bgState.settings) : null;
   if (!host) {
     if (h.settings.parentNode !== h.away.parentNode || h.away.nextSibling !== h.settings) h.away.after(h.settings, h.action);
@@ -892,6 +1036,8 @@ function bgSettingsMount() {
 /** Open (or close) server `name`'s settings in its cell: select it — the panel's editor then draws it — and move it. */
 function bgSettingsToggle(name) {
   bgState.settings = bgState.settings === name ? null : name;
+  const at = bgState.settings ? bgSettingsCell(bgState.settings) : null;
+  if (at && at.classList.contains('bg-folded')) bgOpenRow(bgCellKey(at), document.getElementById('lb-backends'), at);   // its row opens: the editor needs the room
   const sel = typeof selectedCluster === 'string' ? selectedCluster : null;
   if (bgState.settings && sel !== name && typeof selectTab === 'function') selectTab(name);   // renders the status
   else if (typeof renderStatus === 'function' && typeof lastStatus !== 'undefined' && lastStatus) renderStatus(lastStatus);
@@ -984,7 +1130,6 @@ function bgAct(act, d) {
   if (act === 'rowversion') {
     // the row's version: what this browser shows, drawn at once — nothing is sent
     bgVersionStore.set(d.k, d.v);
-    bgState.open[`r:${d.k}`] = true;       // its Start, its Cancel stay in sight once nothing of it is up
     bgState.shown = {};                    // the row speaks again for its cells
     if (typeof renderStatus === 'function' && typeof lastStatus !== 'undefined' && lastStatus) renderStatus(lastStatus);
     return undefined;
@@ -1055,7 +1200,7 @@ function bgAct(act, d) {
 // them only when the model rows change), and a rebuilt cell starts closed, as a new row should.
 
 /** The cells that are capped (box_grid.css): the model rows' cells and the multi-box row's. */
-const BG_CLIP_SEL = '.machine-slot > .bg-cell[data-row], .machine-slot > .span-engines';
+const BG_CLIP_SEL = '.machine-slot > .bg-cell[data-row]:not(.bg-folded), .machine-slot > .span-engines';
 const BG_MORE_CHEV = '<svg class="bg-more-chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 6l5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 /** Is content `contentH` px tall clipped by a cap of `capH`, and by how much? A pixel of rounding is not "more". */
@@ -1137,6 +1282,12 @@ function bgCap(cell) {
 function bgClipSync() {
   const grid = document.getElementById('lb-backends');
   if (!grid) return;
+  // a compact cell is its fixed height, no "Show all": its bar and its open state go
+  grid.querySelectorAll('.machine-slot > .bg-cell.bg-folded').forEach((cell) => {
+    const bar = cell.querySelector(':scope > .bg-more');
+    if (bar) cell.removeChild(bar);
+    cell.classList.remove('bg-clipped', 'bg-open');
+  });
   grid.querySelectorAll(BG_CLIP_SEL).forEach((cell) => {
     bgClipCell(cell, bgCap(cell));
     if (bgClipRO) for (const k of cell.children) bgClipRO.observe(k);
@@ -1159,7 +1310,102 @@ const bgClipRO = typeof ResizeObserver === 'function' ? new ResizeObserver(() =>
   const cellOf = (el) => (el && el.closest ? el.closest(BG_CLIP_SEL) : null);
   host.addEventListener('click', (e) => {
     const btn = e.target.closest && e.target.closest('[data-bg-fold]');
-    if (btn) { bgFoldToggle(btn, host); bgClipSchedule(); }
+    if (btn) { bgFoldToggle(btn, host); bgClipSchedule(); return; }
+    // a move button of the narrow bar
+    const mv = e.target.closest && e.target.closest('[data-bg-move]');
+    if (mv) {
+      const bar = mv.closest('.bg-rowbar');
+      if (bar && mv.getAttribute('aria-disabled') !== 'true') moveBy(bar.dataset.k, Number(mv.dataset.bgMove), `.bg-rowbar[data-k="${CSS.escape(bar.dataset.k)}"] [data-bg-move="${mv.dataset.bgMove}"]`);
+      return;
+    }
+    // a click on a compact cell (not on a control of it, not ending a text selection) opens its row
+    const cell = e.target.closest && e.target.closest('.machine-slot > .bg-cell.bg-folded[data-cell]');
+    if (cell && !e.target.closest('button, a, input, select, textarea, label, summary, [role="button"], .bg-settings-host')) {
+      const sel = typeof window !== 'undefined' && window.getSelection ? String(window.getSelection()) : '';
+      if (sel) return;
+      bgOpenRow(bgCellKey(cell), host, cell);
+      bgClipSchedule();
+    }
+  });
+  // a row moved: kept and drawn; its control keeps the focus (found again by `again`) and the move is said
+  const moveBy = (key, by, again) => {
+    bgMoveRow(host, key, by);
+    const el = host.querySelector(again);
+    if (el) { el.focus(); if (el.scrollIntoView) el.scrollIntoView({ block: 'nearest' }); }
+  };
+  // THE GRIP: a row dragged by it (mouse, pen or touch: pointer events) onto another row's head goes before or after
+  // it — the upper or the lower half of that head, marked while it is dragged
+  let dragged = null;
+  const clear = () => host.querySelectorAll('.bg-drop-before, .bg-drop-after, .bg-dragging').forEach((x) => x.classList.remove('bg-drop-before', 'bg-drop-after', 'bg-dragging'));
+  const headAt = (x, y) => { const el = document.elementFromPoint(x, y); return el && el.closest ? el.closest('.bg-heads .bg-head[data-k]') : null; };
+  // tracked on the WINDOW while it lasts: a status repaint may redraw the heads under the pointer (the grip it began on
+  // included), and the drag must not end with it. Near the window's top or bottom edge the page scrolls, so a row can
+  // be carried past an open row taller than the window.
+  let edge = 0;
+  const scrollStep = () => {
+    if (!dragged || !edge) { edge = 0; return; }
+    window.scrollBy(0, edge);
+    requestAnimationFrame(scrollStep);
+  };
+  const onMove = (e) => {
+    if (!dragged) return;
+    if (!dragged.moved && Math.abs(e.clientY - dragged.y) < 4) return;      // a click is not a drag
+    if (!dragged.moved) {
+      dragged.moved = true;
+      const own = host.querySelector(`.bg-heads .bg-head[data-k="${CSS.escape(dragged.key)}"]`);
+      if (own) own.classList.add('bg-dragging');
+    }
+    dragged.x = e.clientX;
+    dragged.y2 = e.clientY;
+    const was = edge;
+    edge = e.clientY < 56 ? -14 : e.clientY > window.innerHeight - 56 ? 14 : 0;
+    if (edge && !was) requestAnimationFrame(scrollStep);
+    const h = headAt(e.clientX, e.clientY);
+    host.querySelectorAll('.bg-drop-before, .bg-drop-after').forEach((x) => { if (x !== h) x.classList.remove('bg-drop-before', 'bg-drop-after'); });
+    if (!h || h.dataset.k === dragged.key) return;
+    const r = h.getBoundingClientRect();
+    const after = e.clientY > r.top + r.height / 2;
+    h.classList.toggle('bg-drop-after', after);
+    h.classList.toggle('bg-drop-before', !after);
+  };
+  // Esc cancels the drag in progress: nothing moves (`end` drops only on a pointerup)
+  const onKey = (e) => {
+    if (e.key !== 'Escape' || !dragged) return;
+    e.preventDefault();
+    e.stopPropagation();
+    end(e);
+  };
+  const end = (e) => {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', end);
+    window.removeEventListener('pointercancel', end);
+    window.removeEventListener('keydown', onKey, true);
+    edge = 0;
+    if (!dragged) return;
+    const was = dragged;
+    dragged = null;
+    const h = was.moved && e.type === 'pointerup' ? headAt(e.clientX, e.clientY) : null;
+    let after = false;
+    if (h) { const r = h.getBoundingClientRect(); after = e.clientY > r.top + r.height / 2; }
+    clear();
+    if (h && h.dataset.k !== was.key) bgMoveRow(host, was.key, 0, h.dataset.k, after);
+  };
+  host.addEventListener('pointerdown', (e) => {
+    const grip = e.button === 0 && e.target.closest ? e.target.closest('[data-bg-grip]') : null;
+    if (!grip) return;
+    e.preventDefault();                       // no text selection while it is dragged
+    dragged = { key: grip.dataset.bgGrip, moved: false, y: e.clientY };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+    window.addEventListener('keydown', onKey, true);
+  });
+  host.addEventListener('keydown', (e) => {
+    const grip = e.target.closest && e.target.closest('[data-bg-grip]');
+    if (!grip || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    e.preventDefault();
+    const key = grip.dataset.bgGrip;
+    moveBy(key, e.key === 'ArrowUp' ? -1 : 1, `[data-bg-grip="${CSS.escape(key)}"]`);
   });
   // capture: measured BEFORE the click's own handler (the queue's toggle, Settings) grows the cell
   host.addEventListener('click', (e) => {

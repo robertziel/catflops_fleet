@@ -13,7 +13,7 @@ const src = fs.readFileSync(path.join(st, 'box_grid.js'), 'utf8');
 const css = fs.readFileSync(path.join(st, 'box_grid.css'), 'utf8');
 const document = { getElementById: () => null, querySelector: () => null };
 const bg = new Function('document', 'fetch', `${board}\n${src}
-;return { bgState, bgVersionOf, bgVersionStore, bgOthersHtml, bgCellTop, bgBoxServer, bgSwapOf, bgSwitchHtml, bgAct, fbState, bgWindowCheck, bgRowHead, bgHeadHtml, bgHeadLine, bgRows, bgCell, bgRecipesFor, bgLbOf, bgStartBody, bgPlusHtml, bgRunHtml, bgModalHtml, bgServerPill, bgStopActs, bgServing, BG_PLUS, bgLoading, bgLoadingHtml, bgJobFigure, bgSetupHtml, bgCardActs, bgClipFacts, bgMoreWords, bgMoreHtml, bgClipCell, bgCellOpen, bgFolded, bgFoldStore, BG_FOLD_KEY, bgFoldToggle, bgBoxesHead, bgBoxesHeadHtml };`)(document, () => Promise.reject(new Error('no fetch')));
+;return { bgState, bgVersionOf, bgVersionStore, bgOthersHtml, bgCellTop, bgBoxServer, bgSwapOf, bgSwitchHtml, bgAct, fbState, bgWindowCheck, bgRowHead, bgHeadHtml, bgHeadLine, bgRows, bgCell, bgRecipesFor, bgLbOf, bgStartBody, bgPlusHtml, bgRunHtml, bgModalHtml, bgServerPill, bgStopActs, bgServing, BG_PLUS, bgLoading, bgLoadingHtml, bgJobFigure, bgSetupHtml, bgCardActs, bgClipFacts, bgMoreWords, bgMoreHtml, bgClipCell, bgCellOpen, bgFolded, bgFoldToggle, bgOpenStore, bgOrderStore, BG_OPEN_KEY, BG_ORDER_KEY, bgOrdered, bgMoved, bgOpenRow, bgMoveRow, bgMerged, bgCellKey, bgRowBarHtml, bgFoldBtn, bgFoldSync, bgAnnounce, bgSettingsMount, bgSettingsCell, bgKept, bgBoxesHead, bgBoxesHeadHtml };`)(document, () => Promise.reject(new Error('no fetch')));
 
 let checks = 0;
 const ok = (cond, msg) => { assert.ok(cond, msg); checks += 1; };
@@ -73,13 +73,41 @@ eq(bg.bgRows(B, ['box-a', 'box-b', 'gw']).map((r) => r.key), ['r:tf27'], 'tf, tf
 const own = doc(); own.servers.push(srv('hand', ['box-b'], 'chat', { name: 'running' }));
 eq(bg.bgRows(own, ['box-a', 'box-b']).map((r) => r.key), ['r:tf27', 's:hand'], 'a server written by hand is its own row');
 eq(bg.bgRows(B, ['gw']), [], 'no row from a box the grid does not show');
+// ORDER: never by what runs (operator 2026-12-16): fleet order, whatever starts or stops
 const order = doc(); order.servers.push(srv('ears-1', ['box-a'], 'transcription', { name: 'running' }, { recipe: 'ears' }));
 order.servers.forEach((x) => { if (x.recipe === 'tf27') x.phase.name = 'off'; });
-eq(bg.bgRows(order, ['box-a', 'box-b']).map((r) => r.key), ['r:ears', 'r:tf27'], 'a model that is up comes first');
+eq(bg.bgRows(order, ['box-a', 'box-b']).map((r) => r.key), ['r:tf27', 'r:ears'], 'a model that is up does not jump first: the fleet\'s order');
 const wide = doc(); wide.servers.push(srv('ears-1', ['box-a'], 'transcription', { name: 'running' }, { recipe: 'ears' }));
 wide.servers.unshift(srv('ears-0', ['box-b'], 'transcription', { name: 'running' }, { recipe: 'ears2' }));
 wide.servers.find((x) => x.name === 'tf-2').phase.name = 'running';
-eq(bg.bgRows(wide, ['box-a', 'box-b']).map((r) => r.key).slice(0, 1), ['r:tf27'], 'the model on the most boxes leads');
+const wideKeys = bg.bgRows(wide, ['box-a', 'box-b']).map((r) => r.key);
+eq(wideKeys[0], 'r:ears2', 'the model on the most boxes (tf27) no longer leads: the first server of the fleet does');
+ok(wideKeys.indexOf('r:tf27') > 0, 'and tf27 follows');
+{
+  const rowsOf = (keys) => keys.map((k) => ({ key: k }));
+  bg.bgOrderStore.visit = undefined;
+  eq(bg.bgOrdered(rowsOf(['a', 'b', 'c'])).map((r) => r.key), ['a', 'b', 'c'], 'nothing stored: the fleet\'s order');
+  bg.bgOrderStore.set(['c', 'a']);
+  eq(bg.bgOrdered(rowsOf(['a', 'b', 'c'])).map((r) => r.key), ['c', 'a', 'b'], 'the stored order wins; a row it does not name goes after, in fleet order');
+  eq(bg.bgOrdered(rowsOf(['d', 'a', 'b', 'c'])).map((r) => r.key), ['c', 'a', 'd', 'b'], 'unknown rows keep the fleet\'s order among themselves');
+  bg.bgOrderStore.set(['gone', 'b', 'also-gone', 'a']);
+  eq(bg.bgOrdered(rowsOf(['a', 'b'])).map((r) => r.key), ['b', 'a'], 'a stale key is ignored');
+  eq(bg.bgOrdered([]), [], 'no rows');
+  bg.bgOrderStore.set(['r:ears', 'r:tf27']);
+  eq(bg.bgRows(order, ['box-a', 'box-b']).map((r) => r.key), ['r:ears', 'r:tf27'], 'bgRows returns the operator\'s order');
+  bg.bgOrderStore.visit = undefined;
+}
+// bgMoved: pure, bounded
+{
+  const k = ['a', 'b', 'c', 'd'];
+  eq(bg.bgMoved(k, 'a', 2), ['b', 'c', 'a', 'd'], 'moved to place 2');
+  eq(bg.bgMoved(k, 'd', 0), ['d', 'a', 'b', 'c'], 'moved to the top');
+  eq(bg.bgMoved(k, 'b', -5), ['b', 'a', 'c', 'd'], 'below 0: the top');
+  eq(bg.bgMoved(k, 'b', 99), ['a', 'c', 'd', 'b'], 'past the end: the bottom');
+  eq(bg.bgMoved(k, 'c', 2), k, 'to where it is: unchanged');
+  eq(k, ['a', 'b', 'c', 'd'], 'the input is not touched');
+  eq(bg.bgMoved(['a', 'b'], 'x', 1), ['a', 'x', 'b'], 'a key not in the list is inserted');
+}
 ok(!/var\(--rule\)/.test(css), '--rule is a whole border in the styles, never a colour');
 // 2. CELLS
 const row = bg.bgRows(B, ['box-a', 'box-b', 'gw'])[0];
@@ -193,20 +221,15 @@ ok(/Nothing matching can run on box-a/.test(bg.bgModalHtml(B, 'box-a', 'zzz')), 
   ok(/data-bg="cancelswitch" data-v="orig"/.test(top), 'and the way out');
   w = rowOf([S('A', 'box-a', 'running', 'tf27'), S('F', 'box-a', 'off', 'tf27-unc', { switching: { model: 'tf27', version: 'Original', step: 'start', waiting: '', error: 'not started' } })], 'tf27');
   ok(/data-v="F"/.test(bg.bgOthersHtml(W, w, 'box-a')), 'a second server whose switch failed keeps its line while off');
-  // IN SIGHT while it is worked on (Playwright audit 2026-12-16): its row neither folds nor moves as its server goes off
+  // IN SIGHT while it is worked on (Playwright audit 2026-12-16): its row does not move as its server goes off (the order is the operator's)
   const going = { model: 'tf27-unc', version: 'Uncensored', step: 'start', waiting: '', error: '' };
   const other = srv('z', ['box-b'], 'chat', { name: 'running' }, { recipe: 'ears', target: '1x-t' });
-  bg.bgState.open = {};
   w = rowOf([S('orig', 'box-a', 'off', 'tf27', { switching: going }), other], 'tf27-unc');
-  eq(bg.bgRowHead(W, w, at, []).stopped, false, 'between its unload and its load: open');
   eq(bg.bgRows(W, at)[0].base, 'tf27', 'and where it was');
+  ok(!('stopped' in bg.bgRowHead(W, w, at, [])), 'a head no longer says "stopped": nothing folds by it (one row is open, the operator\'s)');
   w = rowOf([S('orig', 'box-a', 'off', 'tf27', { switching: { ...going, error: 'no room' } })], 'tf27-unc');
-  eq(bg.bgRowHead(W, w, at, []).stopped, false, 'one that failed says so');
   w = rowOf([S('orig', 'box-a', 'off', 'tf27')], 'tf27-unc');
-  eq(bg.bgRowHead(W, w, at, []).stopped, true, 'at rest: folded');
   bg.bgAct('rowversion', { k: 'tf27', v: 'tf27-unc' });
-  eq(bg.bgRowHead(W, w, at, []).stopped, false, 'a version chosen in it this visit: open, its Start in reach');
-  bg.bgState.open = {};
   for (const [sw, want] of [[{ model: 'tf27-unc', version: 'Uncensored', step: 'unload', error: '' }, /unloading · Uncensored next/], [{ model: 'tf27-unc', version: 'Uncensored', step: 'start', error: '' }, /unloaded · loading Uncensored/],
     [{ model: 'tf27-unc', version: 'Uncensored', step: 'start', error: 'no <room>' }, /bg-bad">no &lt;room&gt;</]]) {
     w = rowOf([S('orig', 'box-a', 'finishing', 'tf27', { switching: sw })], 'tf27-unc');
@@ -564,99 +587,368 @@ ok(/<button type="button" class="bg-more-btn" data-bg-more aria-expanded="false"
 }
 ok(/\.bg-none\s*\{[^}]*dashed/.test(css), 'an empty cell: a dashed placeholder, not collapsed');
 
-// 11. A ROW FOLDS (operator 2026-12-09: "collapse some rows and open when clicked"): a chevron on each row
-// head; folded, the row is its head's one line (name · N of M serving · figures) and its cells hold nothing. A row whose
-// servers are all stopped starts folded; the operator's click wins and is kept in this browser (lb.gridFold).
+// 11. ONE ROW OPEN AT A TIME (operator 2026-12-16): a chevron on each row head opens that row and every other is
+// COMPACT (fixed-height cells); the open key is kept in this browser (lb.gridOpen), default none: every row compact.
+// Rows are dragged by a grip (lb.gridOrder), never sorted by what runs.
 {
   const Bf = doc();
   const hUp = bg.bgRowHead(Bf, { key: 'r:tf27', recipe: 'tf27', label: 'tf27' }, ['box-a', 'box-b'], []);
-  eq(hUp.stopped, false, 'a row with a server running (or starting) is not stopped');
   const Bs = doc();
   Bs.servers.forEach((x) => { if (x.recipe === 'tf27') x.phase = { name: x.name === 'tf' ? 'box off' : 'off', reason: '' }; });
   const hOff = bg.bgRowHead(Bs, { key: 'r:tf27', recipe: 'tf27', label: 'tf27' }, ['box-a', 'box-b'], []);
-  eq(hOff.stopped, true, 'every server off (or its box off): stopped');
-  const Bf2 = doc();
-  Bf2.servers.forEach((x) => { if (x.recipe === 'tf27') x.phase = { name: 'failed', reason: 'oom' }; });
-  eq(bg.bgRowHead(Bf2, { key: 'r:tf27', recipe: 'tf27', label: 'tf27' }, ['box-a', 'box-b'], []).stopped, false,
-    'a failed server is news, not a stopped row: it stays open');
-  eq(bg.bgFolded(undefined, hOff), true, 'nobody chose: a stopped row starts folded');
-  eq(bg.bgFolded(undefined, hUp), false, 'nobody chose: a running row starts open');
-  eq(bg.bgFolded(false, hOff), false, 'the operator opened it: open');
-  eq(bg.bgFolded(true, hUp), true, 'the operator folded it: folded');
+  // bgFolded: every row but the open one is compact — what runs does not matter
+  eq(bg.bgFolded(null, 'r:tf27'), true, 'nothing open: every row compact, a running one too');
+  eq(bg.bgFolded('r:tf27', 'r:tf27'), false, 'the open row');
+  eq(bg.bgFolded('r:ears', 'r:tf27'), true, 'another row open: this one compact');
+  eq(bg.bgFolded(null, 'r:stopped-one'), true, 'a stopped row is compact too');
   const open = bg.bgHeadHtml(hUp, 0, { key: 'r:tf27', folded: false });
   ok(/<button type="button" class="bg-fold" data-bg-fold="r:tf27" aria-expanded="true"/.test(open), 'a real button, open');
   ok(!/bg-head-folded/.test(open), 'open: the whole head');
   const shut = bg.bgHeadHtml(hOff, 0, { key: 'r:tf27', folded: true });
-  ok(/aria-expanded="false"/.test(shut) && /class="bg-head bg-head-folded"/.test(shut), 'folded: the head says so');
+  ok(/aria-expanded="false"/.test(shut) && /class="bg-head bg-head-folded"/.test(shut), 'compact: the head says so');
   ok(/title="[^"]*(open|show)[^"]*"/i.test(shut), 'the hover says what a click does');
-  // the head without the fold (the phone's, a test's old call) still draws
   ok(/class="bg-head"/.test(bg.bgHeadHtml(hUp, 0)), 'no fold given: the head as before');
-  // the store: this browser's choice, every touch wrapped
-  eq(bg.BG_FOLD_KEY, 'lb.gridFold', 'one key');
+  // THE GRIP in the head
+  ok(/<button type="button" class="bg-grip" data-bg-grip="r:tf27"/.test(open) && /<button type="button" class="bg-grip" data-bg-grip="r:tf27"/.test(shut), 'a grip button on the open and the compact head');
+  const gripTag = (open.match(/<button[^>]*data-bg-grip[^>]*>/) || [''])[0];
+  ok(/aria-label="move tf27: arrow up or down"/.test(gripTag), 'the grip is labelled for a screen reader: it names the row and the arrows');
+  ok(/title="[^"]*drag to move tf27[^"]*"/.test(gripTag), 'the grip\'s hover says drag');
+  ok(!/draggable/.test(open) && !/draggable/.test(shut), 'no HTML5 draggable: a pointer drag (touch works too)');
+  ok(/bg-grip-mark/.test(open), 'the six dots are drawn');
+  ok(!/data-bg-grip/.test(bg.bgHeadHtml(hUp, 0)), 'no fold given (no row key): no grip');
+  ok(gripTag.indexOf('data-bg-grip="r:tf27"') > -1 && open.indexOf('bg-head-name') < open.indexOf('data-bg-grip'), 'the grip sits after the name, in the head\'s top line');
+  // the stores: this browser's choice, every touch wrapped
+  eq([bg.BG_OPEN_KEY, bg.BG_ORDER_KEY], ['lb.gridOpen', 'lb.gridOrder'], 'one key each');
   const mem = {};
   global.localStorage = { getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); } };
-  bg.bgFoldStore.set('r:tf27', true);
-  eq(bg.bgFoldStore.get('r:tf27'), true, 'kept');
-  bg.bgFoldStore.set('r:tf27', false);
-  eq(bg.bgFoldStore.get('r:tf27'), false, 'an open choice is kept too (it beats "stopped")');
-  eq(bg.bgFoldStore.get('r:other'), undefined, 'nobody chose');
+  bg.bgOpenStore.visit = undefined;
+  eq(bg.bgOpenStore.get(), null, 'nothing kept: every row compact');
+  bg.bgOpenStore.set('r:tf27');
+  eq(mem['lb.gridOpen'], '"r:tf27"', 'kept in the browser');
+  bg.bgOpenStore.visit = undefined;
+  eq(bg.bgOpenStore.get(), 'r:tf27', 'a new visit reads it back');
+  bg.bgOpenStore.set(null);
+  bg.bgOpenStore.visit = undefined;
+  eq(bg.bgOpenStore.get(), null, 'all closed is kept as well');
+  mem['lb.gridOpen'] = '42'; bg.bgOpenStore.visit = undefined;
+  eq(bg.bgOpenStore.get(), null, 'a kept value of the wrong type is none');
+  mem['lb.gridOpen'] = '{not json'; bg.bgOpenStore.visit = undefined;
+  eq(bg.bgOpenStore.get(), null, 'unreadable: none');
+  bg.bgOrderStore.visit = undefined;
+  mem['lb.gridOrder'] = JSON.stringify(['r:b', 'r:a']);
+  eq(bg.bgOrderStore.get(), ['r:b', 'r:a'], 'the order read back');
+  mem['lb.gridOrder'] = JSON.stringify(['r:b', 7]); bg.bgOrderStore.visit = undefined;
+  eq(bg.bgOrderStore.get(), [], 'an order with a non-key in it is none');
+  mem['lb.gridOrder'] = JSON.stringify({ a: 1 }); bg.bgOrderStore.visit = undefined;
+  eq(bg.bgOrderStore.get(), [], 'an order that is not a list is none');
   global.localStorage = { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } };
-  bg.bgFoldStore.set('r:x', true);
-  eq(bg.bgFoldStore.get('r:x'), true, 'a browser that keeps nothing: the fold lasts the visit');
+  bg.bgOpenStore.visit = undefined; bg.bgOrderStore.visit = undefined;
+  eq(bg.bgOpenStore.get(), null, 'a browser that throws on reading: none');
+  bg.bgOpenStore.set('r:x');
+  eq(bg.bgOpenStore.get(), 'r:x', 'a browser that keeps nothing: the open row lasts the visit');
+  bg.bgOrderStore.set(['r:b', 'r:a']);
+  eq(bg.bgOrderStore.get(), ['r:b', 'r:a'], 'and the order');
   delete global.localStorage;
-  // the CSS: in the matrix only (a phone already drops an empty cell's line), a folded cell holds nothing; a folded
-  // head keeps its name and figures, its load balancer pills and controls go
-  ok(/@container fleet \(min-width: 720px\)\s*\{[\s\S]*?\.bg-cell\.bg-folded > \*\s*\{[^}]*display:\s*none/.test(css), 'a folded cell holds nothing, in the matrix');
-  ok(/\.bg-head-folded > \.bg-head-lbs[^{]*\{[^}]*display:\s*none/.test(css), 'a folded head: no pills');
+  bg.bgOpenStore.visit = undefined; bg.bgOrderStore.visit = undefined;
+  eq(bg.bgOpenStore.get(), null, 'no localStorage at all: none');
+  // the CSS: at EVERY width a compact cell is ONE fixed height; its head keeps its name and figures
+  const outside = css.replace(/@container[^{]*\{[\s\S]*?\n\}/g, '');       // what is not inside a container block
+  ok(/\.machine-slot > \.bg-cell\.bg-folded\s*\{[^}]*max-height:\s*var\(--bg-compact-h\)/.test(outside), 'a compact cell is capped at --bg-compact-h, whatever the width (not only in the matrix)');
+  ok(/\.bg-cell\.bg-folded:has\(\.bg-engine\)\s*\{[^}]*height:\s*var\(--bg-compact-h\)/.test(outside), 'one with an engine card is exactly that tall');
+  ok(/\.bg-cell\.bg-folded:not\(:has\(\.bg-engine, \.bg-load, \.bg-pill\)\)\s*\{[^}]*max-height:\s*var\(--bg-compact-line-h\)/.test(outside), 'one without (and without a module or a pill that holds a button) is one line');
+  ok(/\.bg-cell\.bg-folded\s*\{[^}]*overflow:\s*hidden/.test(outside) && /\.bg-cell\.bg-folded\s*\{[^}]*cursor:\s*pointer/.test(outside), 'it clips and is clickable');
+  ok(!/\.bg-cell\.bg-folded > \*\s*\{[^}]*display:\s*none/.test(css), 'a compact cell is no longer emptied');
+  // ITEM 2: what the operator must act on is never hidden in a compact cell
+  const hide = (css.match(/\.bg-cell\.bg-folded > \.bg-more,[^{]*\{[^}]*display:\s*none/) || [''])[0];
+  ok(hide && !/bg-load-acts/.test(hide) && !/bg-load-why/.test(hide) && !/\.bg-pill(?![-\w])/.test(hide.replace(/\.bg-pill-setup/g, '')), 'Retry / Stop (.bg-load-acts), the failure line and the pill (Start) stay in a compact cell');
+  ok(/\.bg-cell\.bg-folded \.bg-load-why\s*\{[^}]*-webkit-line-clamp:\s*2/.test(css), 'a failure line is two lines at most, kept');
+  // ITEM 6: five compact tiles: each clips at its own edge
+  ok(/\.bg-cell\.bg-folded \.tiles5 > \.tile\s*\{[^}]*min-width:\s*0[^}]*overflow:\s*hidden/.test(css) && /\.bg-cell\.bg-folded \.tiles5 \.tile \*\s*\{[^}]*text-overflow:\s*ellipsis/.test(css), 'a tile clips and ellipsizes: no overflow into its neighbour');
+  // ITEM 1: the narrow bar is shown only where the head column is gone
+  ok(/\.bg-rowbar\s*\{\s*display:\s*none;\s*\}/.test(css) && /@container fleet \(max-width: 719\.98px\)\s*\{\s*\.bg-rowbar\s*\{\s*display:\s*flex/.test(css), 'the narrow bar: hidden in the matrix, shown below 720 px');
+  ok(/\.bg-rowbar-mv:focus-visible/.test(css) && /\.bg-live\s*\{[^}]*clip:/.test(css), 'its buttons show their focus; the live region is for screen readers only');
+  ok(/\.bg-cell\.bg-folded \.tiles5 > \.tile:nth-child\(4\)\s*\{[^}]*border-left:\s*1px solid var\(--line\)/.test(css), 'a tile\'s rule is the line colour, no --rule as a colour');
+  ok(/#lb-backends\s*\{[^}]*--bg-compact-h:\s*\d+px[^}]*--bg-compact-line-h:\s*\d+px/.test(css), 'both heights are tokens');
+  ok(/#lb-backends\s*\{[^}]*--bg-compact-h:\s*\d+px[^}]*--bg-compact-line-h:\s*\d+px/.test(css), 'both heights are tokens');
+  // NO JUMP: a card head never wraps to a second line, its text clips instead
+  ok(/\.bg-cell \.card-head\s*\{[^}]*flex-wrap:\s*nowrap/.test(css), 'a cell\'s card head stays one line');
+  ok(/\.bg-cell \.t-val\s*\{[^}]*white-space:\s*nowrap/.test(css), 'a figure stays one line');
+  ok(/\.bg-cell \.card-head \.box-id > \*\s*\{[^}]*white-space:\s*nowrap[^}]*text-overflow:\s*ellipsis/.test(css), 'a long name ends in an ellipsis');
+  ok(/\.bg-head-lbs[^{]*\{[^}]*display:\s*none/.test(css), 'a compact head: no pills');
   ok(/\.bg-head-folded \.bg-head-plus[^{]*\{[^}]*display:\s*none/.test(css) || /\.bg-head-folded \.bg-head-plus\s*\{[^}]*display:\s*none/.test(css.replace(/,\s*\.bg-head-folded/g, ' {} .bg-head-folded')),
-    'a folded head: no +1 either (its name and figures only)');
-  // THE WIRING: a click on the chevron keeps the choice, folds the head and every cell of that row, nothing else
+    'a compact head: no +1 either (its name and figures only)');
+  ok(/\.bg-grip\s*\{/.test(css) && /\.bg-grip:focus-visible/.test(css) && /@media \(pointer: coarse\)\s*\{\s*\.bg-grip\s*\{[^}]*44px/.test(css), 'the grip shows its focus and is a touch target');
+  // THE OPEN CLICK: one row open at a time, kept, heads and cells take their class now
   {
     const cls = () => { const set = new Set(); return { toggle: (c, on) => { if (on) set.add(c); else set.delete(c); }, contains: (c) => set.has(c) }; };
-    const attrs = { 'aria-expanded': 'true' };
-    const head = { classList: cls() };
-    const btn = { dataset: { bgFold: 'r:tf27', row: '2' }, getAttribute: (k) => attrs[k], setAttribute: (k, v) => { attrs[k] = v; },
-      closest: (q) => (q === '.bg-head' ? head : null) };
-    const cells = { '2': [{ classList: cls() }, { classList: cls() }], '1': [{ classList: cls() }] };
-    const host = { querySelectorAll: (q) => cells[(q.match(/data-row="(\d+)"/) || [])[1]] || [] };
+    const mkHead = (k, row) => { const attrs = { 'aria-expanded': 'false' }; const btn = { setAttribute: (n, v) => { attrs[n] = v; }, attrs };
+      return { dataset: { k, row: String(row) }, classList: cls(), btn, querySelector: (q) => (q === '[data-bg-fold]' ? btn : null) }; };
+    const heads = [mkHead('r:a', 0), mkHead('r:tf27', 1), mkHead('r:c', 2)];
+    const cells = { '0': [{ classList: cls() }], '1': [{ classList: cls() }, { classList: cls() }], '2': [{ classList: cls() }] };
+    const host = { querySelectorAll: (q) => (q === '.bg-head[data-k]' ? heads : cells[(q.match(/data-row="(\d+)"/) || [])[1]] || []) };
     const mem = {};
     global.localStorage = { getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); } };
-    bg.bgFoldStore.visit = {};
-    eq(bg.bgFoldToggle(btn, host), true, 'an open row: folded');
-    ok(head.classList.contains('bg-head-folded') && attrs['aria-expanded'] === 'false', 'its head folded, the button says so');
-    ok(cells['2'].every((c) => c.classList.contains('bg-folded')) && !cells['1'][0].classList.contains('bg-folded'), 'that row\'s cells only');
-    eq(JSON.parse(mem['lb.gridFold']), { 'r:tf27': true }, 'the choice kept in this browser');
-    eq(bg.bgFoldToggle(btn, host), false, 'clicked again: open');
-    ok(!head.classList.contains('bg-head-folded') && cells['2'].every((c) => !c.classList.contains('bg-folded')), 'open again');
-    eq(JSON.parse(mem['lb.gridFold']), { 'r:tf27': false }, 'an open choice kept too');
+    bg.bgOpenStore.visit = undefined;
+    const shown = (i) => ({ head: heads[i].classList.contains('bg-head-folded'), exp: heads[i].btn.attrs['aria-expanded'], cells: cells[String(i)].every((c) => c.classList.contains('bg-folded')) });
+    eq(bg.bgOpenRow('r:tf27', host), 'r:tf27', 'nothing open: the click opens that row');
+    eq([shown(0), shown(1), shown(2)], [{ head: true, exp: 'false', cells: true }, { head: false, exp: 'true', cells: false }, { head: true, exp: 'false', cells: true }], 'it is the only open one: the others compact, head and cells');
+    eq(JSON.parse(mem['lb.gridOpen']), 'r:tf27', 'kept in this browser');
+    eq(bg.bgOpenRow('r:c', host), 'r:c', 'another row clicked: it takes the opening');
+    eq([shown(0).head, shown(1).head, shown(2).head, shown(1).cells, shown(2).cells], [true, true, false, true, false], 'the first one closes as it opens');
+    eq(bg.bgOpenRow('r:c', host), null, 'the open row clicked again: every row compact');
+    eq([shown(0).head, shown(1).head, shown(2).head], [true, true, true], 'all compact');
+    eq(JSON.parse(mem['lb.gridOpen']), null, 'kept as none');
+    eq(bg.bgOpenRow('r:zz'), 'r:zz', 'no host: only kept');
+    bg.bgOpenStore.set(null);
+    // the chevron's click answers "is it folded now?"
+    const chev = { dataset: { bgFold: 'r:tf27', row: '1' } };
+    eq(bg.bgFoldToggle(chev, host), false, 'the chevron on a compact row: it is open now (not folded)');
+    eq(bg.bgFoldToggle(chev, host), true, 'clicked again: folded');
+    // MOVING a row: from the heads drawn, kept, then painted
+    bg.bgOrderStore.visit = undefined; delete mem['lb.gridOrder'];
+    const hostM = { querySelectorAll: (q) => (q === '.bg-heads .bg-head[data-k]' ? heads : []) };
+    eq(bg.bgMoveRow(hostM, 'r:a', 1), ['r:tf27', 'r:a', 'r:c'], 'an arrow down: one place');
+    eq(JSON.parse(mem['lb.gridOrder']), ['r:tf27', 'r:a', 'r:c'], 'the order is kept');
+    eq(bg.bgMoveRow(hostM, 'r:a', -5), ['r:a', 'r:tf27', 'r:c'], 'past the top: the top (the heads drawn are still the old order)');
+    eq(bg.bgMoveRow(hostM, 'r:c', 0, 'r:a', false), ['r:c', 'r:a', 'r:tf27'], 'dropped on the upper half of a head: before it');
+    eq(bg.bgMoveRow(hostM, 'r:a', 0, 'r:c', true), ['r:tf27', 'r:c', 'r:a'], 'dropped on the lower half: after it');
+    eq(bg.bgMoveRow(hostM, 'r:nope', 1), ['r:a', 'r:tf27', 'r:c'], 'a row not drawn: nothing moves');
+    eq(JSON.parse(mem['lb.gridOrder']), ['r:tf27', 'r:c', 'r:a'], 'and nothing is kept for it');
     delete global.localStorage;
+    bg.bgOpenStore.visit = undefined; bg.bgOrderStore.visit = undefined;
   }
-  // THE LISTENER: the page's own click on the chevron reaches bgFoldToggle (the grid loaded with a host that keeps
-  // its listeners — the click delegated from #lb-backends, the chevron found by `closest`)
+  // THE LISTENERS: the page's own events on #lb-backends reach the open click and the grip's arrows
   {
     const listeners = [];
-    const hostEl = { addEventListener: (t, fn) => listeners.push([t, fn]), querySelectorAll: () => [] };
-    const doc2 = { getElementById: (id) => (id === 'lb-backends' ? hostEl : null), querySelector: () => null };
-    global.window = { addEventListener: () => {} };
+    const heads = ['r:x', 'r:y', 'r:z'].map((k) => ({ dataset: { k, row: '0' }, classList: { toggle() {} }, querySelector: () => null }));
+    const hostEl = { addEventListener: (t, fn) => listeners.push([t, fn]), querySelectorAll: (q) => (q === '.bg-heads .bg-head[data-k]' ? heads : []),
+      querySelector: () => null };
+    const dropHead = { dataset: { k: 'r:z' }, getBoundingClientRect: () => ({ top: 0, height: 10 }), classList: { toggle() {}, remove() {} } };
+    const doc2 = { getElementById: (id) => (id === 'lb-backends' ? hostEl : null), querySelector: () => null,
+      elementFromPoint: () => ({ closest: () => dropHead }) };
+    const winL = [];
+    global.window = { addEventListener: (t, fn) => winL.push([t, fn]), removeEventListener: (t, fn) => { const i = winL.findIndex((x) => x[0] === t && x[1] === fn); if (i >= 0) winL.splice(i, 1); } };
     global.requestAnimationFrame = () => 0;
-    const bg2 = new Function('document', 'fetch', `${board}\n${src}\n;return { bgFoldStore };`)(doc2, () => Promise.reject(new Error('no fetch')));
-    const attrs = { 'aria-expanded': 'true' };
-    const head = { classList: { on: false, toggle(c, v) { this.on = v; } } };
-    const chev = { dataset: { bgFold: 'r:x', row: '0' }, getAttribute: (k) => attrs[k], setAttribute: (k, v) => { attrs[k] = v; },
-      closest: (q) => (q === '[data-bg-fold]' ? chev : q === '.bg-head' ? head : null) };
+    global.CSS = { escape: (x) => x };
+    const bg2 = new Function('document', 'fetch', `${board}\n${src}\n;return { bgOpenStore, bgOrderStore };`)(doc2, () => Promise.reject(new Error('no fetch')));
+    const chev = { dataset: { bgFold: 'r:x', row: '0' } };
     const target = { closest: (q) => (q === '[data-bg-fold]' ? chev : null) };
     listeners.filter(([t]) => t === 'click').forEach(([, fn]) => { try { fn({ target }); } catch (e) { /* the clip listener needs a cell */ } });
-    ok(head.classList.on === true && attrs['aria-expanded'] === 'false' && bg2.bgFoldStore.get('r:x') === true,
-      'a click on the chevron folds its row through the page\'s own listener');
-    delete global.window; delete global.requestAnimationFrame;
+    eq(bg2.bgOpenStore.get(), 'r:x', 'a click on the chevron opens its row through the page\'s own listener');
+    // a click on a compact cell (not on its button) opens its row
+    const cellEl = { dataset: { cell: 'r:y|box-a', row: '0' } };
+    const onCell = { closest: (q) => (/bg-folded\[data-cell\]/.test(q) ? cellEl : null) };
+    listeners.filter(([t]) => t === 'click').forEach(([, fn]) => { try { fn({ target: onCell }); } catch (e) { /* as above */ } });
+    eq(bg2.bgOpenStore.get(), 'r:y', 'a click on a compact cell opens its row');
+    const onBtn = { closest: (q) => (/bg-folded\[data-cell\]/.test(q) ? cellEl : /^button/.test(q) ? {} : null) };
+    cellEl.dataset.cell = 'r:z|box-a';
+    listeners.filter(([t]) => t === 'click').forEach(([, fn]) => { try { fn({ target: onBtn }); } catch (e) { /* as above */ } });
+    eq(bg2.bgOpenStore.get(), 'r:y', 'a click on a button in it does not');
+    // the grip's arrows
+    const grip = { dataset: { bgGrip: 'r:x' }, focus() {} };
+    const key = (k) => ({ key: k, target: { closest: (q) => (q === '[data-bg-grip]' ? grip : null) }, preventDefault() { key.prevented = true; } });
+    listeners.filter(([t]) => t === 'keydown').forEach(([, fn]) => fn(key('ArrowDown')));
+    eq(bg2.bgOrderStore.get(), ['r:y', 'r:x', 'r:z'], 'ArrowDown on the grip moves its row one place');
+    ok(key.prevented === true, 'the page does not scroll with it');
+    listeners.filter(([t]) => t === 'keydown').forEach(([, fn]) => fn(key('ArrowUp')));
+    eq(bg2.bgOrderStore.get(), ['r:x', 'r:y', 'r:z'], 'ArrowUp moves it back');
+    const before = JSON.stringify(bg2.bgOrderStore.get());
+    listeners.filter(([t]) => t === 'keydown').forEach(([, fn]) => fn({ key: 'Enter', target: { closest: () => grip }, preventDefault() {} }));
+    eq(JSON.stringify(bg2.bgOrderStore.get()), before, 'another key does nothing');
+    ok(listeners.some(([t]) => t === 'pointerdown'), 'the drag starts on a pointer event');
+    // ITEM 9: Esc cancels a drag in progress; without it the same drag drops
+    {
+      const gripEl = { dataset: { bgGrip: 'r:x' } };
+      hostEl.querySelectorAll = (q) => (q === '.bg-heads .bg-head[data-k]' ? heads : []);
+      heads.forEach((h) => { h.querySelector = () => null; });
+      heads[0].dataset.k = 'r:x'; heads[1].dataset.k = 'r:y'; heads[2].dataset.k = 'r:z';
+      const down = () => listeners.filter(([t]) => t === 'pointerdown').forEach(([, fn]) => fn({ button: 0, target: { closest: (q) => (q === '[data-bg-grip]' ? gripEl : null) }, preventDefault() {}, clientY: 100, clientX: 10 }));
+      const fire = (t, e) => winL.filter(([n]) => n === t).forEach(([, fn]) => fn(e));
+      bg2.bgOrderStore.set(['r:x', 'r:y', 'r:z']);
+      const base = winL.length;
+      down();
+      ok(winL.some(([t]) => t === 'keydown'), 'a drag listens for Esc');
+      fire('pointermove', { clientX: 10, clientY: 150 });
+      let stopped = false;
+      fire('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() { stopped = true; } });
+      ok(stopped, 'Esc is taken (the open-cell Esc does not also run)');
+      fire('pointerup', { type: 'pointerup', clientX: 10, clientY: 150 });
+      eq(bg2.bgOrderStore.get(), ['r:x', 'r:y', 'r:z'], 'Esc, then the release: nothing moved');
+      eq(winL.length, base, 'every window listener of the drag is gone');
+      down();
+      fire('pointermove', { clientX: 10, clientY: 150 });
+      fire('keydown', { key: 'Enter', preventDefault() {}, stopPropagation() {} });
+      fire('pointerup', { type: 'pointerup', clientX: 10, clientY: 150 });
+      eq(bg2.bgOrderStore.get(), ['r:y', 'r:z', 'r:x'], 'the same drag without Esc drops the row after the head under the pointer');
+      bg2.bgOrderStore.set(['r:x', 'r:y', 'r:z']);
+    }
+    // ITEM 5: text selected: the click ends a selection, it opens nothing; a '|' in a key does not cut it
+    global.window.getSelection = () => ({ toString: () => 'some words' });
+    cellEl.dataset.cell = 'r:sel|box-a';
+    listeners.filter(([t]) => t === 'click').forEach(([, fn]) => { try { fn({ target: onCell }); } catch (e) { /* as above */ } });
+    eq(bg2.bgOpenStore.get(), 'r:y', 'text selected in a compact cell: its click opens nothing');
+    global.window.getSelection = () => ({ toString: () => '' });
+    cellEl.dataset.cell = 's:odd|name|box-a';
+    listeners.filter(([t]) => t === 'click').forEach(([, fn]) => { try { fn({ target: onCell }); } catch (e) { /* as above */ } });
+    eq(bg2.bgOpenStore.get(), 's:odd|name', 'a key with a "|": the box is what follows the LAST one');
+    // ITEM 3: the settings editor, a field or a label in a compact cell is no click on the cell
+    const ignored = [];
+    const onAny = { closest: (q) => (/bg-folded\[data-cell\]/.test(q) ? cellEl : (ignored.push(q), null)) };
+    listeners.filter(([t]) => t === 'click').forEach(([, fn]) => { try { fn({ target: onAny }); } catch (e) { /* as above */ } });
+    const ign = ignored.find((q) => /^button/.test(q)) || '';
+    ok(['.bg-settings-host', 'label', 'textarea', 'input', 'select', 'a'].every((x) => ign.split(/,\s*/).includes(x)), 'the click-ignore list holds the settings editor, label, textarea, input, select, a');
+    // ITEM 1 / 9: the narrow bar's move buttons; Esc in a drag; the move said
+    const bar = { dataset: { k: 'r:x' }, closest: () => null };
+    const mvBtn = (by, off) => ({ dataset: { bgMove: String(by) }, getAttribute: (a) => (a === 'aria-disabled' && off ? 'true' : null), closest: (q) => (q === '.bg-rowbar' ? bar : null) });
+    const clickOn = (btn) => listeners.filter(([t]) => t === 'click').forEach(([, fn]) => { try { fn({ target: { closest: (q) => (q === '[data-bg-move]' ? btn : null) } }); } catch (e) { /* as above */ } });
+    bg2.bgOrderStore.set(['r:x', 'r:y', 'r:z']);
+    clickOn(mvBtn(1));
+    eq(bg2.bgOrderStore.get(), ['r:y', 'r:x', 'r:z'], 'the bar\'s down button moves its row down');
+    clickOn(mvBtn(-1));
+    eq(bg2.bgOrderStore.get(), ['r:x', 'r:y', 'r:z'], 'its up button moves it back');
+    clickOn(mvBtn(-1, true));
+    eq(bg2.bgOrderStore.get(), ['r:x', 'r:y', 'r:z'], 'an end button (aria-disabled) moves nothing');
+    delete global.window; delete global.requestAnimationFrame; delete global.CSS;
+  }
+  // ITEM 8: a move is MERGED into the stored order — a row not drawn now keeps its place
+  {
+    eq(bg.bgMerged(['a', 'x', 'b', 'c'], ['a', 'b', 'c'], ['c', 'a', 'b']), ['c', 'x', 'a', 'b'], 'the drawn rows take their places in their new order; x keeps its place (second)');
+    eq(bg.bgMerged([], ['a', 'b'], ['b', 'a']), ['b', 'a'], 'nothing stored: the new order');
+    eq(bg.bgMerged(['x', 'a'], ['a', 'b', 'c'], ['b', 'c', 'a']), ['x', 'b', 'c', 'a'], 'drawn rows the list does not name yet go after it');
+    eq(bg.bgMerged(['a', 'a', 'b'], ['a', 'b'], ['b', 'a']), ['b', 'a'], 'a doubled key is one');
+    const mem = {};
+    global.localStorage = { getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); } };
+    bg.bgOrderStore.visit = undefined;
+    bg.bgOrderStore.set(['a', 'gone', 'b', 'c']);
+    const names = { a: 'Alpha', b: 'Beta', c: 'Gamma' };
+    const heads = ['a', 'b', 'c'].map((k) => ({ dataset: { k }, querySelector: (q) => (q === '.bg-head-name' ? { textContent: names[k] } : null) }));
+    const said = [];
+    const live = { setAttribute() {}, set textContent(v) { said.push(v); } };
+    global.CSS = { escape: (x) => x };
+    const hostM = { querySelectorAll: (q) => (q === '.bg-heads .bg-head[data-k]' ? heads : []),
+      parentNode: { querySelector: () => live, insertBefore() {} } };
+    bg.bgMoveRow(hostM, 'a', 2);
+    eq(bg.bgOrderStore.get(), ['b', 'gone', 'c', 'a'], 'a row moved to the end: the key of a row not drawn stays in its place in the list');
+    eq(said, ['Alpha moved to 3 of 3'], 'the move is said to the live region');
+    bg.bgMoveRow(hostM, 'a', 0);
+    eq(said.length, 1, 'a move that moves nothing says nothing');
+    delete global.CSS;
+    bg.bgOrderStore.visit = undefined; delete global.localStorage;
+  }
+  // ITEM 4 / 3: opening a row keeps the clicked row on screen; the settings editor of a row that goes compact closes
+  {
+    const mem = {};
+    global.localStorage = { getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); } };
+    const scrolls = [];
+    const frames = [];
+    global.window = { scrollBy: (x, y) => { scrolls.push(y); top -= y; } };
+    global.requestAnimationFrame = (fn) => { frames.push(fn); return 0; };
+    let top = 300;
+    const anchor = { getBoundingClientRect: () => ({ top }), isConnected: true };
+    const cls = () => { const set = new Set(); return { toggle: (c, on) => { if (on) set.add(c); else set.delete(c); }, contains: (c) => set.has(c) }; };
+    const head = (k, row) => ({ dataset: { k, row: String(row) }, classList: cls(), querySelector: () => null });
+    const hs = [head('r:a', 0), head('r:b', 1)];
+    const cs = { '0': [{ classList: cls() }], '1': [{ classList: cls() }] };
+    const host = { querySelectorAll: (q) => (q === '.bg-head[data-k]' ? hs : cs[(q.match(/data-row="(\d+)"/) || [])[1]] || []) };
+    bg.bgOpenStore.visit = undefined;
+    // the page under the anchor shrinks as the other row closes: the toggle moves it 120 px up
+    const realToggle = cs['0'][0].classList.toggle;
+    cs['0'][0].classList.toggle = (c, on) => { realToggle(c, on); top = 180; };
+    bg.bgOpenRow('r:b', host, anchor);
+    eq(scrolls, [-120], 'the clicked row moved 120 px up: the page scrolls back by 120, in the same frame');
+    eq(frames.length, 1, 'and is checked again after the next frame (the clip sync)');
+    frames.shift()(); frames.shift()();
+    eq(scrolls, [-120], 'nothing moved since: no second scroll');
+    // no anchor: nothing measured, nothing scrolled
+    scrolls.length = 0; bg.bgOpenRow('r:a', host);
+    eq(scrolls, [], 'no anchor: no scroll');
+    // a detached anchor is left alone
+    top = 300; anchor.isConnected = false; frames.length = 0;
+    bg.bgOpenRow('r:b', host, anchor);
+    eq(scrolls.length, 0, 'an anchor that left the page: no scroll');
+    delete global.window; delete global.requestAnimationFrame; delete global.localStorage;
+    bg.bgOpenStore.visit = undefined;
+  }
+  // ITEM 3: the settings editor and a compact row
+  {
+    const cls = () => { const set = new Set(); return { toggle: (c, on) => { if (on) set.add(c); else set.delete(c); }, contains: (c) => set.has(c) }; };
+    const mem = {};
+    global.localStorage = { getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); } };
+    const cell = { classList: cls(), dataset: { cell: 'r:a|box-a', row: '0' } };
+    const wrap = { closest: () => cell };
+    const grid = { querySelector: (q) => (/\.bg-engine\[data-server="tf"\]/.test(q) ? wrap : null) };
+    const realGet = document.getElementById;
+    const ed = { parentNode: { insertBefore() {} } };
+    const realCreate = document.createElement, realQSA = document.querySelectorAll;
+    document.createElement = () => ({ addEventListener() {}, after() {}, hidden: false, nextSibling: null, parentNode: null });
+    document.querySelectorAll = () => [];
+    document.getElementById = (id) => (id === 'lb-backends' ? grid : id === 'cluster-settings' || id === 'cluster-action' ? ed : null);
+    eq(bg.bgSettingsCell('tf'), cell, 'a server\'s cell is found from its engine card');
+    eq(bg.bgSettingsCell('nope'), null, 'a server not drawn has none');
+    const hd = (k, row) => ({ dataset: { k, row: String(row) }, classList: cls(), querySelector: () => null });
+    const hs = [hd('r:a', 0), hd('r:b', 1)];
+    const host = { querySelectorAll: (q) => (q === '.bg-head[data-k]' ? hs : /data-row="0"/.test(q) ? [cell] : []) };
+    bg.bgOpenStore.visit = undefined;
+    bg.bgState.settings = 'tf';
+    bg.bgOpenRow('r:a', host);
+    eq(bg.bgState.settings, 'tf', 'its row is the open one: the editor stays');
+    bg.bgOpenRow('r:b', host);
+    eq(bg.bgState.settings, null, 'its row went compact: the editor is closed');
+    // no editor at all: nothing to close
+    bg.bgState.settings = null;
+    bg.bgOpenRow('r:a', host);
+    eq(bg.bgState.settings, null, 'nothing open in it: untouched');
+    document.getElementById = realGet; document.createElement = realCreate; document.querySelectorAll = realQSA;
+    delete global.localStorage; bg.bgOpenStore.visit = undefined;
+    const sjs = src.slice(src.indexOf('function bgSettingsMount'), src.indexOf('function bgDialog'));
+    ok(/classList\.contains\('bg-folded'\)\) bgState\.settings = null/.test(sjs), 'a render that finds the editor in a compact cell closes it');
+    ok(/bgOpenRow\(bgCellKey\(at\)/.test(sjs), 'opening the editor opens its row');
+    eq([bg.bgCellKey({ dataset: { cell: 's:a|b|box-a' } }), bg.bgCellKey({ dataset: { cell: 'r:x|box-a' } }), bg.bgCellKey({ dataset: {} })], ['s:a|b', 'r:x', ''], 'a cell\'s row key is all before the last "|"');
+  }
+  // ITEM 1 / 7: the narrow bar: real controls in the row's cell, a fixed label with aria-expanded for the state
+  {
+    const h = bg.bgRowHead(doc(), { key: 'r:tf27', recipe: 'tf27', label: 'tf27' }, ['box-a', 'box-b'], []);
+    const bar = (shut, ri, n) => bg.bgRowBarHtml(h, { key: 'r:tf27', folded: shut }, ri, n);
+    const open = bar(false, 1, 3), shut = bar(true, 1, 3);
+    ok(/class="bg-rowbar" data-k="r:tf27"/.test(open) && /class="bg-rowbar bg-rowbar-folded" data-k="r:tf27"/.test(shut), 'the bar carries its row\'s key and says compact');
+    const btn = (html) => (html.match(/<button[^>]*data-bg-fold[^>]*>/) || [''])[0];
+    ok(/aria-expanded="true"/.test(btn(open)) && /aria-expanded="false"/.test(btn(shut)), 'its open button says the state in aria-expanded');
+    eq(btn(open).match(/aria-label="[^"]*"/)[0], btn(shut).match(/aria-label="[^"]*"/)[0], 'its aria-label is the same open or compact');
+    ok(/aria-label="details of tf27"/.test(btn(open)), 'fixed label "details of <name>"');
+    ok(/<button type="button" class="bg-fold"/.test(btn(open)), 'a real, focusable button');
+    ok(/data-bg-move="-1"[^>]*aria-label="move tf27 up"/.test(open) && /data-bg-move="1"[^>]*aria-label="move tf27 down"/.test(open), 'a move up and a move down button, each labelled with the row');
+    ok(!/aria-disabled/.test(open), 'in the middle both moves are live');
+    ok(/data-bg-move="-1" aria-disabled="true"/.test(bar(false, 0, 3)) && !/data-bg-move="1" aria-disabled/.test(bar(false, 0, 3)), 'the first row cannot go up (aria-disabled, still focusable)');
+    ok(/data-bg-move="1" aria-disabled="true"/.test(bar(false, 2, 3)) && !/data-bg-move="-1" aria-disabled/.test(bar(false, 2, 3)), 'the last row cannot go down');
+    ok(!/<button[^>]*disabled(?!=)/.test(open.replace(/aria-disabled/g, '')), 'no disabled attribute: the keyboard never loses its place');
+    ok(open.includes(bg.bgHeadLine(h)), 'the bar says the row\'s line (name · serving · load balancer)');
+    // the head's chevron too: fixed label
+    const hh = (shutv) => bg.bgHeadHtml(h, 0, { key: 'r:tf27', folded: shutv });
+    ok(/aria-label="details of tf27"/.test(btn(hh(true))) && /aria-label="details of tf27"/.test(btn(hh(false))), 'the head\'s chevron has the fixed label too');
+    ok(btn(hh(true)).match(/title="[^"]*"/)[0] !== btn(hh(false)).match(/title="[^"]*"/)[0], 'its hover changes with the state');
+    // bgCellTop leads with the bar
+    ok(bg.bgCellTop(doc(), bg.bgRows(doc(), ['box-a', 'box-b'])[0], 'box-a', h, '<div class="bg-rowbar" data-k="x"></div>').startsWith('<div class="bg-rowbar"'), 'a cell\'s top starts with the bar');
+    // gateway.js draws it in the first box's cell and keeps it through a repaint
+    const gw = fs.readFileSync(path.join(st, 'gateway.js'), 'utf8');
+    ok(/box === boxes\[0\] && typeof bgRowBarHtml === 'function' \? bgRowBarHtml\(rowHeads\[ri\]/.test(gw), 'the first box\'s cell of every row gets the bar');
+    ok(/gridCellHtml\(s, r, box, rowHeads\[ri\], bar\)/.test(gw) && /bgCellTop\(B, r, box, rowHeads\[ri\], bar\)/.test(gw), 'in a cell with an engine, and one without');
+    ok(/'data-bg-move'/.test(gw), 'the patcher tells two move buttons apart');
+    // the open button of the bar updates with the head (bgFoldSync): aria-expanded and the hover
+    const attrs = {};
+    const b = { dataset: { bgName: 'tf27' }, setAttribute: (k, v) => { attrs[k] = v; } };
+    bg.bgFoldSync(b, true);
+    eq([attrs['aria-expanded'], /show tf27's details/.test(attrs.title)], ['false', true], 'the sync: state in aria-expanded, the hover says what a click does');
+    bg.bgFoldSync(b, false);
+    eq([attrs['aria-expanded'], /tf27 back to its compact line/.test(attrs.title), attrs['aria-label']], ['true', true, undefined], 'open: the hover changes, the label is never touched');
   }
   // and the paint draws from the same store: gateway.js renderMachines hands each head its row key and fold, and
   // marks that row's cells
   {
     const gw = fs.readFileSync(path.join(st, 'gateway.js'), 'utf8');
-    ok(/bgFolded\(bgFoldStore\.get\(r\.key\), rowHeads\[ri\]\)/.test(gw), 'the paint reads this browser\'s choice, then the row\'s state');
+    ok(/bgFolded\(bgOpenStore\.get\(\), r\.key\)/.test(gw), 'the paint reads the one open row this browser keeps');
+    ok(!/bgFoldStore/.test(gw) && !/bgFoldStore|BG_FOLD_KEY/.test(src), 'the old fold store is gone');
     ok(/bgHeadHtml\(h, ri, \{ key: rows\[ri\]\.key, folded: folded\[ri\] \}\)/.test(gw), 'each head gets its row key and fold');
-    ok(/cell\.classList\.toggle\('bg-folded', folded\[ri\]\)/.test(gw), 'each cell of a folded row is marked');
+    ok(/cell\.classList\.toggle\('bg-folded', folded\[ri\]\)/.test(gw), 'each cell of a compact row is marked');
   }
   ok(/\.bg-fold\s*\{[^}]*cursor:\s*pointer/.test(css) && /\.bg-fold:focus-visible/.test(css), 'the chevron is a control that shows its focus');
 }
