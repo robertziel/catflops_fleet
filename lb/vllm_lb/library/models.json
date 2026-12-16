@@ -827,24 +827,12 @@
           "revision": "4f9088ea66c21f2b99ed657d1941c306b03e84d2",
           "gated": false
         },
-        "variants": {
-          "uncensored": {
-            "hub": "huggingface",
-            "repo": "Blackfrost-AI/Inkling-2-Mini-Derisked",
-            "revision": "c352150aacc7d0ca4f6e4f4994cfe39b1077daa8",
-            "gated": false
-          }
-        },
+        "variants": {},
         "notes": {},
         "licenses": {
           "weights": {
             "value": "apache-2.0",
             "source": "the model card of thinkingmachines/Inkling-2-Mini at 7a67ae2314b4 — read 2026-12-04 off the Hugging Face API (cardData.license)"
-          },
-          "variants.uncensored": {
-            "value": "apache-2.0",
-            "inherited_from": "thinkingmachines/Inkling-2-Mini@7a67ae2314b44ef05c87fd1d4d311c58aaeb18f6",
-            "source": "not stated as a licence on Blackfrost-AI/Inkling-2-Mini-Derisked@c352150aacc7d0ca4f6e4f4994cfe39b1077daa8: its card says license `other` and 'Released subject to the upstream Inkling-2-Mini model terms and notices' (README, License and disclaimer); its card's base_model is thinkingmachines/Inkling-2-Mini@7a67ae2314b44ef05c87fd1d4d311c58aaeb18f6, whose card states apache-2.0 (read 2026-12-04 off the Hugging Face API, cardData.license)"
           },
           "draft": {
             "value": "apache-2.0",
@@ -889,10 +877,6 @@
           1,
           8
         ]
-      },
-      "uncensored": {
-        "default": true,
-        "calibration": "the Blackfrost-AI/Inkling-2-Mini-Derisked derivative: behaviorally modified, most safety refusals removed, its output untrusted data; its shard differs from upstream's byte for byte (the recipe's two SHA-256 checks, its MTP module byte-identical); a published source (Blackfrost-AI/Inkling-2-Mini-Derisked on Hugging Face, rev c352150aacc7, read 2026-12-01: the weight shard's SHA-256 b1156b5d53dd and the MTP module's, its edit scripts and captures, a publisher of twenty such derivatives; the card calls it a private preview and its edit method proprietary) that the MiaAI-Lab recipe itself serves and measured on one DGX Spark (its readiness check PASS, its published figures), so a Start that names no checkpoint launches it; never measured on a box of this fleet"
       }
     },
     {

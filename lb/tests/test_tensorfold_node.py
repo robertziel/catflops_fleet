@@ -416,7 +416,7 @@ def test_the_fit_line_says_nothing_for_a_pool_that_is_no_number_of_bytes(pin):
 # whole GiB, and the fit gate charges it, the same as the 27B rows.
 
 INK = "inkling-2-mini-tensorfold-nvfp4"
-INK_UNC = INK + "@uncensored"
+INK_UNC = "inkling-2-mini-derisked-tensorfold-nvfp4"      # its Uncensored VERSION (recipe.yml versions), no variant
 
 
 def ink_fleet(pool_gib=37, seats=8, bound=114, uncensored=False, context=262144):
@@ -474,7 +474,7 @@ def test_the_inkling_row_runs_on_the_tensorfold_node_engine_with_the_memory_meas
     assert row.engine_memory is not None and row.engine_memory.gib == 26.0 and row.engine_memory.max_num_seqs == 8
     assert "measured 2026-12-04" in row.engine_memory.source
     assert row.vision is True, "the checkpoint's own inkling2_vision tower is on by the recipe's default"
-    assert row.uncensored.default is True, "the Derisked twin has a published source: a Start that names no checkpoint launches it"
+    assert row.uncensored is None, "the Derisked weights are the recipe's Uncensored VERSION: never the original's default"
     assert row.served_name == "thinkingmachines/Inkling-2-Mini"
 
 
@@ -487,7 +487,7 @@ def test_the_inkling_node_is_told_its_upstream_checkpoint_its_drafter_and_its_im
     assert (e["EDGE_NODE_MAX_NUM_SEQS"], e["EDGE_NODE_MAX_MODEL_LEN"]) == ("8", "262144")
 
 
-def test_the_inkling_uncensored_twin_is_the_derisked_folder():
+def test_the_inkling_uncensored_version_is_the_derisked_folder():
     assert ink_env(ink_parsed(uncensored=True))["EDGE_NODE_MODEL"] == "Inkling-2-Mini-Derisked"
 
 

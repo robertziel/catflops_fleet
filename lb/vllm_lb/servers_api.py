@@ -1056,6 +1056,70 @@ class ServersApi:
             return _refuse(h, exc.status, exc.kind, str(exc))
         return h.send_json(200, {"server": name, "label": self.run.cfg.fleet.servers[name].label})
 
+    def rename(self, h, name: str) -> None:
+        """POST /lb/servers/<n>/rename {name} — a STOPPED server called `name` from now on (operator, 2026-12-16: a
+        server keeps its name across versions, so one named after a version it no longer runs says what is not so).
+        Its entry keeps its place in the fleet file, its load balancer's order and its stored settings (its state
+        directory moves with it); the window it established is credited to the new name. Refused while it is up, on
+        its way, being switched, prepared or removed — its engine runs labelled with the old name."""
+        from vllm_lb.fleet import _NAME
+        body = self._body(h, f"a rename (POST /lb/servers/{name}/rename)", ("name",))
+        if body is None:
+            return None
+        new = body["name"].strip()
+        fleet = self.run.cfg.fleet
+        if not _NAME.fullmatch(new):
+            return _refuse(h, 400, "invalid_request", f"{new!r} is no server name: letters, digits, '.', '_' or '-'")
+        if fleet is None or name not in fleet.servers:
+            return _refuse(h, 409, "server_not_renamable", f"{name} is no server of the fleet file this gateway writes")
+        taken = set(fleet.servers) | {b.name for b in fleet.backends.values()}
+        if new in taken or os.path.exists(os.path.join(self._servers_dir(), new)):
+            return _refuse(h, 409, "name_taken", f"{new} names a server already (or its state directory under "
+                                                 f"lb/state/servers/): pick another")
+        with self.run.lock:
+            busy = ("being removed" if self.pending(name) is not None else
+                    "switching version" if self.switching(name) is not None else
+                    "being prepared" if self.provisioner.phase(name) is not None else
+                    "not off" if not self._off(name) else "")
+            if busy:
+                return _refuse(h, 409, "server_not_off", f"{name} is {busy}: a server is renamed only while it is off "
+                                                         f"(its engine runs labelled with its name)")
+            src, dst = os.path.join(self._servers_dir(), name), os.path.join(self._servers_dir(), new)
+            moved = os.path.isdir(src)
+            if moved:
+                os.rename(src, dst)
+            try:
+                self.proxy.save_fleet(lambda doc: self._renamed_in(doc, name, new))
+            except FleetRefused as exc:
+                if moved:
+                    os.rename(dst, src)
+                return _refuse(h, exc.status, exc.kind, str(exc))
+            self._credit(name, new, dst)
+        log.info("[servers] %s renamed %s", name, new)
+        self.proxy.hub.notify_change()
+        return h.send_json(200, {"server": new, "was": name})
+
+    def _renamed_in(self, doc, old: str, new: str) -> None:
+        """The fleet document with server `old` called `new`, where it stood (its entry and every order naming it)."""
+        servers = doc["servers"]
+        at, entry = list(servers).index(old), servers[old]
+        del servers[old]
+        servers.insert(at, new, entry)
+        self.proxy.routes.renamed(old, new).apply_to(doc)
+
+    def _credit(self, old: str, new: str, directory: str) -> None:
+        """What names the server by its old name, besides the fleet file: the boxes its Start recorded, the window
+        records it established."""
+        from vllm_lb.atomic import write_json
+        boxes = os.path.join(directory, "boxes.json")
+        if os.path.exists(boxes):
+            with open(boxes, encoding="utf-8") as f:
+                write_json(boxes, {**json.load(f), "server": new})
+        records = self.proxy.window_records
+        if not records.error and any(w.server == old for w in records.records.values()):
+            from dataclasses import replace
+            records.replace({k: replace(w, server=new) if w.server == old else w for k, w in records.records.items()})
+
     def move(self, h, name: str) -> None:
         """POST /lb/servers/<n>/move {group, box?} — a recipe server onto another lane (see the module)."""
         body = self._body(h, f"a move (POST /lb/servers/{name}/move)", ("group",), ("box",))

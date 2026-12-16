@@ -1261,3 +1261,35 @@ def test_the_board_says_each_versions_recipe_label_and_file(versioned):
     rows = {r["id"]: r for r in versioned.call("GET", "/lb/board")[1]["recipes"]}
     assert (rows[TF27]["recipe"], rows[TF27]["version"]) == (TF27, "Original")
     assert (rows[TF27_UNC]["recipe"], rows[TF27_UNC]["version"]) == (TF27, "Uncensored") and rows[TF27_UNC]["file"]
+
+
+def test_a_stopped_server_is_renamed_keeping_its_place_order_and_settings(versioned):
+    import os
+    g = versioned
+    g.off("tf")
+    store = g.nc.IntentStore(g.state)
+    store.write(g.nc.DOWN, {"model": TF27, "image": IMAGE_ID, "max_num_seqs": 2}, now=1.0)
+    assert g.call("POST", "/lb/servers/tf/attach", {"load_balancer": "chat"})[0] == 200
+    names = list(g.fleet()["servers"])
+    entry = g.fleet()["servers"]["tf"]
+    status, body = g.call("POST", "/lb/servers/tf/rename", {"name": "qwen27b"})
+    assert (status, body) == (200, {"server": "qwen27b", "was": "tf"}), body
+    assert list(g.fleet()["servers"]) == [("qwen27b" if n == "tf" else n) for n in names]
+    assert g.fleet()["servers"]["qwen27b"] == entry
+    assert "qwen27b" in [s for e in g.fleet()["load_balancers"]["chat"]["loose"] for s in (e if isinstance(e, list) else [e])]
+    moved = g.nc.IntentStore(g.hub.cluster_cfgs["qwen27b"].cluster_state_path).read()
+    assert moved["launch"]["max_num_seqs"] == 2 and not os.path.exists(os.path.dirname(g.state))
+
+
+@pytest.mark.parametrize("name, kind", [("tf", "name_taken"), ("pair", "name_taken"), ("bad name!", "invalid_request")])
+def test_a_rename_to_a_name_in_use_or_no_name_is_refused(versioned, name, kind):
+    versioned.off("tf")
+    status, body = versioned.call("POST", "/lb/servers/tf/rename", {"name": name})
+    assert body["error"]["type"] == kind, body
+
+
+def test_a_running_server_is_not_renamed(versioned):
+    g = versioned
+    _up(g)
+    status, body = g.call("POST", "/lb/servers/tf/rename", {"name": "other"})
+    assert (status, body["error"]["type"]) == (409, "server_not_off") and "tf" in g.fleet()["servers"], body

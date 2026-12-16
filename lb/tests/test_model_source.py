@@ -165,7 +165,6 @@ STATED = {
     ("qwen3.8-27b-tensorfold-mlx", "weights"): "TensorFold/Qwen3.8-27B-MLX-4bit@22d8d538154e0e5b6f8dcb1fcc74a60a0798104c",
     ("qwen3.8-27b-tensorfold-mlx", "draft"): "z-lab/Qwen3.8-27B-DFlash2@50307d4c4cde6860d4eee73e2547cd786fe8e8a4",
     ("inkling-2-mini-tensorfold-nvfp4", "weights"): "thinkingmachines/Inkling-2-Mini@7a67ae2314b44ef05c87fd1d4d311c58aaeb18f6",
-    ("inkling-2-mini-tensorfold-nvfp4", "variants.uncensored"): "Blackfrost-AI/Inkling-2-Mini-Derisked@c352150aacc7d0ca4f6e4f4994cfe39b1077daa8",
     ("inkling-2-mini-tensorfold-nvfp4", "draft"): "incoai/Inkling-2-Mini-DFlash2@4f9088ea66c21f2b99ed657d1941c306b03e84d2",
     ("qwen3.8-27b-nvidia-nvfp4", "weights"): "nvidia/Qwen3.8-27B-NVFP4@482ca0f3832238542f8f5295dde86b5f22711d80",
     ("qwen3.8-27b-nvidia-nvfp4", "variants.uncensored"): "edp1096/Huihui-RadixArk-Qwen3.8-27B-abliterated-NVFP4@21565d389fe573a32c1c425e0c7ade204ddb2263",
@@ -211,7 +210,6 @@ ROW_TIED = {
     ("qwen3.8-27b-tensorfold-mlx", "weights"): "2026-12-03",
     ("whisper-large-v3-turbo", "weights"): "2026-12-03",
     ("inkling-2-mini-tensorfold-nvfp4", "weights"): "2026-11-30",
-    ("inkling-2-mini-tensorfold-nvfp4", "variants.uncensored"): "2026-12-01",
     ("inkling-2-mini-tensorfold-nvfp4", "draft"): "2026-12-04",
     ("qwen4-35b-a3b-tensorfold-mlx", "weights"): "2026-12-08",
     ("qwen4-35b-a3b-tensorfold-nvfp4", "weights"): "2026-12-09",
@@ -379,7 +377,7 @@ def test_an_inherited_licence_states_its_chain_to_the_card_that_states_it():
             assert lic.value.split("-")[0] in lic.source.split("whose card states ", 1)[1], (row["id"], role)
             # the chain is DATA too: the pinned base whose card states it, the one the NOTICE names
             assert lic.inherited_from == m.group(1), (row["id"], role)
-    assert inherited == 9       # the Derisked Inkling twice: its original's twin, and its own model (2026-12-15)
+    assert inherited == 8       # the Derisked Inkling once: its own model, a version of the recipe (no variant, 2026-12-16)
     assert all(lic.inherited_from is None for row in _models() for lic in model_sources(row).licenses.values()
                if lic.source.startswith("the model card of "))
 

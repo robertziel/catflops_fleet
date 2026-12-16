@@ -160,7 +160,7 @@ checkpoints:
   qwen3.8-flash-next-tensorfold-mlx-mtp: {path: tensorfold-hf/hub/models--TensorFold--Qwen3.8-Flash-Next-MLX-4bit-MTP/snapshots/2b170fa6309d5d1ee380b35636075fac7945f286}
   qwen3.8-27b-tensorfold-nvfp4: {path: Qwen3.8-27B-NVFP4, uncensored: Qwen3.8-27B-NVFP4_uncensored, draft: Qwen3.8-27B-DFlash2}
   qwen3.8-27b-tensorfold-mlx: {path: Qwen3.8-27B-MLX-4bit, draft: Qwen3.8-27B-DFlash2}
-  inkling-2-mini-tensorfold-nvfp4: {path: Inkling-2-Mini, uncensored: Inkling-2-Mini-Derisked, draft: Inkling-2-Mini-DFlash2}
+  inkling-2-mini-tensorfold-nvfp4: {path: Inkling-2-Mini, draft: Inkling-2-Mini-DFlash2}
   qwen4-35b-a3b-tensorfold-mlx: {path: Qwen4-35B-A3B-MLX-4bit}
   qwen4-35b-a3b-tensorfold-nvfp4: {path: Qwen4-35B-A3B-NVFP4, draft: Qwen4-35B-A3B-Dflash2}
   qwen4-35b-a3b-uncensored-tensorfold-mlx: {path: Qwen4-35B-A3B-Uncensored-MLX-4bit-g64}
