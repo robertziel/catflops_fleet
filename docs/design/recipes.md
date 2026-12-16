@@ -38,11 +38,17 @@ licence) and its own measurement, because `estimated` must be true of every vers
 everywhere a recipe id is taken: a fleet entry, a Start, the catalog. So a request for the original never reaches
 another version.
 
-The panel shows one row per recipe. The version is chosen in the row's head, with the weights' file name
-(`sources.weights.repo` without its publisher): choosing changes what the row shows and starts, and sends nothing. A
-stopped server takes the chosen version when it is started; another version up on a box is one line in its cell. `POST /lb/servers/<n>/version {model}` switches a stopped one-box
-server in place: its name, box, port, load balancer and last settings stay, and nothing is started. It is refused when
-the server is not off, or when that version's files are not on its box.
+The panel shows one row per recipe and one server of it per box: a version is the same server with its model file
+swapped, so the settings (seats, window, KV pool) are the same for every version. The version is chosen in the row's
+head, with the weights' file name (`sources.weights.repo` without its publisher); choosing sends nothing. A stopped
+server loads the chosen version at its Start; one that is up as another version shows "Switch to <version>".
+`POST /lb/servers/<n>/version {model}` gives a stopped one-box server that version: its name, box, port, load balancer
+and last settings stay, and nothing is started. With `restart: true` it is unloaded first (its requests in flight finish),
+takes the version once it is off, and is started at the same settings: 202, the board's `switching` (`{version, step:
+unload | start, waiting, error}`) until it starts. The Start's own checks (files, image, load
+balancer window, room) are asked before anything is unloaded; a lack of room is the operator's call (`anyway: true`). The
+server keeps its box until it is back; `switching.waiting` says what its start waits for. Asking for another version
+turns the switch round, and a Start or Stop of the server ends it.
 
 ## Target keys
 

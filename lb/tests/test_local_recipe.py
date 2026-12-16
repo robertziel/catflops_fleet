@@ -940,6 +940,267 @@ def test_a_running_server_never_switches_version(versioned):
     assert g.fleet()["servers"]["tf"]["recipe"] == TF27
 
 
+def _up(g, **launch):
+    """`tf` started by the operator and serving."""
+    store = g.nc.IntentStore(g.state)
+    store.write(g.nc.UP, {"model": TF27, "image": IMAGE_ID, **launch}, now=1.0)
+    g.hub.set_cluster({**(g.hub.cluster_views.get("tf") or {}), "state": "running"}, "tf")
+    return store
+
+
+def _switching(g):
+    return next(s for s in g.call("GET", "/lb/board")[1]["servers"] if s["name"] == "tf")["switching"]
+
+
+def test_a_running_server_is_unloaded_then_loaded_as_the_version_at_the_same_settings(versioned):
+    g, api = versioned, versioned.proxy.servers_api
+    store = _up(g, max_num_seqs=2, kv_cache_memory=8 * 2**30)
+    entry = g.fleet()["servers"]["tf"]
+    status, body = g.call("POST", "/lb/servers/tf/version", {"model": TF27_UNC, "restart": True})
+    assert (status, body.get("switching"), body.get("version")) == (202, True, "Uncensored"), body
+    assert store.read()["state"] == g.nc.DOWN, "unloaded first"
+    assert (_switching(g)["version"], _switching(g)["step"], _switching(g)["error"]) == ("Uncensored", "unload", "")
+    g.hub.set_cluster({**g.hub.cluster_views["tf"], "state": "finishing"}, "tf")
+    api.tick()
+    assert (g.fleet()["servers"]["tf"]["recipe"], store.read()["state"]) == (TF27, g.nc.DOWN), "never loaded on top of it"
+    g.off("tf")
+    api.tick()
+    assert g.fleet()["servers"]["tf"] == {**entry, "recipe": TF27_UNC}, "the same server, its recipe alone changed"
+    wish = store.read()
+    assert wish["state"] == g.nc.UP
+    assert wish["launch"] == {"model": TF27_UNC, "image": IMAGE_ID, "max_num_seqs": 2, "kv_cache_memory": 8 * 2**30}
+    assert _switching(g) is None
+    n = wish["id"]
+    api.tick()
+    assert store.read()["id"] == n, "done once"
+
+
+def test_a_switch_waits_for_the_freed_memory_then_says_why_it_did_not_start(versioned, monkeypatch):
+    g, api = versioned, versioned.proxy.servers_api
+    store = _up(g)
+    assert g.call("POST", "/lb/servers/tf/version", {"model": TF27_UNC, "restart": True})[0] == 202
+    short = {"why": "node-1 has 10 GiB free"}
+    monkeypatch.setattr(g.proxy, "_start_memory", lambda *a: short["why"])
+    g.off("tf")
+    t = api.clock()
+    api.tick(t)
+    assert (store.read()["state"], _switching(g)["step"], _switching(g)["error"]) == (g.nc.DOWN, "start", "")
+    api.tick(t + 121)
+    assert "node-1 has 10 GiB free" in _switching(g)["error"] and store.read()["state"] == g.nc.DOWN
+    short["why"] = ""
+    api.tick(t + 130)
+    assert store.read()["state"] == g.nc.DOWN, "a switch that gave up starts nothing by itself"
+    assert g.call("POST", "/lb/servers/tf", {"enabled": True})[0] == 200
+    assert _switching(g) is None and store.read()["state"] == g.nc.UP
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_operators_own_start_or_stop_ends_a_switch(versioned, enabled):
+    g, api = versioned, versioned.proxy.servers_api
+    store = _up(g)
+    assert g.call("POST", "/lb/servers/tf/version", {"model": TF27_UNC, "restart": True})[0] == 202
+    assert g.call("POST", "/lb/servers/tf", {"enabled": enabled})[0] == 200
+    assert _switching(g) is None
+    g.off("tf")
+    api.tick()
+    assert (g.fleet()["servers"]["tf"]["recipe"], store.read()["state"]) == (TF27, g.nc.UP if enabled else g.nc.DOWN)
+
+
+def test_a_version_not_on_the_box_leaves_the_running_server_up(versioned):
+    g = versioned
+    store = _up(g)
+
+    class OnlyTheOriginal:
+        def probe(self, box, ssh, paths):
+            return {p: "Unc" not in p for p in paths}
+
+        def markers(self, box, ssh, paths):
+            return {p: None for p in paths}
+    g.proxy.servers_api.provisioner._remote = OnlyTheOriginal()
+    status, body = g.call("POST", "/lb/servers/tf/version", {"model": TF27_UNC, "restart": True})
+    assert status == 409 and store.read()["state"] == g.nc.UP and _switching(g) is None, body
+
+
+def test_a_switch_file_nobody_can_read_is_said_and_starts_nothing(versioned):
+    import os
+    g = versioned
+    store = _up(g)
+    with open(os.path.join(os.path.dirname(g.state), "switching.json"), "w") as f:
+        f.write("{")
+    g.proxy.servers_api.tick()
+    assert "cannot be read" in _switching(g)["error"] and store.read()["state"] == g.nc.UP
+
+
+def _switch(g, model=TF27_UNC, **more):
+    return g.call("POST", "/lb/servers/tf/version", {"model": model, "restart": True, **more})
+
+
+def _beside(g, **launch):
+    """A second server up on `tf`'s box; its name."""
+    status, body = g.call("POST", "/lb/servers", {"recipe": TF27, "group": "pair", "box": "node-1", "target": "1x-gb10",
+                                                  "anyway": True})
+    assert status == 201, body
+    name = body["server"]
+    g.nc.IntentStore(g.hub.cluster_cfgs[name].cluster_state_path).write(
+        g.nc.UP, {"model": TF27, "image": IMAGE_ID, **launch}, now=2.0)
+    g.hub.set_cluster({**(g.hub.cluster_views.get(name) or {}), "state": "running"}, name)
+    return name
+
+
+def test_a_server_sharing_its_box_switches_when_both_fit_and_is_the_operators_call_when_not(versioned):
+    g, small = versioned, {"kv_cache_memory": 8 * 2**30}
+    store = _up(g, **small)
+    other = _beside(g, **small)
+    assert _switch(g)[0] == 202, "judged at the version's own need, which fits beside the other"
+    assert _switch(g, TF27)[0] == 202
+    g.nc.IntentStore(g.hub.cluster_cfgs[other].cluster_state_path).write(
+        g.nc.UP, {"model": TF27, "image": IMAGE_ID, "kv_cache_memory": 70 * 2**30}, now=3.0)
+    g.call("POST", "/lb/servers/tf", {"enabled": False})
+    store.write(g.nc.UP, {"model": TF27, "image": IMAGE_ID, **small}, now=4.0)
+    status, body = _switch(g)
+    assert (status, body["error"].get("overridable"), store.read()["state"]) == (409, True, g.nc.UP), body
+    assert _switch(g, anyway=True)[0] == 202
+
+
+def test_what_would_refuse_the_version_is_said_before_the_server_is_unloaded(versioned, monkeypatch):
+    from vllm_lb.load_balancers import Window, model_key
+    g = versioned
+    store = _up(g, max_model_len=65536)
+    assert g.call("POST", "/lb/servers/tf/attach", {"load_balancer": "chat"})[0] == 200
+    g.proxy.window_records.replace({("chat", model_key(TF27_UNC)): Window(131072, "other", how="operator", at=1.0)})
+    status, body = _switch(g)
+    assert (status, body["error"]["type"]) == (409, "context_window_fixed"), body
+    g.proxy.window_records.replace({})
+    monkeypatch.setattr(g.proxy.servers_api, "image_id", lambda server: (None, "no image"))
+    assert _switch(g)[1]["error"]["type"] == "image_missing"
+    assert store.read()["state"] == g.nc.UP and _switching(g) is None, "still up, nothing begun"
+
+
+def test_a_server_started_anyway_comes_back_anyway(versioned, monkeypatch):
+    g, api = versioned, versioned.proxy.servers_api
+    store = _up(g)
+    monkeypatch.setattr(g.proxy, "_start_memory", lambda *a: "node-1 has 10 GiB free")
+    status, body = _switch(g)
+    assert (status, body["error"]["type"], body["error"]["overridable"]) == (409, "box_memory_short", True), body
+    assert store.read()["state"] == g.nc.UP
+    assert _switch(g, anyway=True)[0] == 202
+    g.off("tf")
+    t = api.clock()
+    api.tick(t)
+    assert store.read()["state"] == g.nc.DOWN and "10 GiB" in _switching(g)["waiting"], "the freed memory first"
+    api.tick(t + 31)
+    assert store.read()["state"] == g.nc.UP and _switching(g) is None
+
+
+def test_a_box_not_contacted_yet_is_waited_for(versioned):
+    g, api = versioned, versioned.proxy.servers_api
+    store = _up(g)
+    assert _switch(g)[0] == 202
+    g.off("tf")
+    g.box_ready["node-1"] = "its first contact is pending"
+    t = api.clock()
+    for dt in (0, 500, 1000):
+        api.tick(t + dt)
+    assert (_switching(g)["error"], store.read()["state"]) == ("", g.nc.DOWN)
+    assert "first contact" in _switching(g)["waiting"]
+    g.box_ready["node-1"] = ""
+    api.tick(t + 1001)
+    assert store.read()["state"] == g.nc.UP and _switching(g) is None
+
+
+@pytest.mark.parametrize("how", ["crash", "disk full", "the operator's Start"])
+def test_a_switch_cut_between_its_two_files_is_mended(versioned, monkeypatch, how):
+    g, api = versioned, versioned.proxy.servers_api
+    store = _up(g, max_num_seqs=2)
+    assert _switch(g)[0] == 202
+    g.off("tf")
+    write = g.nc.IntentStore.write
+
+    class Crash(BaseException):
+        pass
+
+    def broken(self, *a, **k):
+        raise Crash() if how == "crash" else OSError("disk full")
+    monkeypatch.setattr(g.nc.IntentStore, "write", broken)
+    if how == "crash":
+        with pytest.raises(Crash):
+            api.tick()
+    else:
+        api.tick()
+        assert (_switching(g)["error"], _switching(g)["waiting"]) == ("", "disk full")
+    monkeypatch.setattr(g.nc.IntentStore, "write", write)
+    assert (g.fleet()["servers"]["tf"]["recipe"], store.read()["launch"]["model"]) == (TF27_UNC, TF27)
+    g.off("tf")
+    if how == "the operator's Start":
+        assert g.call("POST", "/lb/servers/tf", {"enabled": True})[0] == 200
+    else:
+        api.tick()
+    wish = store.read()
+    assert (wish["state"], wish["launch"]["model"], wish["launch"]["max_num_seqs"]) == (g.nc.UP, TF27_UNC, 2)
+    assert _switching(g) is None
+
+
+def test_a_server_being_switched_keeps_its_box(versioned):
+    g = versioned
+    _up(g)
+    assert _switch(g)[0] == 202
+    g.off("tf")
+    assert g.run.holding("tf"), "off, and coming back: nothing else takes the room"
+    g.call("POST", "/lb/servers/tf", {"enabled": False})
+    assert not g.run.holding("tf")
+
+
+def test_a_switch_under_way_can_be_turned_round(versioned):
+    g, api = versioned, versioned.proxy.servers_api
+    store = _up(g, max_num_seqs=2)
+    assert _switch(g)[0] == 202
+    assert _switch(g)[1]["error"]["type"] == "version_switching"
+    assert g.call("POST", "/lb/servers/tf/version", {"model": TF27})[1]["error"]["type"] == "version_switching"
+    assert _switch(g, TF27)[0] == 202
+    g.off("tf")
+    api.tick()
+    wish = store.read()
+    assert (g.fleet()["servers"]["tf"]["recipe"], wish["state"], wish["launch"]["model"]) == (TF27, g.nc.UP, TF27)
+    assert wish["launch"]["max_num_seqs"] == 2 and _switching(g) is None
+
+
+def test_turned_round_while_it_unloads_its_room_is_judged_at_the_start(versioned, monkeypatch):
+    g = versioned
+    _up(g)
+    assert _switch(g)[0] == 202
+    g.hub.set_cluster({**g.hub.cluster_views["tf"], "state": "unloading"}, "tf")
+    monkeypatch.setattr(g.proxy, "_start_memory", lambda *a: "node-1 has 10 GiB free")
+    assert _switch(g, TF27)[0] == 202, "its own memory, still counted as used"
+
+
+def test_a_remove_asked_while_the_switch_is_carried_on_wins(versioned, monkeypatch):
+    g, api = versioned, versioned.proxy.servers_api
+    store = _up(g)
+    assert _switch(g)[0] == 202
+    g.off("tf")
+    switching, asked = api.switching, []
+
+    def reads(name):
+        s = switching(name)
+        if name == "tf" and not asked:
+            asked.append(g.call("DELETE", "/lb/servers/tf")[0])
+        return s
+    monkeypatch.setattr(api, "switching", reads)
+    api.tick()
+    assert asked == [202] and api.pending("tf") is not None and store.read()["state"] == g.nc.DOWN
+
+
+def test_a_switch_file_missing_a_key_is_said_and_the_tick_goes_on(versioned):
+    import json
+    import os
+    g = versioned
+    _up(g)
+    with open(os.path.join(os.path.dirname(g.state), "switching.json"), "w") as f:
+        json.dump({"model": TF27_UNC, "step": "unload"}, f)
+    g.proxy.servers_api.tick()
+    assert "not a version switch" in _switching(g)["error"]
+
+
 @pytest.mark.parametrize("server, model, kind", [
     ("tf", "qwen3.8-27b-nvidia-nvfp4", "not_a_version"), ("tf", TF27, "version_unchanged"),
     ("pair", TF27, "server_has_no_recipe")])
