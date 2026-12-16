@@ -75,3 +75,13 @@ def broker_db(monkeypatch):
     yield path
     db.close_pool()
     _cfg.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_version_bases():
+    """Each test reads the recipe versions of ITS library (load_balancers.model_key caches them for VERSIONS_TTL_S):
+    a test that adds a version must not meet the map an earlier test on the same worker cached."""
+    from vllm_lb import load_balancers
+    load_balancers._BASES["at"] = None
+    yield
+    load_balancers._BASES["at"] = None

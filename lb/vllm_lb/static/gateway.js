@@ -4883,7 +4883,7 @@ function paint(el, html) {
 
 /** What a node IS across two drawings: its tag and the control it is. Two buttons are the same one only when they do
  *  the same thing to the same thing — a press begun on one never lands on another. */
-const PATCH_KEYS = ['id', 'data-bg', 'data-v', 'data-m', 'data-k', 'data-lb', 'data-box', 'data-act', 'data-server', 'data-w', 'data-bg-fold'];
+const PATCH_KEYS = ['id', 'data-bg', 'data-v', 'data-m', 'data-k', 'data-lb', 'data-box', 'data-act', 'data-server', 'data-w', 'data-bg-fold', 'data-bg-move'];
 const patchSame = (a, b) => a.nodeType === b.nodeType && a.nodeName === b.nodeName
   && (a.nodeType !== 1 || PATCH_KEYS.every((k) => a.getAttribute(k) === b.getAttribute(k)));
 const patchKeyed = (n) => n.nodeType === 1 && PATCH_KEYS.some((k) => n.hasAttribute(k));
@@ -5800,16 +5800,16 @@ function gridCellHead(s, row, box, heads) {
 
 /** One cell of the grid with no engine up in it (`gridCellHead` null): the board's cell — its state and Start / Stop,
  *  a "+" that runs the row's recipe here, or nothing with its reason on hover. An engine's cell is `paintEngines`'. */
-function gridCellHtml(s, row, box, h) {
+function gridCellHtml(s, row, box, h, bar) {
   const B = typeof fbState !== 'undefined' ? fbState.B : null;
   if (!B || typeof bgCell !== 'function') return '';
   const cell = bgCell(B, row, box);
-  const top = typeof bgCellTop === 'function' ? bgCellTop(B, row, box, h) : '';
+  const top = typeof bgCellTop === 'function' ? bgCellTop(B, row, box, h, bar) : (bar || '');
   if (cell.kind === 'server') return top + (gridLoadingHtml(s, cell.server, B) || bgServerPill(B, cell.server, gridSetupHtml(s, cell.server, B), cell.takes, cell.other));
   if (cell.kind === 'plus') return top + bgPlusHtml(cell.recipe, cell.place, box, cell.scale);
   const others = typeof bgOthersHtml === 'function' ? bgOthersHtml(B, row, box) : '';
   if (others) return top;
-  return (h && h.nowhere ? top : '') + `<div class="bg-none" title="${esc(cell.why)}"></div>`;
+  return (h && h.nowhere ? top : (bar || '')) + `<div class="bg-none" title="${esc(cell.why)}"></div>`;
 }
 
 /** THE HEADS THE GRID SHOWS, as `renderMachines` last placed them: each has its requests queue under its card, and
@@ -5921,7 +5921,8 @@ function renderMachines(s) {
   const headed = rowHeads.length > 0;
   // A ROW FOLDS (box_grid.js `bgFolded`): the operator's choice in this browser, else folded while every
   // server of it is stopped
-  const folded = rows.map((r, ri) => (rowHeads[ri] && typeof bgFolded === 'function' ? bgFolded(bgFoldStore.get(r.key), rowHeads[ri]) : false));
+  // ONE ROW OPEN (box_grid.js `bgFolded`): every other row compact, its cells one fixed height
+  const folded = rows.map((r, ri) => (rowHeads[ri] && typeof bgFolded === 'function' ? bgFolded(bgOpenStore.get(), r.key) : false));
   host.classList.toggle('bg-headed', headed);
   const HEADS = '\u0001heads';
   if (headed) {
@@ -5986,7 +5987,9 @@ function renderMachines(s) {
       if (cell.dataset.label !== label) cell.dataset.label = label;
       cell.classList.toggle('bg-folded', folded[ri]);
       const head = gridCellHead(s, r, box, heads);
-      if (head) { placed.push(head); paintEngines(cell, s, [head], typeof bgCellTop === 'function' ? bgCellTop(B, r, box, rowHeads[ri]) : ''); } else paintCell(cell, gridCellHtml(s, r, box, rowHeads[ri]));
+      // THE NARROW BAR (box_grid.js `bgRowBarHtml`): the row's open / move controls, in its first cell
+      const bar = rowHeads[ri] && box === boxes[0] && typeof bgRowBarHtml === 'function' ? bgRowBarHtml(rowHeads[ri], { key: r.key, folded: folded[ri] }, ri, rows.length) : '';
+      if (head) { placed.push(head); paintEngines(cell, s, [head], typeof bgCellTop === 'function' ? bgCellTop(B, r, box, rowHeads[ri], bar) : bar); } else paintCell(cell, gridCellHtml(s, r, box, rowHeads[ri], bar));
     }));
     const spans = heads.filter((b) => boxesOfHead(s, b).length > 1 && boxesOfHead(s, b).every((x) => group.includes(x)));
     placed.push(...spans);

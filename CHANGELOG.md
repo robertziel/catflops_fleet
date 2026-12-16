@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and Inkling 2 Mini Derisked (GB10), each measured at its recipe's settings.
 
 ### Changed
+- **`lb` grid: compact rows, one open at a time, the operator's order.** Every row but the open one is one fixed
+  height (its servers' heads and speed graphs, a switch under way, Start / Retry); a click on it or its chevron opens it
+  and closes the other. Rows stay in the order the operator drags them to (a grip on each head, or its arrow keys; on a
+  narrow page a bar with open / up / down), kept in this browser, never re-sorted by what runs. An engine card's head,
+  figures and notes keep one line each: nothing under them moves while the fleet runs.
 - **`lb`: a stopped server can be renamed** (`POST /lb/servers/<n>/rename {name}`): its entry, load balancer order,
   settings and state move with it. **Inkling's Uncensored weights are its recipe version only**: the old `@uncensored`
   variant of the original is gone, so a Start of the original never runs the Derisked weights by default; a fleet file
