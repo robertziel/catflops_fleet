@@ -10,13 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **One recipe, several versions of a model.** `recipe.yml` takes `version` and `versions` (both required): weights that
   differ only in what was trained into them launch from one recipe, each with its own served name, source, licence and
-  measurement. The grid, its Run recipe dialog and the legacy runner show one recipe with a version switch and the
+  measurement. The grid's Run recipe dialog and the legacy runner show one recipe with a version switch and the
   weights' file name; `POST /lb/servers/<n>/version {model}` switches a stopped one-box server in place, keeping its
   settings. A request for one version never reaches another.
 - **Three uncensored versions beside their originals:** Qwen4 35B-A3B as MLX 4-bit (Radeon 8060S) and as NVFP4 (GB10),
   and Inkling 2 Mini Derisked (GB10), each measured at its recipe's settings.
 
+### Changed
+- **`lb` grid: one row per recipe, its version chosen in the row's head.** The versions of a recipe no longer take a
+  row each. Choosing one changes what the row shows and starts in this browser and sends nothing; a stopped server
+  takes the chosen version when it is started, and another version up on a box is one line in its cell.
+
 ### Fixed
+- **`lb` grid: updated in place.** A figure that moves changes that figure; the buttons beside it stay the same
+  elements, so a click, the keyboard's focus and the hover survive every poll, and a row that moves keeps its cells.
+- **`lb` grid: the only server up has its engine card whichever server is selected.** It drew as a bare line.
 - **`lb/hw_sender`: the NVIDIA grant is part of the container's device policy.** `gpu-nvidia.yml` adds
   `device_cgroup_rules: ["c 195:* rw"]` (the driver's character major) to the container's own device policy; the
   runtime hook alone edits the device cgroup behind systemd's back, and a reload left nvidia-smi failing with

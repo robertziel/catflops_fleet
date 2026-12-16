@@ -222,7 +222,7 @@
 /* NARROW: no column — each model cell's first line is its row's (name · N of M serving · load balancer). A cell with
    nothing in it (its reason only on hover) takes no line. */
 @container fleet (max-width: 719.98px) {
-  .bg-cell[data-label]:not([data-label=""]):not(:has(> .bg-none))::before { content: attr(data-label); display: block;
+  .bg-cell[data-label]:not([data-label=""]):not(:has(> .bg-none:only-child))::before { content: attr(data-label); display: block;
     min-width: 0; padding: .15rem .1rem 0; color: var(--ink-dim); font-size: var(--small); font-weight: 600;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
@@ -265,7 +265,7 @@
   /* a folded row: its cells hold nothing (the head carries its line) */
   .machine-slot > .bg-cell.bg-folded > * { display: none; }
   /* a placeholder or a "+" fills its square */
-  .machine-slot > .bg-cell[data-row]:has(> .bg-none:only-child, > .bg-plus:only-child) { grid-template-rows: 1fr; }
+  .machine-slot > .bg-cell[data-row]:has(> .bg-none:only-child, > .bg-plus:only-child, > .bg-cell-versions:first-child + .bg-plus:last-child, > .bg-cell-versions:first-child + .bg-none:last-child) { grid-template-rows: 1fr; }
 }
 @container fleet (max-width: 719.98px) {
   .machine-slot > .bg-cell[data-row], .machine-slot > .span-engines:not(:empty) { max-height: var(--bg-cell-h); }
@@ -279,10 +279,23 @@
 .bg-win-edit { display: inline-flex; gap: 4px; align-items: center; }
 .bg-win-n { width: 9ch; font: inherit; font-size: 0.85em; padding: 1px 4px; }
 
-/* ONE RECIPE, SEVERAL VERSIONS (2026-12-15): the version beside a row's name, and the switch in the modal and a pill */
-.bg-version { flex: none; padding: 0 .45rem; border: 1px solid var(--line-strong); border-radius: var(--radius-pill);
-  color: var(--ink-dim); font-size: var(--small); }
-.bg-versions { justify-self: start; }
-.bg-versions button { font: inherit; font-size: var(--small); color: inherit; }
+/* ONE RECIPE, SEVERAL VERSIONS: the switch in a row's head and in the modal; a cell's line for another version up there */
+.bg-versions { justify-self: start; max-width: 100%; }
+.bg-versions button { display: inline-flex; align-items: center; gap: .3rem; font: inherit; font-size: var(--small); color: inherit; }
 .bg-versions button[aria-pressed="true"] { color: var(--panel); }
 .bg-list .bg-versions { margin: .35rem 0 .2rem; }
+.bg-head .bg-versions button { padding: 3px 8px; }
+.bg-head-folded > .bg-versions:not(.bg-versions-live) { display: none; }
+.bg-other { display: flex; align-items: center; gap: .45rem; width: 100%; min-height: 30px; padding: .25rem .7rem; text-align: left;
+  border: 1px dashed var(--line-strong); border-radius: var(--radius-ctl); background: transparent; color: var(--ink-dim);
+  font: inherit; font-size: var(--small); cursor: pointer; }
+.bg-other:hover, .bg-other:focus-visible { border-color: var(--accent); color: var(--ink); outline: none; }
+/* A server's state dot in the grid (the runner's own rules are on /legacy only: recipe_runner.css) */
+#lb-backends .rr-dot { flex: none; width: .6rem; height: .6rem; border-radius: 50%; display: inline-block; border: 1.5px solid var(--ink-faint); }
+#lb-backends .rr-dot.rr-ok { background: var(--ok); border-color: var(--ok); }
+#lb-backends .rr-dot.rr-spin, #lb-backends .rr-dot.rr-wait { border-color: var(--warn); border-style: dashed; }
+#lb-backends .rr-dot.rr-bad { background: var(--bad); border-color: var(--bad); }
+/* the left column is gone on a narrow page: the version select is in the row's cells instead, a thumb tall */
+.bg-cell-versions .bg-versions button { min-height: 44px; padding: 4px 14px; }
+@container fleet (min-width: 720px) { .bg-cell-versions { display: none; } }
+@media (max-width: 719.98px), (pointer: coarse) { .bg-list .bg-versions button { min-height: 44px; padding: 4px 14px; } }

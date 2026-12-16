@@ -42,7 +42,7 @@ const window = { addEventListener() {}, innerWidth: 1280, innerHeight: 800, matc
 
 const api = new Function('document', 'window', 'fetch', 'location', 'setInterval', 'setTimeout',
   'getComputedStyle', 'ResizeObserver', 'localStorage', 'navigator',
-  `var selectedCluster = "node-a"; ${src}\n;return { setTimeAxis, columnHeads, renderRequests, renderSaturation, liveRowOf, rqCellHtml, LIVE_HEAD, setGrid: (h) => { gridHeads = h; } };`)(
+  `var selectedCluster = "node-a"; ${src}\n;return { setTimeAxis, columnHeads, engineHeads, renderRequests, renderSaturation, liveRowOf, rqCellHtml, LIVE_HEAD, setGrid: (h) => { gridHeads = h; } };`)(
   document, window, () => new Promise(() => {}), { search: '', href: '' }, () => 0, () => 0,
   () => ({}), undefined, window.localStorage, { userAgent: 'node' });
 // these fixtures' probes are 5 s apart: 90 s of them is 18 columns (gateway.js setTimeAxis)
@@ -71,6 +71,7 @@ const LOADING = view('node-b', 'starting', { loading: { phase: 'loading', passes
 // ── 1. THE COLUMNS: every running or starting server's head, in the run's order, whichever tab is selected ──
 ok(api.columnHeads(status(A, B)).map((b) => b.server).join() === 'node-a,node-b', 'both running');
 ok(api.columnHeads(status(A, LOADING)).map((b) => b.server).join() === 'node-a,node-b', 'a starting one has its column');
+ok(api.engineHeads(status(view('node-a', 'off'), B, { backends: [head('node-a', false), head('node-b')] })).map((b) => b.server).join() === 'node-b', 'the only one up has its card, whichever server is selected');
 ok(api.columnHeads(status(A, view('node-b', 'off'))).map((b) => b.server).join() === 'node-a', 'an off one has none');
 
 // ── 2. ITS OWN QUEUE: each server's rows in its own table, never another's — since 2026-12-05 under its engine card in

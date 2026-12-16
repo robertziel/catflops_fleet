@@ -38,8 +38,9 @@ licence) and its own measurement, because `estimated` must be true of every vers
 everywhere a recipe id is taken: a fleet entry, a Start, the catalog. So a request for the original never reaches
 another version.
 
-The recipe runner shows one row per recipe and a switch between its versions, with the weights' file name
-(`sources.weights.repo` without its publisher). `POST /lb/servers/<n>/version {model}` switches a stopped one-box
+The panel shows one row per recipe. The version is chosen in the row's head, with the weights' file name
+(`sources.weights.repo` without its publisher): choosing changes what the row shows and starts, and sends nothing. A
+stopped server takes the chosen version when it is started; another version up on a box is one line in its cell. `POST /lb/servers/<n>/version {model}` switches a stopped one-box
 server in place: its name, box, port, load balancer and last settings stay, and nothing is started. It is refused when
 the server is not off, or when that version's files are not on its box.
 
