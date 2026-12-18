@@ -331,6 +331,8 @@ table differs from that render.
 | [`glm-5.3-flash-nvfp4`](lb/vllm_lb/library/recipes/glm-5.3-flash-nvfp4/README.md) | GLM-5.3-Flash · MoE NVFP4 | chat | `2x-gb10` · vllm `glm53` · measured |
 | [`inkling-2-mini-tensorfold-nvfp4`](lb/vllm_lb/library/recipes/inkling-2-mini-tensorfold-nvfp4/README.md) | Inkling 2 Mini NVFP4 · TensorFold (one box) · DFlash2<br>Original: `Inkling-2-Mini`<br>Uncensored: `Inkling-2-Mini-Derisked` | chat | `1x-gb10` · tensorfold `inkling2` · measured |
 | [`mai-ui-2b`](lb/vllm_lb/library/recipes/mai-ui-2b/README.md) | MAI-UI 2B · Qwen3-VL BF16 | chat | the fleet file's server entry (`launch.fleet`) |
+| [`nemotron-3.5-decision-8b-nvfp4`](lb/vllm_lb/library/recipes/nemotron-3.5-decision-8b-nvfp4/README.md) | Nemotron 3.5 Decision 8B NVFP4 · vLLM | decision | `1x-gb10` · vllm `nemotron-decision` · measured |
+| [`nemotron-3.5-decision-8b-q8-gguf`](lb/vllm_lb/library/recipes/nemotron-3.5-decision-8b-q8-gguf/README.md) | Nemotron 3.5 Decision 8B Q8_0 · llama.cpp GGUF | decision | `1x-radeon8060s` · llamacpp `vulkan` · measured |
 | [`parakeet-tdt-0.6b-v3`](lb/vllm_lb/library/recipes/parakeet-tdt-0.6b-v3/README.md) | Parakeet TDT 0.6B v3 · NeMo | transcription | the fleet file's server entry (`launch.fleet`) |
 | [`qwen3.8-27b-dflash2`](lb/vllm_lb/library/recipes/qwen3.8-27b-dflash2/README.md) | Qwen3.8 27B · dense NVFP4, BF16 head · DFlash2 | chat | `2x-gb10` · vllm `fleet` · measured |
 | [`qwen3.8-27b-nvfp4`](lb/vllm_lb/library/recipes/qwen3.8-27b-nvfp4/README.md) | Qwen3.8 27B · dense NVFP4 | chat | classic launch, `upstream-0.23` |

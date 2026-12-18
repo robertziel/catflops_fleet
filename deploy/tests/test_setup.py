@@ -479,7 +479,8 @@ class Rendering(unittest.TestCase):
         fleet = miniyaml.parse((self.tmp / "out/lb/fleet/fleet.yml").read_text(), "rendered")
         self.assertEqual(fleet["load_balancers"], {"chat": {
             "task": "chat", "default": True, "names": [], "loose": [["pair", "box-a-classic", "box-b-classic"]],
-            "port": "none"}})
+            "port": "none"}, "decision": {
+            "task": "decision", "default": True, "names": [], "loose": [], "port": "none"}})
         self.assertEqual(fleet["servers"]["pair"]["load_balancer"], "chat")
         self.assertEqual(fleet["servers"]["box-a-classic"], {
             "url": "http://192.0.2.10:8000", "load_balancer": "chat", "control": "broker", "boxes": ["box-a"]})
@@ -509,12 +510,12 @@ class Rendering(unittest.TestCase):
     def test_a_loose_order_is_refuse_or_a_list_of_servers_and_lists_of_servers(self):
         for good in ("refuse", [], ["pair"], [["pair", "box-a-classic", "box-b-classic"]]):
             with self.subTest(good=good):
-                r = _render(self._sheet(lambda d, v=good: d.__setitem__("load_balancer.loose", {"chat": v})),
+                r = _render(self._sheet(lambda d, v=good: d.__setitem__("load_balancer.loose", {"chat": v, "decision": []})),
                             self.tmp / "out", "--check")
                 self.assertNotIn("load_balancer.loose", r.stderr)
         for bad in ("sometimes", [[]], [3], {"pair": 1}):
             with self.subTest(bad=bad):
-                r = _render(self._sheet(lambda d, v=bad: d.__setitem__("load_balancer.loose", {"chat": v})),
+                r = _render(self._sheet(lambda d, v=bad: d.__setitem__("load_balancer.loose", {"chat": v, "decision": []})),
                             self.tmp / "out", "--check")
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn("load_balancer.loose [chat]", r.stderr)

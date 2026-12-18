@@ -998,5 +998,174 @@ class SendCheckpointInProcess(unittest.TestCase):
         self.assertEqual(value, self.mod.BOX_WITH_INPUT)
 
 
+class SomeFilesOfARepository(unittest.TestCase):
+    """`--file <path>` (repeatable): a repository that publishes several checkpoints side by side (one GGUF per quant) is
+    fetched, verified, pushed and stamped one file at a time. The manifest is cut to the named files, the stamp says
+    `only`, and a folder holding the same revision with OTHER files is refused naming both — never said present, never
+    written over. Without `--file` the script is what it was (every other test of this module)."""
+
+    A, B = "model-00001.safetensors", "sub/model-00002.safetensors"
+
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.hub = FakeHub()
+        self.addCleanup(self.hub.close)
+        self.dest = self.tmp / "hub" / "models--org--Model" / "snapshots" / REV
+
+    def fetch(self, *files, dest=None):
+        args = ["fetch", "--repo", "org/Model", "--revision", REV, "--dest", str(dest or self.dest),
+                "--endpoint", self.hub.url]
+        for f in files:
+            args += ["--file", f]
+        return run(args)
+
+    def stamp(self, dest=None) -> dict:
+        return json.loads(((dest or self.dest) / ".verified").read_text())
+
+    def test_only_the_named_files_are_fetched_verified_and_kept_in_the_manifest(self):
+        proc = self.fetch(self.A)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(last_json(proc), {"ok": True, "state": "fetched", "dest": str(self.dest),
+                                           "bytes": len(self.hub.files[self.A])})
+        self.assertEqual({p for p, _ in self.hub.gets}, {self.A}, "no other file is asked of the hub")
+        self.assertEqual(sorted(p.name for p in self.dest.rglob("*") if p.is_file()),
+                         [".hf-manifest.json", ".verified", "model-00001.safetensors"])
+        self.assertEqual([e["path"] for e in json.loads((self.dest / ".hf-manifest.json").read_text())], [self.A],
+                         "the manifest the folder keeps holds the subset")
+        self.assertEqual(self.stamp()["only"], [self.A])
+        self.assertEqual(self.stamp()["files"], 1)
+
+    def test_a_file_the_revision_does_not_hold_is_refused_naming_it_and_nothing_is_written(self):
+        proc = self.fetch(self.A, "nope.gguf")
+        self.assertNotEqual(proc.returncode, 0)
+        error = last_json(proc)["error"]
+        self.assertIn("'nope.gguf'", error)
+        self.assertIn("config.json", error, "and what the revision does hold")
+        self.assertEqual(self.hub.gets, [])
+        self.assertFalse(self.dest.exists())
+
+    def test_a_file_name_that_climbs_out_or_twice_is_refused_before_the_hub_is_asked(self):
+        for names in (["../x"], ["/etc/passwd"], [self.A, self.A], [".verified"]):
+            with self.subTest(names=names):
+                proc = self.fetch(*names)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertEqual(self.hub.gets, [])
+                self.assertFalse(self.dest.exists())
+
+    def test_the_same_files_again_are_present_and_nothing_is_fetched(self):
+        self.assertEqual(self.fetch(self.A, self.B).returncode, 0)
+        self.hub.gets = []
+        proc = self.fetch(self.B, self.A)           # in another order
+        self.assertEqual(last_json(proc)["state"], "present")
+        self.assertEqual(self.hub.gets, [])
+
+    def test_a_folder_holding_other_files_of_the_revision_is_refused_naming_both_and_left_as_it_was(self):
+        self.assertEqual(self.fetch(self.A).returncode, 0)
+        self.hub.gets = []
+        proc = self.fetch(self.B)
+        self.assertNotEqual(proc.returncode, 0)
+        error = last_json(proc)["error"]
+        self.assertIn(f"only {self.A}", error)
+        self.assertIn(f"only {self.B}", error)
+        self.assertEqual(self.hub.gets, [])
+        self.assertEqual(self.stamp()["only"], [self.A], "left as it was")
+
+    def test_a_subset_is_never_taken_for_the_whole_repository_nor_the_whole_for_a_subset(self):
+        self.assertEqual(self.fetch(self.A).returncode, 0)
+        whole = self.fetch()
+        self.assertNotEqual(whole.returncode, 0)
+        self.assertIn("only " + self.A, last_json(whole)["error"])
+        self.assertIn("the whole repository", last_json(whole)["error"])
+        other = self.tmp / "whole"
+        self.assertEqual(self.fetch(dest=other).returncode, 0)
+        proc = self.fetch(self.A, dest=other)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("holds the whole repository", last_json(proc)["error"])
+
+    def test_the_manifest_verb_prints_only_the_named_files(self):
+        args = ["manifest", "--repo", "org/Model", "--revision", REV, "--endpoint", self.hub.url]
+        got = last_json(run([*args, "--file", self.B]))
+        self.assertEqual([e["path"] for e in got["manifest"]], [self.B])
+        self.assertEqual(last_json(run(args))["manifest"], self.hub.manifest(), "without --file: the whole tree")
+        self.assertNotEqual(run([*args, "--file", "nope"]).returncode, 0)
+
+    def test_verify_in_place_judges_and_stamps_the_subset_only(self):
+        self.assertEqual(self.fetch(self.A, self.B).returncode, 0)
+        (self.dest / ".verified").unlink()
+        (self.dest / ".hf-manifest.json").unlink()
+        (self.dest / self.A).unlink()                   # a file outside the subset being verified need not be there
+        args = ["fetch", "--verify-only", "--repo", "org/Model", "--revision", REV, "--dest", str(self.dest),
+                "--manifest", "-", "--file", self.B]
+        proc = run(args, stdin=json.dumps(self.hub.manifest()))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.stamp()["only"], [self.B])
+        self.assertEqual([e["path"] for e in json.loads((self.dest / ".hf-manifest.json").read_text())], [self.B])
+
+
+class SendSomeFiles(unittest.TestCase):
+    """`push` of a subset: the box is sent the subset's manifest and files, stamps `only`, and refuses a folder holding
+    the revision with other files in its own words."""
+
+    A, B = SomeFilesOfARepository.A, SomeFilesOfARepository.B
+
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.hub = FakeHub()
+        self.addCleanup(self.hub.close)
+        self.src = self.tmp / "download" / "snap"
+        proc = run(["fetch", "--repo", "org/Model", "--revision", REV, "--dest", str(self.src), "--endpoint",
+                    self.hub.url, "--file", self.A])
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        self.dest = self.tmp / "store" / "snap"
+        self.ssh = self.tmp / "ssh"
+        self.ssh.mkdir()
+        (self.ssh / "ssh").write_text(FAKE_SSH)
+
+    def push(self, src=None):
+        return run(["push", "--src", str(src or self.src), "--dest", str(self.dest), "--repo", "org/Model",
+                    "--revision", REV, "--", sys.executable, str(self.ssh / "ssh"), "-o", "BatchMode=yes", "--", "box-1"])
+
+    def test_the_box_receives_the_subset_and_is_stamped_only(self):
+        proc = self.push()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(last_json(proc)["state"], "received")
+        self.assertEqual(sorted(p.name for p in self.dest.rglob("*") if p.is_file()),
+                         [".hf-manifest.json", ".verified", "model-00001.safetensors"])
+        self.assertEqual(json.loads((self.dest / ".verified").read_text())["only"], [self.A])
+        calls = [json.loads(ln) for ln in (self.ssh / "ssh-calls.jsonl").read_text().splitlines()]
+        for c in calls:
+            self.assertIn(f"--file {self.A}", c[-1], "the box is told which files, in `held` and in `receive`")
+
+    def test_a_box_holding_the_same_files_answers_present(self):
+        self.assertEqual(self.push().returncode, 0)
+        self.assertEqual(last_json(self.push())["state"], "present")
+
+    def test_a_box_holding_other_files_of_the_revision_is_refused_in_the_boxs_words(self):
+        self.dest.mkdir(parents=True)
+        (self.dest / ".verified").write_text(json.dumps({"repo": "org/Model", "revision": REV, "only": [self.B]}))
+        proc = self.push()
+        self.assertNotEqual(proc.returncode, 0)
+        error = last_json(proc)["error"]
+        self.assertIn(str(self.dest), error)
+        self.assertIn(f"only {self.B}", error)
+        self.assertIn(f"only {self.A}", error)
+
+    def test_a_box_holding_the_whole_repository_is_refused_for_a_subset(self):
+        self.dest.mkdir(parents=True)
+        (self.dest / ".verified").write_text(json.dumps({"repo": "org/Model", "revision": REV}))
+        proc = self.push()
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("the whole repository", last_json(proc)["error"])
+
+    def test_receive_refuses_a_manifest_that_is_not_the_files_asked_for(self):
+        manifest = self.hub.manifest()
+        stream = tar_of([(".hf-manifest.json", json.dumps(manifest).encode())])
+        proc = subprocess.run([sys.executable, "-I", str(SCRIPT), "receive", "--dest", str(self.dest), "--repo",
+                               "org/Model", "--revision", REV, "--file", self.A], input=stream, capture_output=True,
+                              timeout=60)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("not the files asked for", proc.stdout.decode())
+
+
 if __name__ == "__main__":
     unittest.main()

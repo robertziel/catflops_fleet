@@ -254,9 +254,11 @@ class Item:
 
 def model_item(source) -> Item:
     """Checkpoint `source` (catalog.ModelSource) as a models store holds it: at its standard path, its `.verified`
-    naming its repo and revision."""
-    return Item(MODEL, source.hub_path, MappingProxyType({"repo": source.repo, "revision": source.revision}),
-                source.key)
+    naming its repo and revision — and, for a source naming `files`, exactly those (`only`); a whole source expects NO
+    `only`, so a folder fetched for one quant of a repository is never taken for the whole of it, nor for another quant."""
+    return Item(MODEL, source.hub_path, MappingProxyType({
+        "repo": source.repo, "revision": source.revision, "only": list(source.files) if source.files else None}),
+        source.key)
 
 
 def staged_item(rel: str) -> Item:

@@ -1,0 +1,37 @@
+# deploy/standalone/node-engine.llamacpp.yml -- the node runs llama.cpp's server (EDGE_NODE_ENGINE=llamacpp): llama-server
+# on a GGUF checkpoint, the engine of a model no other engine of this fleet runs on its card (a decision model on a Radeon
+# 8060S: SGLang refuses ROCm). The image is the fleet's `launch.image` — the llama.cpp project's published server image
+# (deploy/images/llamacpp), whose ENTRYPOINT is /app/llama-server and whose environment sets LLAMA_ARG_HOST=0.0.0.0 and
+# LLAMA_ARG_PORT=8080. up.sh adds this file when the launch choice's catalog `node_engine` is llamacpp. Never started on
+# its own.
+#
+# It REPLACES node.yml's vLLM entrypoint and command; the port (8000), the checkpoint mount (/models), the limits, the
+# network and the card (node-gpu.<runtime>.yml) are the node's. The server reads the node's values (fleet.py
+# LlamacppEngine.env_lines):
+#   EDGE_NODE_MODEL           the checkpoint FOLDER under /models: it must hold exactly one *.gguf, which is the file
+#                             started — zero or several are refused naming the folder (a launch never picks between files)
+#   EDGE_NODE_SERVED_NAME     --alias: the name its /v1/models lists and a request's `model` names
+#   EDGE_NODE_MAX_NUM_SEQS    --parallel: the seats (slots)
+#   EDGE_NODE_MAX_MODEL_LEN   the window of ONE seat. A decision model reads a whole prompt in ONE batch (bidirectional
+#                             attention: the server never splits it, tools/server/server-context.cpp can_split(), b13418),
+#                             so --batch-size and --ubatch-size are that window, and --ctx-size, the context of ALL
+#                             slots, is the window times the seats. llama.cpp's default --ubatch-size (512) would refuse
+#                             every longer prompt.
+# --gpu-layers all puts every layer on the card (the default `auto` fits to what is free at the start); --metrics turns
+# on /metrics (the `llamacpp:` family, engine_metrics.py). Nothing of vLLM's (memory fraction, chunk, pool, parsers) is read.
+#
+# WHICH CARD: this image's Vulkan backend does not read ROCR_VISIBLE_DEVICES (node-gpu.rocm.yml sets it for ROCm builds): it
+# reads GGML_VK_VISIBLE_DEVICES (ggml-vulkan.cpp), set here from the same EDGE_NODE_GPU. That index is the VULKAN
+# enumeration's, which agrees with the runtime's only where one card is visible — a box with more is to be checked, never assumed.
+# The image's HEALTHCHECK asks :8080 (its own port); the node's port is 8000, so it is restated.
+services:
+  node:
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'd="/models/$$EDGE_NODE_MODEL"; set -- "$$d"/*.gguf; if [ "$$#" -ne 1 ] || [ ! -e "$$1" ]; then echo "llamacpp: $$d holds $$(ls "$$d"/*.gguf 2>/dev/null | wc -l | tr -d " ") *.gguf files, it must hold exactly one" >&2; exit 1; fi; exec nice -n "$$EDGE_NODE_NICE" /app/llama-server --model "$$1" --alias "$$EDGE_NODE_SERVED_NAME" --host 0.0.0.0 --port 8000 --parallel "$$EDGE_NODE_MAX_NUM_SEQS" --batch-size "$$EDGE_NODE_MAX_MODEL_LEN" --ubatch-size "$$EDGE_NODE_MAX_MODEL_LEN" --ctx-size "$$(($$EDGE_NODE_MAX_MODEL_LEN * $$EDGE_NODE_MAX_NUM_SEQS))" --gpu-layers all --metrics'
+    command: []
+    environment:
+      GGML_VK_VISIBLE_DEVICES: "${EDGE_NODE_GPU:?set EDGE_NODE_GPU in the node's env file (an --env-file of this compose)}"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]

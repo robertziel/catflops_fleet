@@ -1,12 +1,16 @@
 """THE PROTOCOLS — which API family a request speaks, and which a server answers (docs/design/load-balancers.md §5).
 
-The gateway is one port for three API families. A request's PATH says which it speaks; a server answers the ones
+The gateway is one port for four API families. A request's PATH says which it speaks; a server answers the ones
 its BUILD implements — a fact, never assumed of an engine: one engine's two builds differ (TensorFold's Python 0.6.6
 serves OpenAI chat only, its native build Anthropic messages too), and an Anthropic turn relayed to a build without
 `/v1/messages` came back as that engine's bare 404.
 
-  the words     `anthropic_messages`, `openai_chat`, `openai_transcriptions` (`PROTOCOLS`), each with its paths
-                (`PATHS`). A path of no protocol (`/v1/completions`, `/v1/embeddings`) is not filtered: nothing
+  the words     `anthropic_messages`, `openai_chat`, `openai_transcriptions`, `systemone` (`PROTOCOLS`), each with
+                its paths (`PATHS`). `systemone` is the decision task's API: POST /v1/systemone, a state and
+                typed questions in, a probability per option out, no text. ONLY that path is stated: the model card also
+                names /v1/decisions, but neither build we run (the vLLM image, llama.cpp) was checked to serve it, so no
+                path is invented for it. The task of a request is read through this table (`task_of_path`), never from a
+                second list of paths. A path of no protocol (`/v1/completions`, `/v1/embeddings`) is not filtered: nothing
                 states who answers it, so it is relayed as it always was.
   the fact      a build of the image matrix states its list with a source (library/images/<engine>.yml
                 `builds.<build>.protocols`, images.py). A one-host server's image is the FLEET's own (its
@@ -37,13 +41,15 @@ from typing import Iterable, Mapping
 ANTHROPIC_MESSAGES = "anthropic_messages"
 OPENAI_CHAT = "openai_chat"
 OPENAI_TRANSCRIPTIONS = "openai_transcriptions"
+SYSTEMONE = "systemone"
 #: protocol → the request paths that speak it.
 PATHS: Mapping[str, tuple[str, ...]] = {
     ANTHROPIC_MESSAGES: ("/v1/messages", "/v1/messages/count_tokens"),
     OPENAI_CHAT: ("/v1/chat/completions",),
     OPENAI_TRANSCRIPTIONS: ("/v1/audio/transcriptions", "/v1/audio/translations"),
+    SYSTEMONE: ("/v1/systemone",),
 }
-PROTOCOLS = (ANTHROPIC_MESSAGES, OPENAI_CHAT, OPENAI_TRANSCRIPTIONS)
+PROTOCOLS = (ANTHROPIC_MESSAGES, OPENAI_CHAT, OPENAI_TRANSCRIPTIONS, SYSTEMONE)
 #: What a server's fleet `translate` may name: the family a request speaks → the family its server is asked in instead
 #: (messages_via_chat.py).
 TRANSLATIONS: Mapping[str, str] = {ANTHROPIC_MESSAGES: OPENAI_CHAT}
@@ -58,7 +64,16 @@ VIA: Mapping[str, tuple[str, str]] = {ANTHROPIC_MESSAGES_VIA_OPENAI_CHAT: (ANTHR
 OF_TASK: Mapping[str, tuple[str, ...]] = {
     "chat": (ANTHROPIC_MESSAGES, OPENAI_CHAT),
     "transcription": (OPENAI_TRANSCRIPTIONS,),
+    "decision": (SYSTEMONE,),
 }
+#: The task each protocol belongs to — OF_TASK read the other way (a protocol is one task's, see `read`).
+TASK_OF: Mapping[str, str] = {p: task for task, ps in OF_TASK.items() for p in ps}
+
+
+def task_of_protocol(protocol: str | None) -> str:
+    """The task a request of `protocol` asks of a model; a path of no protocol (/v1/completions, /v1/embeddings: the
+    engine's own routes) is the chat task's, as it always was."""
+    return TASK_OF.get(protocol, "chat") if protocol is not None else "chat"
 
 
 def of_path(path: str) -> str | None:

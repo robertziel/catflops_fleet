@@ -68,7 +68,9 @@ const FB_GAP = 6;
 const FB_HOT = 0.85;
 
 /** A task's words for people; a task this table does not know is shown as the API names it. */
-const FB_TASKS = { chat: 'Chat', transcription: 'Speech-to-text' };
+const FB_TASKS = { chat: 'Chat', transcription: 'Speech-to-text', decision: 'Decisions' };
+/** What a seat of a task holds, for people ("At once"): a task this table does not know is counted as chats. */
+const FB_SEAT_WORDS = { chat: 'chats', transcription: 'transcriptions', decision: 'decisions' };
 const fbTask = (t) => (t == null ? 'no task stated' : FB_TASKS[t] || String(t));
 /** The server states, by what the pill shows (the cluster loop's states, cluster_loop.py; a broker server is
  *  serving / idle). A state none of these lists is shown in its own word, with a neutral mark. */
@@ -811,7 +813,7 @@ function fbPopHtml(B, ui, now) {
     h += `<button class="fb-btn" type="button" data-act="charts" data-id="${sid}">Charts &amp; settings</button></div>`;
     h += `<details><summary>More</summary><dl>
       ${s.can_stop ? `<dt>Name</dt><dd><input type="text" value="${fbEsc(fbName(s))}" data-act="label" data-id="${sid}" aria-label="Name of ${fbEsc(fbName(s))} on the board"></dd>` : ''}
-      <dt>At once</dt><dd>${s.seats ? `${s.seats} ${s.task === 'transcription' ? 'transcriptions' : 'chats'}` : 'not stated yet'}</dd>
+      <dt>At once</dt><dd>${s.seats ? `${s.seats} ${FB_SEAT_WORDS[s.task] || 'chats'}` : 'not stated yet'}</dd>
       <dt>Uses</dt><dd>${fbEsc(mem)}</dd></dl></details>`;
     return h;
   }

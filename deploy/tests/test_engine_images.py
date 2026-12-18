@@ -26,7 +26,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 IMAGES = REPO / "deploy" / "images"
 BUILD = IMAGES / "build.sh"
-ENGINES = ("vllm", "sglang", "tensorfold")
+ENGINES = ("vllm", "sglang", "tensorfold", "llamacpp")
 ACCELERATORS = {p.stem for p in (REPO / "lb/vllm_lb/hardware/accelerators").glob("*.yml")}
 #: Pin keys the build reads itself; every other key is handed to `docker build` as a --build-arg.
 NOT_BUILD_ARGS = ("PLATFORM", "TARGET", "BASE_ID", "BASE_DIGEST")
@@ -65,6 +65,14 @@ PINS = {
         "PLATFORM": "linux/arm64", "TARGET": "glm53",
         "BASE": "ghcr.io/tonyd2wild/vllm-glm53-flash@sha256:"
                 "4def0ef644cb2e9814136dcffd5e385e21bc594f48f3b292234051904abe85a6"},
+    ("vllm", "nemotron-decision", "nvidia-sm121"): {
+        "PLATFORM": "linux/arm64", "TARGET": "nemotron-decision",
+        # NVIDIA's published image of the decision model, its arm64 manifest read from the registry 2026-12-17.
+        "BASE": "vllm/vllm-openai@sha256:8e173ec0c0918def2fd7d651d5ab4cf5c19ed1c3c560acf3b9e23205963a6fb0"},
+    ("llamacpp", "vulkan", "amd-gfx1151"): {
+        "PLATFORM": "linux/amd64", "TARGET": "vulkan",
+        # the llama.cpp project's published server image, Vulkan backend: its amd64 manifest digest
+        "BASE": "ghcr.io/ggml-org/llama.cpp@sha256:aa9bb642627dd3afbfff215b13627ade7c9105092060af635fc47fe0aa965ad6"},
     ("vllm", "deepseek-v4-b12x", "nvidia-sm121"): {
         "PLATFORM": "linux/arm64", "TARGET": "deepseek-v4-b12x",
         "BASE": "eugr/spark-vllm-b12x@sha256:03a956544e9f9b4b7ba91690469fbe7848bdbef29a7d2e0f5788368467bb3595"},
@@ -623,8 +631,14 @@ class VllmStages(unittest.TestCase):
             "/usr/local/lib/python3.12/dist-packages/vllm/models/deepseek_v4/quant_config.py",
             "LABEL lb.io_uring=1"])
 
+    def test_nemotron_decision_is_the_published_image_with_its_compile_bounded(self):
+        """Its first start compiles FlashInfer kernels (359 s of the 388 s start, 2026-12-17): unbounded, the build
+        runs about 20 jobs in parallel, which drained a GB10's 121 GB for another team. MAX_JOBS=3 held the box's
+        available memory above 87 GiB through the start and the first benchmark runs."""
+        self.assertEqual(self.S["nemotron-decision"], ["FROM ${BASE} AS nemotron-decision", "ENV MAX_JOBS=3"])
+
     def test_the_pair_stages_run_nothing_so_an_amd64_host_builds_them_for_arm64(self):
-        for name in ("glm53", "deepseek-v4-b12x"):
+        for name in ("glm53", "deepseek-v4-b12x", "nemotron-decision"):
             self.assertFalse([ln for ln in self.S[name] if ln.startswith("RUN ")], name)
 
     def test_priority_is_the_node_image_patched_and_gated(self):

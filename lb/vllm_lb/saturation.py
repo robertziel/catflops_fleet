@@ -96,7 +96,7 @@ def rates_mean(engine: str | None, modeled: bool = False, flops_modeled: bool = 
 
 
 #: How each engine is written where an operator reads it.
-ENGINE_NAMES = {"vllm": "vLLM", "sglang": "SGLang", "tensorfold": "TensorFold"}
+ENGINE_NAMES = {"vllm": "vLLM", "sglang": "SGLang", "tensorfold": "TensorFold", "llamacpp": "llama.cpp"}
 
 #: An SM fill at or above this is "the SMs always have work" — busy, whatever the ceiling turns out
 #: to be. Below it the pair has idle time, and no ceiling can be the binding one.

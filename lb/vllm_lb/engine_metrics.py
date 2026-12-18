@@ -286,6 +286,7 @@ SCRAPE_KEYS: tuple[tuple[str, str], ...] = (
 #: (fleet.ENGINES).
 ENGINE_VLLM, ENGINE_SGLANG, ENGINE_TRANSCRIPTION = "vllm", "sglang", "faster-whisper"
 ENGINE_TENSORFOLD = "tensorfold"
+ENGINE_LLAMACPP = "llamacpp"
 
 
 def _word(kind: str, raw: str):
@@ -895,6 +896,67 @@ def parse_transcription_metrics(text: str) -> dict:
     return out
 
 
+# ──────────────────────────────── llama.cpp ────────────────────────────────
+#
+# llama.cpp's server (`llama-server --metrics`) writes the `llamacpp:*` family (tools/server/server-task.cpp
+# `to_metrics`): every sample `llamacpp:<name>` with its HELP and TYPE lines, whole numbers printed in full.
+# tests/fixtures/llamacpp-metrics-b13409-vulkan-2026-12-17.txt is a real scrape of a b13409 Vulkan server under load
+# (one decision request in a slot): 25 names, the same as the source's metric list.
+#
+# WHAT IT HAS AND WHAT IT HAS NOT. `requests_processing` is the slots in use and `requests_deferred` the tasks waiting for
+# a slot. `prompt_tokens_total` counts prompt tokens processed EXCLUDING the cached ones (`prompt_tokens_cached_total` is
+# the reused ones, a key this vocabulary does not carry), `tokens_predicted_total` the generated ones (0 on a decision
+# model). The server counts NO FINISHED REQUESTS — no `requests_total`, no success counter — so `requests_finished_total`
+# is null here, never a derived number: a decision card draws "requests" as "—" with that reason on this engine.
+
+#: Exposed name -> canonical key.
+LLAMACPP_FAMILIES = {
+    "llamacpp:requests_processing": "running",
+    "llamacpp:requests_deferred": "waiting",
+    "llamacpp:prompt_tokens_total": "prompt_tokens_total",
+    "llamacpp:tokens_predicted_total": "gen_tokens_total",
+}
+_LLAMACPP_KEYS = {*LLAMACPP_FAMILIES.values(), "engine"}
+#: Every other canonical key, null off a llama.cpp scrape — and why. A finished-request counter is the one that matters.
+LLAMACPP_UNAVAILABLE = {
+    **dict.fromkeys((k for k, _ in SCRAPE_KEYS if k not in _LLAMACPP_KEYS),
+                    "llama.cpp's server writes no family the gateway reads as this figure (its /metrics: llamacpp:* "
+                    "slots, deferred tasks, prompt and generated tokens and seconds, decode calls)"),
+    "requests_finished_total": "llama.cpp's server counts no finished requests: no counter of them in its /metrics",
+}
+
+
+def parse_llamacpp_metrics(text: str) -> dict:
+    """One scrape of llama.cpp's `/metrics` as the canonical scrape — the others' discipline: a family it does not expose
+    is None, one unreadable line costs its own key."""
+    kinds = dict(SCRAPE_KEYS)
+    totals: dict[str, float] = {}
+    bad: set[str] = set()
+    for line in text.splitlines():
+        sample = _sample(line)
+        if sample is None:
+            continue
+        name, _labels_, raw = sample
+        key = LLAMACPP_FAMILIES.get(name)
+        if key is None:
+            continue
+        try:
+            value = float(raw)
+        except ValueError:
+            bad.add(key)
+            continue
+        if not math.isfinite(value) or value < 0:
+            bad.add(key)
+            continue
+        totals[key] = totals.get(key, 0.0) + value
+    out = {key: None for key, _ in SCRAPE_KEYS}
+    for key, value in totals.items():
+        if key not in bad:
+            out[key] = int(value) if kinds[key] == _COUNT else value
+    out["engine"] = ENGINE_LLAMACPP if totals or bad else None
+    return out
+
+
 # ──────────────────────────────── TensorFold ────────────────────────────────
 #
 # TensorFold (the pair's third engine, 2026-10-29) writes `tensorfold:*` — read in its own source, not a capture: the
@@ -1207,8 +1269,14 @@ VOCABULARIES: tuple[tuple[str, str, object], ...] = (
     ("sglang:", ENGINE_SGLANG, parse_sglang_metrics),
     ("transcription_", ENGINE_TRANSCRIPTION, parse_transcription_metrics),
     ("tensorfold:", ENGINE_TENSORFOLD, parse_tensorfold_metrics),
+    ("llamacpp:", ENGINE_LLAMACPP, parse_llamacpp_metrics),
     ("vllm:", ENGINE_VLLM, parse_vllm_metrics),
 )
+#: THE TASKS EACH ENGINE'S SERVER ANSWERS (catalog.TASKS), the first being what its scrape alone says (stats_check): vLLM
+#: serves a chat model, or a decision one (POST /v1/systemone; the same `vllm:` family either way — only the server's
+#: task, never the scrape, says which), SGLang and TensorFold chat, the transcription service speech.
+ENGINE_TASKS = {ENGINE_VLLM: ("chat", "decision"), ENGINE_SGLANG: ("chat",), ENGINE_TENSORFOLD: ("chat",),
+                ENGINE_TRANSCRIPTION: ("transcription",), ENGINE_LLAMACPP: ("decision",)}
 #: The engines that serve chat completions — what a swarm can talk to. The transcription service speaks a
 #: vocabulary of its own and is a resident engine, but not a model a deep-research session can use.
 CHAT_ENGINES = frozenset({ENGINE_VLLM, ENGINE_SGLANG, ENGINE_TENSORFOLD})

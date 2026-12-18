@@ -620,6 +620,17 @@ def _published_files():
                 yield p
 
 
+def _path_hits(files, root: Path) -> dict[str, list[str]]:
+    """The deployment words in each file's PATH (every directory and the file name), by repository-relative path."""
+    out = {}
+    for p in files:
+        rel = str(p.relative_to(root))
+        words = _deployment_words(rel.replace("/", " "))
+        if words:
+            out[rel] = sorted(words)
+    return out
+
+
 def _read(p: Path) -> str | None:
     """The file's text as it SHIPS: a private section under PRIVATE_MARKER is cut, as the release recipe cuts it."""
     try:
@@ -679,6 +690,29 @@ class PublishedTreeNamesNoDeployment(unittest.TestCase):
             if words:
                 hits[str(p.relative_to(REPO))] = sorted(words)
         self.assertFalse(hits, f"a deployment's own words are committed in: {hits}")
+
+    def test_no_path_names_a_box_host_edge_or_sibling_of_one_deployment(self):
+        """A FOLDER OR FILE NAME ships too: a benchmark's set-aside folder was named for the host it ran on, and the
+        content scan above never reads a path. Every directory and file name of the published tree (docs/ included)
+        is read as the content is, against the same list."""
+        hits = _path_hits(_published_files(), REPO)
+        self.assertFalse(hits, f"a deployment's own words are in a path: {hits}")
+
+    def test_the_path_guard_bites_a_planted_name_and_the_content_guard_a_planted_line(self):
+        word = _WORD_LIST["canary"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "docs" / "benchmarks" / "decision-8b" / "raw" / "set-aside" / f"{word}-overlap-ci"
+            folder.mkdir(parents=True)
+            named = folder / "run.jsonl"
+            named.write_text('{"ok": 1}\n', encoding="utf-8")
+            plain = root / "docs" / "benchmarks" / "decision-8b" / "README.md"
+            plain.write_text(f"measured on {word} twice\n", encoding="utf-8")
+            clean = root / "docs" / "benchmarks" / "decision-8b" / "overlapped-a-test-run.md"
+            clean.write_text("nothing\n", encoding="utf-8")
+            self.assertEqual(_path_hits([named, plain, clean], root),
+                             {"docs/benchmarks/decision-8b/raw/set-aside/" + f"{word}-overlap-ci/run.jsonl": [word]})
+            self.assertEqual(_deployment_words(plain.read_text(encoding="utf-8")), {word}, "the content scan bites too")
 
     def test_no_file_names_a_board_card_a_private_pr_or_a_review_label(self):
         hits = {str(p.relative_to(REPO)): sorted({m.group(0) for m in FLOW_MARKS.finditer(t)})

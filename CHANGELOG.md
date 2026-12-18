@@ -15,8 +15,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   settings. A request for one version never reaches another.
 - **Three uncensored versions beside their originals:** Qwen4 35B-A3B as MLX 4-bit (Radeon 8060S) and as NVFP4 (GB10),
   and Inkling 2 Mini Derisked (GB10), each measured at its recipe's settings.
+- **`lb`: a model source may name `files`** (`library/models.json` `sources.<role>.files`), for a repository that publishes
+  several checkpoints side by side (one GGUF per quant). `fetch-checkpoint --file <path>` (repeatable) fetches, verifies,
+  pushes and stamps only those; the stamp says `only`, and a folder of the same revision with other files is refused naming
+  both. Without `files` nothing changes.
+- **`lb`: a third task, `decision`** — a model that answers `POST /v1/systemone` (a state and typed questions in, a
+  probability per option out, no text). A load balancer of task `decision` relays it to a server whose model's task is
+  decision and to no chat model; a chat request never reaches such a server, and a chat model named on `/v1/systemone` is a
+  400 `task_not_served`. `X-Priority` is the body's `priority` on vLLM. Its card shows the queue, prompt tokens a second
+  and requests a minute; `stats_check --task decision` holds a server to `running`, `waiting`, `prompt_tokens_total`.
+  New recipe `nemotron-3.5-decision-8b-nvfp4` (vLLM on one GB10, image build `nemotron-decision`): 4 seats, engine
+  memory 20.4 GiB measured.
+- **`lb`: llama.cpp, a node engine** (`llamacpp`, build `vulkan`): `llama-server` on one GGUF file (checkpoint format
+  `gguf`), with its `llamacpp:` metrics vocabulary and its own compose (`node-engine.llamacpp.yml`: the window of one seat is
+  the batch, the context is the seats' sum). New recipe `nemotron-3.5-decision-8b-q8-gguf` (one Radeon 8060S): only the
+  model's one Q8_0 file is fetched (`quant_format` `q8_0`, read from the file by `model_facts`); window 16,384 and ONE seat (llama.cpp fills each batch from slot 0 upwards, so more seats did not raise the decisions per second and made the later ones wait; the gateway queues in front of the seat), engine memory 16.4 GiB measured.
 
 ### Changed
+- **`lb`: a `priority` in a request's own body is refused (400 `invalid_priority`) where the chosen engine would drop
+  that value**, as the `X-Priority` header already was: an integer to TensorFold (it reads only "background", which still
+  passes), any value to llama.cpp's decision endpoint. Before, TensorFold dropped an integer silently.
+- **`lb`: a vLLM decision server is fitted by one measured engine memory** (the model has no KV cache: no pool, blocks or
+  pinned pool to size; `--gpu-memory-utilization` only drives vLLM's own start check). **The start reader sees FlashInfer's
+  autotune move**: the `[AutoTuner]: Tuning <op>: n/total` bar is the step's progress (`loading.tuning`), so a start whose
+  first run tunes for six minutes is not read as quiet.
 - **`lb` grid: compact rows, one open at a time, the operator's order.** Every row but the open one is one fixed
   height (its servers' heads and speed graphs, a switch under way, Start / Retry); a click on it or its chevron opens it
   and closes the other. Rows stay in the order the operator drags them to (a grip on each head, or its arrow keys; on a

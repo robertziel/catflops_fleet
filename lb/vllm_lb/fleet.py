@@ -102,6 +102,7 @@ from typing import Any, Mapping
 import sys
 
 from vllm_lb import kv_dtype, protocols, recipes, yamlfile
+from vllm_lb.catalog import DECISION
 from vllm_lb.cluster import KvOffload
 from vllm_lb.kv_engines import kv_cache
 from vllm_lb.kv_scope import IDLE_MIN_MAX
@@ -1117,7 +1118,7 @@ _FIGURES = ("max_model_len", "max_num_seqs", "gpu_memory_utilization")
 _FIXED = ("image", "reasoning_parser", "tool_call_parser")
 #: The launch keys a TASK requires (a chat node's tool parser) — refused on a cluster of any other task, where they would
 #: be flags the engine does not serve with.
-TASK_KEYS = {"chat": ("tool_call_parser",), "transcription": ()}
+TASK_KEYS = {"chat": ("tool_call_parser",), "transcription": (), "decision": ()}
 _DERIVED = ("served_name", "checkpoint")
 #: The launch keys a block may leave out: absent is the ENGINE's own default, which no value of ours stands in for.
 OPTIONAL = (CHUNK, PIN, RAM_TIER, KV_DTYPE, QUEUE, COMPUTE)
@@ -1398,7 +1399,7 @@ def _mfu_patch(w: str, model: ClusterModel, card: HardwareProfile) -> None:
     type must say the patch loads there (`mfu_patch_loads`) — false or not stated, the launch is refused naming the
     fact and its source, never rendered with the patch on (on ROCm it recursed until OOM) nor without it (the FFN would
     silently fall out of the FLOP/s and GB/s)."""
-    quant = model.spec.quant_method
+    quant = mfu_quant(model.spec)
     loads = card.mfu_patch_loads
     if quant in MFU_PATCHED_QUANTS and loads.value is not True:
         raise ValueError(f"{w}: {model.ref}: its quant method {quant} needs the MFU byte-size patch, and a {card.key} "
@@ -1488,8 +1489,11 @@ SETTINGS = {s.key: s for s in (
 )}
 
 #: THE PANEL TILES a task's server publishes, by the panel's group names (static/gateway.js `TILE_GROUPS`).
+#: A DECISION server generates no text, keeps no KV worth showing and streams nothing: its card is the queue, the prompt
+#: tokens it reads a second and the requests it answers a minute (`decision` tiles, static/gateway.js).
 TASK_TILES = {"chat": ("generated", "prefill", "prompt", "queue", "kv", "bandwidth", "compute", "saturation", "swarm"),
-              "transcription": ("speech",)}
+              "transcription": ("speech",),
+              "decision": ("queue", "prompt", "requests")}
 
 
 class NodeEngine:
@@ -1575,6 +1579,22 @@ class NodeEngine:
         return None
 
 
+def _one_batch(w: str, model: ClusterModel, launch: NodeLaunch, chunk_key: str = CHUNK) -> None:
+    """A DECISION MODEL READS ITS WHOLE PROMPT IN ONE BATCH (bidirectional attention: every token attends to every
+    other, so a prompt cut into chunks is a different read): the prefill chunk must be at least the window — vLLM's
+    `--max-num-batched-tokens` is what a pass may take, and a window past it is a prompt the engine cannot read whole.
+    ValueError naming both figures — never a chunk left to the engine's default, which is smaller than the window."""
+    chunk = launch.max_num_batched_tokens
+    if chunk is None:
+        raise ValueError(f"{w}: {model.ref} is a decision model and reads its whole prompt in one batch: name the "
+                         f"prefill budget ({chunk_key}) — at least the window, {launch.max_model_len:,} tokens — never "
+                         f"vLLM's default, which is smaller")
+    if chunk < launch.max_model_len:
+        raise ValueError(f"{w}.{chunk_key} {chunk:,} < the window {launch.max_model_len:,}: {model.ref} is a decision "
+                         f"model and reads its whole prompt in one batch (bidirectional attention), so a prompt past "
+                         f"{chunk:,} tokens could not be read — raise the prefill budget to the window or lower the window")
+
+
 class VllmEngine(NodeEngine):
     """vLLM: sizes its pool as a fraction of the card and its KV in blocks — the fit is `_fit`, its start check first.
     For a transcription model (Whisper, encoder-decoder) it keeps the knobs a speech launch was run with and drops the
@@ -1591,9 +1611,18 @@ class VllmEngine(NodeEngine):
     _requires = ("gpu_memory_utilization",)
     _CHAT = ("model", "max_num_seqs", "max_model_len", "gpu_memory_utilization", CHUNK, PIN, RAM_TIER, KV_DTYPE)
     _SPEECH = ("model", "max_num_seqs", "max_model_len", "gpu_memory_utilization", CHUNK, PIN)
+    #: A DECISION model: its seats, its window, the memory fraction, the prefill chunk and a pinned pool — the
+    #: same knobs a speech launch keeps. No parsers (it generates no text), no KV type and no RAM tier: neither was ever
+    #: started under a decision checkpoint here, so none is offered.
+    _DECISION = ("model", "max_num_seqs", "max_model_len", "gpu_memory_utilization", CHUNK)
 
     def settings(self, task):
-        return tuple(SETTINGS[k] for k in (self._SPEECH if task == "transcription" else self._CHAT))
+        return tuple(SETTINGS[k] for k in {"transcription": self._SPEECH, "decision": self._DECISION}.get(task, self._CHAT))
+
+    def requires(self, task):
+        """Its base, and for a decision model the prefill chunk too: the whole read must fit in one batch (`_one_batch`),
+        so a launch leaving the chunk to vLLM's default — smaller than the window — is never started."""
+        return super().requires(task) | ({CHUNK} if task == DECISION else frozenset())
 
     def env_lines(self, launch):
         chunk = launch.max_num_batched_tokens
@@ -1610,14 +1639,25 @@ class VllmEngine(NodeEngine):
                 f"EDGE_NODE_TOOL_CALL_PARSER={launch.tool_call_parser or ''}"]
 
     def _fit(self, w, model, card, launch, *, box):
+        if model.spec.task == DECISION:
+            # A DECISION MODEL HAS NO KV CACHE ("the model has no KV cache", vLLM 0.35 start log, 2026-12-17): no pool, no
+            # blocks, no per-request KV to size. The fraction only drives vLLM's own start check; the fit is the engine's
+            # one measured memory, as a MeasuredEngine's.
+            _one_batch(w, model, launch)
+            _start_check(w, card, launch.gpu_memory_utilization)
+            return _measured_fit(w, model, card, launch, box=box)
         _fit(w, model, card, launch.gpu_memory_utilization, launch.max_model_len, launch.max_num_batched_tokens,
              launch.kv_cache_memory, box=box)
 
     def pool_gib(self, model, card, launch):
+        if model.spec.task == DECISION:
+            return _measured_gib(model)
         return _pool(launch_fit(model, card, launch.gpu_memory_utilization, launch.max_model_len,
                                 launch.max_num_batched_tokens, launch.kv_cache_memory))
 
     def fit_view(self, model, cluster, overrides):
+        if model.spec.task == DECISION:
+            return _measured_view(model, cluster)
         launch = cluster.launch
         util = overrides.get("gpu_memory_utilization", launch.gpu_memory_utilization)
         length = overrides.get("max_model_len", launch.max_model_len)
@@ -1635,6 +1675,45 @@ class VllmEngine(NodeEngine):
                 "pool_gib": f.pool_gib, "ram_gib": f.ram_gib}
 
 
+def _measured_fit(w, model, card, launch, *, box) -> None:
+    """THE FIT OF AN ENGINE WHOSE MEMORY IS ONE MEASURED FIGURE (catalog `engine_memory`: the whole engine's GPU memory at
+    no more requests than it was measured at) within the card and the box's bound — refused, never scaled, where the
+    catalog measured none. `MeasuredEngine`'s, and vLLM's for a model with no KV cache (a decision model)."""
+    mem = model.spec.engine_memory
+    if mem is None:
+        raise ValueError(f"{w}: {model.ref}: the catalog states no engine_memory (the whole engine's GPU memory, "
+                         f"measured), so its fit on a {card.key} cannot be checked")
+    if launch.max_num_seqs > mem.max_num_seqs:
+        raise ValueError(f"{w}.max_num_seqs {launch.max_num_seqs} > the {mem.max_num_seqs} concurrent requests "
+                         f"{model.ref}'s {mem.gib:g} GiB was measured at ({mem.source[:60]}…): more is not measured")
+    capacity = card.gpu_memory()
+    if capacity.known and mem.gib > capacity.value:
+        raise ValueError(f"{w}: {model.ref}: {mem.gib:g} GiB measured > {capacity.value:g} GiB on {card.key}")
+    problem = card.memory.pool_problem(box, mem.gib)
+    if problem:
+        raise ValueError(f"{w}: {model.ref}: {problem}")
+
+
+def _measured_view(model, cluster) -> dict | None:
+    """The panel's line for a measured engine memory against the box's pool bound (or the card): what it is, said."""
+    mem = model.spec.engine_memory
+    if mem is None:
+        return None
+    box, card = cluster.boxes[0], cluster.serving_cards[0].type
+    bound, _ = card.memory.shared_pool(box)
+    capacity = card.gpu_memory()
+    budget = bound if bound is not None else (capacity.value if capacity.known else None)
+    return {"engine_gib": mem.gib, "measured_seats": mem.max_num_seqs, "budget_gib": budget,
+            "text": f"{mem.gib:g} GiB measured whole engine @ {mem.max_num_seqs} requests"
+                    + (f" {'≤' if mem.gib <= budget else '>'} {budget:g} GiB" if budget is not None else "")}
+
+
+def _measured_gib(model) -> float:
+    if model.spec.engine_memory is None:
+        raise ValueError(f"{model.ref}: the catalog states no engine_memory (the whole engine's GPU memory, measured)")
+    return model.spec.engine_memory.gib
+
+
 class MeasuredEngine(NodeEngine):
     """An engine whose fit is the WHOLE ENGINE'S MEASURED MEMORY (catalog `engine_memory`), at no more requests than it
     was measured at, within the card and the box's bound — refused, never scaled, where the catalog measured none."""
@@ -1642,37 +1721,13 @@ class MeasuredEngine(NodeEngine):
     memory = "the catalog's measured engine_memory"
 
     def _fit(self, w, model, card, launch, *, box):
-        mem = model.spec.engine_memory
-        if mem is None:
-            raise ValueError(f"{w}: {model.ref}: the catalog states no engine_memory (the whole engine's GPU memory, "
-                             f"measured), so its fit on a {card.key} cannot be checked")
-        if launch.max_num_seqs > mem.max_num_seqs:
-            raise ValueError(f"{w}.max_num_seqs {launch.max_num_seqs} > the {mem.max_num_seqs} concurrent requests "
-                             f"{model.ref}'s {mem.gib:g} GiB was measured at ({mem.source[:60]}…): more is not measured")
-        capacity = card.gpu_memory()
-        if capacity.known and mem.gib > capacity.value:
-            raise ValueError(f"{w}: {model.ref}: {mem.gib:g} GiB measured > {capacity.value:g} GiB on {card.key}")
-        problem = card.memory.pool_problem(box, mem.gib)
-        if problem:
-            raise ValueError(f"{w}: {model.ref}: {problem}")
+        _measured_fit(w, model, card, launch, box=box)
 
     def fit_view(self, model, cluster, overrides):
-        """Its measured whole-engine memory against the box's pool bound (or the card) — the line says what it is."""
-        mem = model.spec.engine_memory
-        if mem is None:
-            return None
-        box, card = cluster.boxes[0], cluster.serving_cards[0].type
-        bound, _ = card.memory.shared_pool(box)
-        capacity = card.gpu_memory()
-        budget = bound if bound is not None else (capacity.value if capacity.known else None)
-        return {"engine_gib": mem.gib, "measured_seats": mem.max_num_seqs, "budget_gib": budget,
-                "text": f"{mem.gib:g} GiB measured whole engine @ {mem.max_num_seqs} requests"
-                        + (f" {'≤' if mem.gib <= budget else '>'} {budget:g} GiB" if budget is not None else "")}
+        return _measured_view(model, cluster)
 
     def pool_gib(self, model, card, launch):
-        if model.spec.engine_memory is None:
-            raise ValueError(f"{model.ref}: the catalog states no engine_memory (the whole engine's GPU memory, measured)")
-        return model.spec.engine_memory.gib
+        return _measured_gib(model)
 
 
 class FasterWhisperEngine(MeasuredEngine):
@@ -1724,6 +1779,29 @@ class NemoEngine(FasterWhisperEngine):
     def env_lines(self, launch):
         return [f"EDGE_NODE_MAX_NUM_SEQS={launch.max_num_seqs}",
                 f"EDGE_NODE_MAX_QUEUE={'' if launch.max_queue is None else launch.max_queue}"]
+
+
+class LlamacppEngine(MeasuredEngine):
+    """llama.cpp's server (`llama-server`, a GGUF checkpoint) on one card: the engine of a model no other engine of this
+    fleet runs there (SGLang refuses ROCm; a Radeon 8060S). Here it answers `POST /v1/systemone` for a decision model
+    (a non-causal one: the whole prompt is one batch, so the window is per SLOT and the batch is the window). It reads its
+    seats (`--parallel`) and its window per seat — the server's context is the window times the seats
+    (deploy/standalone/node-engine.llamacpp.yml) — and nothing of vLLM's: no memory fraction, chunk, pool, RAM tier, KV
+    type or parser. It allocates what its model, its context and its batch need, so its fit is the catalog's measured
+    engine memory (`MeasuredEngine`). It reads no integer X-Priority (catalog.ENGINE_DROPS_PRIORITY) and counts no finished
+    request (engine_metrics.LLAMACPP_UNAVAILABLE)."""
+
+    name = "llamacpp"
+    label = "llama.cpp"
+    vocabulary = "llamacpp"
+    whole_file = "engine"
+
+    def settings(self, task):
+        return tuple(SETTINGS[k] for k in ("model", "max_num_seqs", "max_model_len"))
+
+    def env_lines(self, launch):
+        return [f"EDGE_NODE_SERVED_NAME={launch.served_name}", f"EDGE_NODE_MAX_MODEL_LEN={launch.max_model_len}",
+                f"EDGE_NODE_MAX_NUM_SEQS={launch.max_num_seqs}"]
 
 
 class SglangEngine(MeasuredEngine):
@@ -1837,7 +1915,7 @@ class TensorfoldEngine(MeasuredEngine):
 #: engine name (catalog.NODE_ENGINES) → its class.
 ENGINES: Mapping[str, NodeEngine] = MappingProxyType({e.name: e for e in (VllmEngine(), FasterWhisperEngine(),
                                                                          NemoEngine(), SglangEngine(),
-                                                                         TensorfoldEngine())})
+                                                                         TensorfoldEngine(), LlamacppEngine())})
 
 
 def _run_by(launch: NodeLaunch, engine: NodeEngine, task: str) -> NodeLaunch:
@@ -2364,6 +2442,9 @@ def recipe_launch(where: str, recipe, tkey: str, model: ClusterModel
         tool_call_parser=s["tool_call_parser"], model=model.ref, checkpoint=model.checkpoint,
         draft=model.spec.node_draft, vision=model.spec.vision is True, max_queue=_queue(w, s),
         compute_type=_compute(w, s))
+    if task == DECISION and CHUNK in engine.reads(task):
+        # an engine with a prefill budget of its own (vLLM) states it; llama.cpp's is the window itself (its compose)
+        _one_batch(w, model, launch)
     return launch, {model.spec.id: tag}, task, {model.spec.id: tuple(built.protocols.value)}
 
 
@@ -2983,9 +3064,17 @@ def node_env(fleet: Fleet, name: str, overrides: Mapping[str, Any] | None = None
     if not card.type.gpu_runtime.known:
         raise ValueError(f"{fleet.source}: server {name!r} serves on a {card.type.key}, whose type states no "
                          f"gpu_runtime ({card.type.gpu_runtime.source}): no container recipe attaches it")
-    return launch_lines(launch, quant_method=_served_spec(cluster, launch).quant_method,
+    return launch_lines(launch, quant_method=mfu_quant(_served_spec(cluster, launch)),
                         gpu_runtime=card.type.gpu_runtime.value,
                         platform=fleet.boxes[cluster.serving_cards[0].box].platform, gpu=card.index, limits=limits)
+
+
+def mfu_quant(spec) -> str | None:
+    """THE QUANT METHOD THE MFU PATCH IS JUDGED BY, for a catalog row: its own — except a DECISION model's, which gets none.
+    The patch exists for the compute / bandwidth tiles (`TASK_TILES`), and a decision card draws neither; it is also
+    written against the vLLM this project's chat nodes run, never read against the build a decision model needs, so a
+    node that does not need it does not load it (PYTHONPATH replaces the image's own)."""
+    return None if spec.task == DECISION else spec.quant_method
 
 
 def mfu_patched(launch: NodeLaunch, quant_method: str | None) -> bool:

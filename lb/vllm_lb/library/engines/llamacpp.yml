@@ -1,0 +1,6 @@
+# llama.cpp — an ENGINE (vllm_lb/engine_library.py). What it SERVES (checkpoint formats, architectures, quant formats) is
+# each BUILD's, stated with its sources on the build's line in library/images/llamacpp.yml: stating it here is refused.
+# Its BEHAVIOUR is code: fleet.py LlamacppEngine, catalog.py ENGINE_DROPS_PRIORITY, engine_metrics.py
+# parse_llamacpp_metrics, deploy/standalone/node-engine.llamacpp.yml (the command it is launched with).
+name: llama.cpp
+facts: {}

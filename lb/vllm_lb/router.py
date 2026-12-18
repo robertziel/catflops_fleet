@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 
 from vllm_lb import protocols
-from vllm_lb.catalog import CHAT, CLASSIC, CLUSTER_MODE, EFFORT_OFF, ENGINE_DROPS_PRIORITY, TRANSCRIPTION
+from vllm_lb.catalog import CHAT, CLASSIC, CLUSTER_MODE, EFFORT_OFF, ENGINE_DROPS_PRIORITY, ENGINE_PRIORITY_WORDS
 from vllm_lb.config import Config
 from vllm_lb.fleet import routing_servers, variant_refs
 from vllm_lb.images import ImageMissing, build_of
@@ -28,14 +28,11 @@ def _usable(b: Backend, now: float) -> bool:
     return b.live and b.penalty_until <= now
 
 
-#: THE PATHS OF THE TRANSCRIPTION TASK (catalog.TASKS): OpenAI's speech-to-text uploads. Every other inference path is
-#: the chat task's.
-TRANSCRIPTION_PATHS = ("/v1/audio/transcriptions", "/v1/audio/translations")
-
-
 def task_of_path(path: str) -> str:
-    """The task a request to `path` asks of a model: transcription for an audio upload, chat for everything else."""
-    return TRANSCRIPTION if path.split("?", 1)[0] in TRANSCRIPTION_PATHS else CHAT
+    """The task a request to `path` asks of a model, read through the path's protocol (protocols.PATHS, OF_TASK): an
+    audio upload is transcription, POST /v1/systemone is decision, everything else — a chat path, and a path of no
+    protocol (/v1/completions, /v1/embeddings) — is chat. One table, so a new task's paths are stated once."""
+    return protocols.task_of_protocol(protocols.of_path(path))
 
 
 def task_of(b: Backend, cfg: Config) -> str:
@@ -636,9 +633,11 @@ def rewrite_effort(body: dict, backend: Backend, cfg: Config) -> dict:
 PRIORITY_HEADER = "X-Priority"
 #: The paths whose JSON body the engines read `priority` from — their OpenAI request models (vLLM chat_completion/
 #: completion protocol, SGLang openai/protocol.py) and the Anthropic /v1/messages adapter of the fleet's patched images
-#: (deploy/images/vllm/priority/priority.patch; upstream's adapter drops the field). Anything else — an upload,
-#: an embedding — would drop it: refused.
-PRIORITY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/messages")
+#: (deploy/images/vllm/priority/priority.patch; upstream's adapter drops the field), and POST /v1/systemone: vLLM's
+#: decision request carries the same integer `priority`. An engine whose decision server has none (llama.cpp
+#: refuses an unknown field) is in catalog.ENGINE_DROPS_PRIORITY and the header is refused for it. Anything else — an
+#: upload, an embedding — would drop it: refused.
+PRIORITY_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/messages", *protocols.PATHS[protocols.SYSTEMONE])
 _PRIORITY = re.compile(r"-?\d{1,9}")
 
 
@@ -666,6 +665,16 @@ def priority_refusal(engine: str | None) -> str:
     backend is chosen (`proxy.engine_of_backend`), exactly as it refuses a path that would drop it."""
     why = ENGINE_DROPS_PRIORITY.get(engine or "", "")
     return f"{PRIORITY_HEADER} reaches the engine as the body's `priority`, and {why}" if why else ""
+
+
+def body_priority_refusal(engine: str | None, value) -> str:
+    """Why `engine` would DROP the `priority` the caller put in its own body — "" where it reads that value: an engine
+    outside ENGINE_DROPS_PRIORITY reads any, and one inside it reads only the values ENGINE_PRIORITY_WORDS lists for it
+    (TensorFold: "background"; llama.cpp: none). The same 400 as the header's, once the backend is chosen."""
+    why = ENGINE_DROPS_PRIORITY.get(engine or "", "")
+    if not why or (isinstance(value, str) and value in ENGINE_PRIORITY_WORDS.get(engine or "", frozenset())):
+        return ""
+    return f"a body `priority` of {value!r} is dropped by the engine: {why}"
 
 
 #: The page's toggle (the REQUESTS card's square, POST /lb/requests/<id>/priority): one step sooner than a request

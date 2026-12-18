@@ -45,19 +45,23 @@ SERVING_MODES = (CLASSIC, CLUSTER_MODE)
 #: "the two GB10 boxes, TP=2, one engine, reached at :8010" — and the ENGINE is what tp-rank builds a different
 #: command for. One engine runs at a time by construction: a start is one generation of one profile.
 VLLM, SGLANG, TENSORFOLD = "vllm", "sglang", "tensorfold"
+#: llama.cpp: a ONE-HOST node engine only (a GGUF checkpoint, `fleet.LlamacppEngine`) — never a cluster launch, so not in
+#: CLUSTER_ENGINES.
+LLAMACPP = "llamacpp"
 CLUSTER_ENGINES = (VLLM, SGLANG, TENSORFOLD)
 #: A MODEL'S TASK — the OpenAI API family it answers, the LB's routing key (router.task_of_path): `chat`
-#: (/v1/chat/completions, /v1/completions, /v1/messages, …) or `transcription` (/v1/audio/transcriptions,
-#: /v1/audio/translations: a multipart upload, answered with text). Every row states it ({value, source}); a row the
+#: (/v1/chat/completions, /v1/completions, /v1/messages, …), `transcription` (/v1/audio/transcriptions,
+#: /v1/audio/translations: a multipart upload, answered with text) or `decision` (POST /v1/systemone: a JSON state and
+#: typed questions, answered with a probability per option and no text). Every row states it ({value, source}); a row the
 #: LB's own launchers start (a classic or cluster LaunchProfile — tp-rank, broker_parrot's servers) is `chat`: they
 #: run chat engines.
-CHAT, TRANSCRIPTION = "chat", "transcription"
-TASKS = (CHAT, TRANSCRIPTION)
+CHAT, TRANSCRIPTION, DECISION = "chat", "transcription", "decision"
+TASKS = (CHAT, TRANSCRIPTION, DECISION)
 #: THE SERVER A FLEET NODE RUNS a checkpoint on (`node_engine`, a row's — its format decides it: a Hugging Face Whisper
 #: checkpoint is vLLM's, a CTranslate2 one faster-whisper's, a .nemo one nemo's; a row whose launch is SGLang's runs on
 #: SGLang). Each is one class in fleet.py (`ENGINES`): its image, its fit and its node-env. Required on a row a fleet's
 #: one-host node launches (fleet.py `_engine`).
-NODE_ENGINES = (VLLM, "faster-whisper", "nemo", SGLANG, TENSORFOLD)
+NODE_ENGINES = (VLLM, "faster-whisper", "nemo", SGLANG, TENSORFOLD, LLAMACPP)
 #: THE OPERATOR'S KNOBS AN ENGINE DOES NOT TAKE, and why. Each is refused by the switch where it is given and at a
 #: Start that would launch a stored one (`DesiredStore.set`), locked on the page (`refuses` in the profile's view),
 #: and resolved to what the engine really runs (`cluster_exec.resolved_launch`, `memory_estimate.estimate_memory`) —
@@ -98,6 +102,17 @@ ENGINE_REFUSES: dict[str, dict[str, str]] = {
 ENGINE_DROPS_PRIORITY: dict[str, str] = {
     TENSORFOLD: "TensorFold reads a request's `priority` only as the word \"background\" (title and batch jobs after "
                 "the foreground); an integer priority is dropped, so it cannot order this request",
+    # llama.cpp b13418 tools/server/server-decision.cpp: a text decision body takes `state`, `questions`, `model` and `assets`
+    # only; any other field, `priority` among them, is answered "unsupported field for text decisions".
+    LLAMACPP: "llama.cpp's decision endpoint takes no `priority` (it answers any field beyond state, questions, model and "
+              "assets with \"unsupported field for text decisions\"), so it cannot order this request",
+}
+#: WHAT A BODY `priority` MAY BE where the engine is in ENGINE_DROPS_PRIORITY: the values it does read. TensorFold reads the
+#: word "background" (an integer is dropped); llama.cpp's decision endpoint reads none (every other body field it refuses).
+#: An engine missing here reads no body priority at all. router.body_priority_refusal asks this table; no engine branch.
+ENGINE_PRIORITY_WORDS: dict[str, frozenset] = {
+    TENSORFOLD: frozenset({"background"}),
+    LLAMACPP: frozenset(),
 }
 #: THE ENGINES THAT RESERVE THEIR KV POOL ONE WINDOW A SEAT: the pool IS seats x context at the model's bytes a token,
 #: so every seat fits at the context it was started with — no pin is read and no "queues the rest" can be true.
@@ -266,10 +281,15 @@ class ModelSource:
     repo: str
     revision: str
     gated: bool
+    #: THE FILES OF THE REPOSITORY THIS MODEL IS, sorted, or None for all of it. A repository that publishes several
+    #: checkpoints side by side (one GGUF per quant) holds one model per file: the fetch downloads, hashes, pushes and
+    #: stamps only these (lb/cluster/fetch-checkpoint `--file`), and a store folder holding the same revision with other
+    #: files is another checkpoint's, refused — never taken for this one.
+    files: tuple[str, ...] | None = None
 
     @classmethod
     def parse(cls, raw, where: str) -> "ModelSource":
-        _keys(raw, where, required={"hub", "repo", "revision", "gated"})
+        _keys(raw, where, required={"hub", "repo", "revision", "gated"}, optional={"files"})
         if raw["hub"] not in HUBS:
             raise ValueError(f"{where}: hub must be one of {', '.join(HUBS)}, not {raw['hub']!r}")
         if not repo_ok(raw["repo"]):
@@ -278,7 +298,7 @@ class ModelSource:
             raise ValueError(f"{where}: revision must be the full 40-hex lowercase commit, not {raw['revision']!r}")
         if not isinstance(raw["gated"], bool):
             raise ValueError(f"{where}: gated must be true or false, not {raw['gated']!r}")
-        return cls(raw["hub"], raw["repo"], raw["revision"], raw["gated"])
+        return cls(raw["hub"], raw["repo"], raw["revision"], raw["gated"], _files(raw.get("files"), f"{where}.files"))
 
     @property
     def key(self) -> str:
@@ -1793,6 +1813,31 @@ def _keys(obj, where: str, *, required: set, optional: set = frozenset()) -> Non
     missing, unknown = required - set(obj), set(obj) - required - set(optional)
     if missing or unknown:
         raise ValueError(f"{where}: missing {sorted(missing)}, unknown {sorted(unknown)}")
+
+
+#: A path of a repository's tree as the fetch accepts it (lb/cluster/fetch-checkpoint SEGMENT): plain segments.
+_FILE_SEGMENT = re.compile(r"[A-Za-z0-9_.+-]+")
+#: The names the fetch keeps beside a checkpoint's files: never one of the files (fetch-checkpoint RESERVED).
+_FETCH_RESERVED = (".hf-manifest.json", ".verified", ".received.json")
+
+
+def _files(raw, where: str) -> tuple[str, ...] | None:
+    """A source's `files`: absent → None (the whole repository); else a non-empty list of distinct relative paths of plain
+    segments, none a name the fetch writes beside the files — the same rules the fetch holds a manifest path to, said
+    here first so a bad row fails at load and not in a download."""
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or not raw:
+        raise ValueError(f"{where} must be a list of at least one file path (leave it out for the whole repository)")
+    for path in raw:
+        parts = path.split("/") if isinstance(path, str) else []
+        if not parts or not all(_FILE_SEGMENT.fullmatch(p) and p not in (".", "..") for p in parts):
+            raise ValueError(f"{where}: {path!r} is not a relative path of plain segments (letters, digits, _ . + -)")
+        if path in _FETCH_RESERVED:
+            raise ValueError(f"{where}: {path!r} is a name reserved for the fetch's own files")
+    if len(set(raw)) != len(raw):
+        raise ValueError(f"{where} names {next(p for p in raw if raw.count(p) > 1)!r} twice")
+    return tuple(sorted(raw))
 
 
 def _int(value) -> bool:

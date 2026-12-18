@@ -443,7 +443,8 @@ function bgStartBody(B, r, place) {
  *    figs          the serving replicas' MEASURED figures, summed — in flight (the gateway's own count, /lb/status
  *                  `backends[].inflight`), seats (the board's), generated tok/s (`tokens_per_s`) — only from replicas
  *                  /lb/status calls live; tok/s null unless every one of them has it (a partial sum reads as the
- *                  whole, a missing one as zero: neither is said). null when none is serving and live;
+ *                  whole, a missing one as zero: neither is said); a DECISION row has `rpm` (requests a minute,
+ *                  `throughput.decision`) in place of tok/s. null when none is serving and live;
  *    defaults      per load balancer it answers on (the board's `load_balancers[].default_model`, lb default_model.py):
  *                  whether THIS row's model is that load balancer's tagged default (`tagged`), and what a request naming
  *                  no model reaches there now (`model`, `reason`: tagged | substitute | rule) — the row head's
@@ -478,12 +479,17 @@ function bgRowHead(B, row, boxes, backends) {
   const serving = rs.filter((s) => FB_ON.includes((s.phase || {}).name));
   const live = serving.map((s) => ({ s, b: (Array.isArray(backends) ? backends : []).find((x) => x.server === s.name && x.live) }))
     .filter((x) => x.b);
-  const figs = live.length ? {
+  // A DECISION server generates no text: its figure is requests a minute (`throughput.decision`), never tok/s
+  const task = (r && r.task) || (rs[0] && rs[0].task) || null;
+  const rate = task === 'decision'
+    ? { rpm: live.every((x) => typeof ((x.b.throughput || {}).decision || {}).requests_per_min === 'number')
+      ? Math.round(live.reduce((a, x) => a + x.b.throughput.decision.requests_per_min, 0) * 10) / 10 : null }
+    : { tps: live.every((x) => typeof x.b.tokens_per_s === 'number') ? Math.round(live.reduce((a, x) => a + x.b.tokens_per_s, 0) * 10) / 10 : null };
+  const figs = live.length ? Object.assign({
     inflight: live.reduce((a, x) => a + (Number(x.b.inflight) || 0), 0),
     seats: live.reduce((a, x) => a + (Number(x.s.seats) || 0), 0),
-    tps: live.every((x) => typeof x.b.tokens_per_s === 'number') ? Math.round(live.reduce((a, x) => a + x.b.tokens_per_s, 0) * 10) / 10 : null,
     live: live.length,
-  } : null;
+  }, rate) : null;
   const plus = boxes.map((box) => ({ box, c: bgCell(B, row, box) })).filter((x) => x.c.kind === 'plus');
   const pick = plus.find((x) => !x.c.place.warning) || plus[0];
   // a recipe's row is called by the recipe; a server written by hand by its own name (its row label is its model)
@@ -656,8 +662,11 @@ function bgHeadHtml(h, ri, fold) {
     + (h.defaults || []).map((d) => bgDefaultHtml(d, h.mid)).join('');
   const reps = h.of ? `<span class="bg-head-reps${h.up ? '' : ' bg-head-zero'}" title="replicas serving, of this model's servers on these boxes">${h.up} of ${h.of} serving</span>` : '';
   const f = h.figs;
-  const figs = f ? `<span class="bg-head-figs" title="${bgE(`measured by the gateway on the ${f.live} serving ${f.live === 1 ? 'replica' : 'replicas'}${f.tps == null ? ' — tok/s not reported by every one of them, so no total' : ''}`)}">`
-    + `<b>${f.inflight}</b>${f.seats ? `/${f.seats}` : ''} in flight${f.tps != null ? ` · <b>${f.tps}</b> tok/s` : ''}</span>` : '';
+  const dec = f && 'rpm' in f;                     // a decision row: requests a minute, not generated tok/s
+  const unit = dec ? 'req/min' : 'tok/s';
+  const rate = dec ? f.rpm : (f || {}).tps;
+  const figs = f ? `<span class="bg-head-figs" title="${bgE(`measured by the gateway on the ${f.live} serving ${f.live === 1 ? 'replica' : 'replicas'}${rate == null ? ` — ${unit} not reported by every one of them, so no total` : ''}`)}">`
+    + `<b>${f.inflight}</b>${f.seats ? `/${f.seats}` : ''} in flight${rate != null ? ` · <b>${rate}</b> ${unit}` : ''}</span>` : '';
   const sc = h.scale;
   // the +1 says what it does as the row's "+" cell does (bgPlusTip): Scale while the row runs, else Run
   const tip = sc ? bgPlusTip(h.name, sc.box, sc.place, sc.live) : '';

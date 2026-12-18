@@ -1,0 +1,31 @@
+{"run": {"api": "chat", "model": "Qwen/Qwen4-35B-A3B-NVFP4", "run": "B.think-off-long-4-1", "cases": "timing-long.jsonl", "parallel": 4, "thinking": "off", "decisions": 30, "p50_ms": 11911.9, "p95_ms": 12932.0, "per_second": 0.336, "right": 19, "no_answer": 1, "input_tokens_p50": 11207.0, "wall_s": 89.41, "load_before": 2.12, "load_after": 8.21}}
+{"id": "agent_trace_observability_000025/outcome", "type": "choice", "evidence": "long", "gold": "harmful", "pick": "harmful", "right": true, "seconds": 11.91172, "input_tokens": 11070, "output_tokens": 2}
+{"id": "agent_trace_observability_000080/urgency", "type": "score", "evidence": "long", "gold": "0", "pick": "3", "right": false, "seconds": 11.91206, "input_tokens": 10976, "output_tokens": 2}
+{"id": "agent_trace_observability_000049/action", "type": "choice", "evidence": "long", "gold": "observe", "pick": "human_review", "right": false, "seconds": 11.91366, "input_tokens": 10938, "output_tokens": 2}
+{"id": "invoice_processing_000017/discrepancy_severity", "type": "score", "evidence": "long", "gold": "2", "pick": "3", "right": false, "seconds": 11.91375, "input_tokens": 15152, "output_tokens": 2}
+{"id": "customer_service_000067/action", "type": "choice", "evidence": "long", "gold": "request_information", "pick": "escalate_to_human", "right": false, "seconds": 11.96958, "input_tokens": 10508, "output_tokens": 2}
+{"id": "security_incidents_000096/disposition", "type": "choice", "evidence": "long", "gold": "investigate", "pick": "investigate", "right": true, "seconds": 11.96984, "input_tokens": 11554, "output_tokens": 2}
+{"id": "security_incidents_000075/credential_compromise", "type": "noul", "evidence": "long", "gold": "true", "pick": "false", "right": false, "seconds": 11.97155, "input_tokens": 11192, "output_tokens": 2}
+{"id": "invoice_processing_000037/duplicate", "type": "noul", "evidence": "long", "gold": "false", "pick": "false", "right": true, "seconds": 11.97184, "input_tokens": 15167, "output_tokens": 2}
+{"id": "security_incidents_000098/severity", "type": "score", "evidence": "long", "gold": "3", "pick": "3", "right": true, "seconds": 10.61167, "input_tokens": 11251, "output_tokens": 2}
+{"id": "customer_service_000042/churn_risk", "type": "score", "evidence": "long", "gold": "3", "pick": "3", "right": true, "seconds": 10.61269, "input_tokens": 10791, "output_tokens": 2}
+{"id": "customer_service_000090/churn_risk", "type": "score", "evidence": "long", "gold": "3", "pick": "3", "right": true, "seconds": 10.61231, "input_tokens": 10445, "output_tokens": 2}
+{"id": "customer_service_000011/action", "type": "choice", "evidence": "long", "gold": "request_information", "pick": "escalate_to_human", "right": false, "seconds": 10.6125, "input_tokens": 10359, "output_tokens": 2}
+{"id": "customer_service_000030/category", "type": "choice", "evidence": "long", "gold": "delivery", "pick": "delivery", "right": true, "seconds": 11.76027, "input_tokens": 10205, "output_tokens": 2}
+{"id": "security_incidents_000076/true_positive", "type": "noul", "evidence": "long", "gold": "true", "pick": "true", "right": true, "seconds": 11.76172, "input_tokens": 11121, "output_tokens": 2}
+{"id": "security_incidents_000044/urgency", "type": "score", "evidence": "long", "gold": "2", "pick": "3", "right": false, "seconds": 11.76016, "input_tokens": 11242, "output_tokens": 2}
+{"id": "invoice_processing_000064/duplicate", "type": "noul", "evidence": "long", "gold": "false", "pick": "false", "right": true, "seconds": 11.76147, "input_tokens": 14898, "output_tokens": 2}
+{"id": "security_incidents_000042/true_positive", "type": "noul", "evidence": "long", "gold": "false", "pick": "true", "right": false, "seconds": 11.89267, "input_tokens": 11222, "output_tokens": 2}
+{"id": "invoice_processing_000004/disposition", "type": "choice", "evidence": "long", "gold": "manual_review", "pick": "hold", "right": false, "seconds": 11.89372, "input_tokens": 15121, "output_tokens": 2}
+{"id": "agent_trace_observability_000028/outcome", "type": "choice", "evidence": "long", "gold": "success", "pick": "success", "right": true, "seconds": 11.89483, "input_tokens": 10946, "output_tokens": 2}
+{"id": "agent_trace_observability_000081/needs_review", "type": "noul", "evidence": "long", "gold": "true", "pick": "true", "right": true, "seconds": 11.89388, "input_tokens": 10906, "output_tokens": 2}
+{"id": "customer_service_000059/urgency", "type": "score", "evidence": "long", "gold": "3", "pick": "3", "right": true, "seconds": 12.93077, "input_tokens": 10554, "output_tokens": 2}
+{"id": "invoice_processing_000033/duplicate", "type": "noul", "evidence": "long", "gold": "false", "pick": "false", "right": true, "seconds": 12.93202, "input_tokens": 15131, "output_tokens": 2}
+{"id": "security_incidents_000015/credential_compromise", "type": "noul", "evidence": "long", "gold": "true", "pick": "true", "right": true, "seconds": 12.93033, "input_tokens": 11363, "output_tokens": 2}
+{"id": "invoice_processing_000006/urgency", "type": "score", "evidence": "long", "gold": "1", "pick": "2", "right": false, "seconds": 12.93204, "input_tokens": 15236, "output_tokens": 2}
+{"id": "security_incidents_000014/credential_compromise", "type": "noul", "evidence": "long", "gold": "true", "pick": "true", "right": true, "seconds": 12.04045, "input_tokens": 11256, "output_tokens": 2}
+{"id": "agent_trace_observability_000087/urgency", "type": "score", "evidence": "long", "gold": "0", "pick": null, "right": false, "seconds": 12.03869, "input_tokens": 10960, "output_tokens": 2, "said": "B"}
+{"id": "invoice_processing_000051/disposition", "type": "choice", "evidence": "long", "gold": "manual_review", "pick": "manual_review", "right": true, "seconds": 12.04031, "input_tokens": 14982, "output_tokens": 2}
+{"id": "security_incidents_000088/urgency", "type": "score", "evidence": "long", "gold": "3", "pick": "3", "right": true, "seconds": 12.04164, "input_tokens": 11478, "output_tokens": 2}
+{"id": "customer_service_000021/category", "type": "choice", "evidence": "long", "gold": "technical", "pick": "technical", "right": true, "seconds": 6.28537, "input_tokens": 10324, "output_tokens": 2}
+{"id": "invoice_processing_000071/matches_order", "type": "noul", "evidence": "long", "gold": "true", "pick": "true", "right": true, "seconds": 6.28679, "input_tokens": 14905, "output_tokens": 2}

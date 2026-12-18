@@ -3,12 +3,15 @@
 verified copy onto a box's store over ssh; or verify a folder.
 
   fetch-checkpoint fetch --repo <org>/<name> --revision <40 hex> --dest <dir> --endpoint <hub url> [--gated]
-                         [--jobs <n>]
+                         [--jobs <n>] [--file <path>]...
   fetch-checkpoint fetch --verify-only --repo <org>/<name> --revision <40 hex> --dest <dir> --manifest <file|->
-  fetch-checkpoint manifest --repo <org>/<name> --revision <40 hex> --endpoint <hub url> [--gated]
+                         [--file <path>]...
+  fetch-checkpoint manifest --repo <org>/<name> --revision <40 hex> --endpoint <hub url> [--gated] [--file <path>]...
   fetch-checkpoint push --src <dir> --dest <dir on the box> --repo <org>/<name> --revision <40 hex> -- <ssh words>
-  fetch-checkpoint held --dest <dir> --repo <org>/<name> --revision <40 hex> --manifest-sha256 <hex>  (the box's side)
-  fetch-checkpoint receive --dest <dir> --repo <org>/<name> --revision <40 hex>      (the box's side, stdin = tar)
+  fetch-checkpoint held --dest <dir> --repo <org>/<name> --revision <40 hex> --manifest-sha256 <hex> [--file <path>]...
+                                                                                       (the box's side)
+  fetch-checkpoint receive --dest <dir> --repo <org>/<name> --revision <40 hex> [--file <path>]...
+                                                                              (the box's side, stdin = tar)
   fetch-checkpoint verify <dir> [--sizes] [--direct]
 
 WHO RUNS IT. The gateway (vllm_lb/provision.py) when a dropped recipe's model is on no box: `fetch` in the gateway's
@@ -19,6 +22,14 @@ script's bytes first, then a tar stream — to `receive`, run by the box's pytho
 box), which writes them into the head's store, `boxes.<head>.storage.models`.
 The box never reads the gateway's disk: no box needs the download disk mounted. deploy/stage-checkpoint.sh runs the
 same verbs by hand. One fetcher, so the gateway and the operator write the same folder the same way.
+
+SOME FILES OF A REPOSITORY (`--file <path>`, repeatable). A repository that publishes several checkpoints side by side
+(one GGUF per quant) is wanted one file at a time: the revision's manifest is cut down to the named files — a name the
+revision does not hold is refused, never skipped — and everything after works on that subset (download, hash, push, the
+manifest the folder keeps). The folder's `.verified` then carries `"only": [<the paths>]`, so it is never taken for the
+whole repository: a folder stamped for this revision with OTHER files (or a whole one, or a subset where the whole is
+wanted) is refused naming both, in every verb that reads a stamp — never said present, never written over. `push`
+reads the subset from its source's stamp and tells the box's `held` and `receive`. Without `--file` nothing changes.
 
 WHERE. `--dest` is the STANDARD LAYOUT, the Hugging Face cache form `<store>/hub/models--<org>--<name>/snapshots/<rev>`
 (catalog.ModelSource.hub_path): a folder found there under a store is that revision, so a box that sees the same drive
@@ -208,6 +219,42 @@ def files_of(manifest: list) -> list[dict]:
     return out
 
 
+def only_of(names) -> list[str] | None:
+    """`--file` values as the sorted list a stamp carries, or None when none were given (the whole repository). Each is
+    checked as a manifest path is (`files_of`): relative plain segments, never a name this script keeps. A name twice, or
+    an empty list, is refused."""
+    if not names:
+        return None
+    for path in names:
+        parts = path.split("/")
+        if not all(SEGMENT.fullmatch(p) and p not in (".", "..") for p in parts):
+            raise Failed(f"--file {path!r}: not a relative path of plain segments")
+        if path in RESERVED:
+            raise Failed(f"--file {path!r}: a name reserved for this script's own files")
+    if len(set(names)) != len(names):
+        raise Failed(f"--file names a file twice: {sorted(n for n in names if names.count(n) > 1)[0]!r}")
+    return sorted(names)
+
+
+def select(manifest: list, only: list[str] | None) -> list:
+    """The manifest cut down to the files `only` names (None: all of it). A name the revision's tree does not hold is
+    refused naming it and what the tree does hold — a typo or a repository that moved a file is never a silently smaller
+    checkpoint."""
+    if only is None:
+        return manifest
+    held = {e.get("path"): e for e in manifest if isinstance(e, dict) and e.get("type") == "file"}
+    missing = [n for n in only if n not in held]
+    if missing:
+        raise Failed(f"the revision holds no file {missing[0]!r} (it holds {', '.join(sorted(map(str, held))[:12])}"
+                     f"{', …' if len(held) > 12 else ''})")
+    return [held[n] for n in only]
+
+
+def _what(only) -> str:
+    """How a refusal names what a folder holds."""
+    return "the whole repository" if only is None else "only " + ", ".join(only)
+
+
 def fetch_manifest(endpoint: str, repo: str, revision: str, tok: str | None) -> list:
     """The revision's tree, every page (`Link: rel="next"`), recursive. A next page on another scheme or host than the
     endpoint's is refused, never asked with the token (the token is the hub's own)."""
@@ -309,12 +356,13 @@ def _read_manifest(root: str) -> list:
         raise Failed(f"{root}/{MANIFEST} cannot be read: {exc}") from None
 
 
-def _stamp(root: str, repo: str, revision: str, files: list[dict]) -> None:
+def _stamp(root: str, repo: str, revision: str, files: list[dict], only: list[str] | None = None) -> None:
     """`.verified` written and fsynced (a power cut after the rename must not leave an empty stamp, which reads as
     "holds something else" and blocks the store until a hand removes it)."""
     with open(os.path.join(root, VERIFIED), "w", encoding="utf-8") as f:
         json.dump({"repo": repo, "revision": revision, "files": len(files),
-                   "bytes": sum(_size(e) for e in files), "verified_at": int(time.time())}, f)
+                   "bytes": sum(_size(e) for e in files), "verified_at": int(time.time()),
+                   **({"only": only} if only is not None else {})}, f)
         f.flush()
         os.fsync(f.fileno())
     _open_up(root)
@@ -330,8 +378,9 @@ def _into_place(part: str, dest: str) -> None:
         os.close(fd)
 
 
-def stamp_problem(root: str, repo: str, revision: str) -> str:
-    """Why the `.verified` at `root` does not say it holds `repo`@`revision` — "" when it does. A copy is present only
+def stamp_problem(root: str, repo: str, revision: str, only: list[str] | None = None) -> str:
+    """Why the `.verified` at `root` does not say it holds `repo`@`revision` — and exactly `only` of it (None: the whole
+    repository, a stamp with no `only`) — "" when it does. A copy is present only
     when its stamp names what is wanted (the gateway asks the same of a box: vllm_lb/inventory.py `marker_problem`;
     this copy runs on the box, where the package is not)."""
     try:
@@ -344,6 +393,8 @@ def stamp_problem(root: str, repo: str, revision: str) -> str:
     for key, want in (("repo", repo), ("revision", revision)):
         if said.get(key) != want:
             return f"its {VERIFIED} names {key} {str(said.get(key))[:64]!r}, not {want!r}"
+    if said.get("only") != only:
+        return (f"its {VERIFIED} holds {_what(said.get('only'))} of {repo}@{revision[:12]}, and {_what(only)} is wanted")
     return ""
 
 
@@ -450,13 +501,14 @@ def cmd_fetch(a) -> dict:
         if not a.endpoint:
             raise Failed("fetch needs --endpoint <hub url>")
     dest = os.path.expanduser(a.dest)
+    only = only_of(a.file)
     with _one_writer(dest):
-        return _fetch(a, dest, (a.endpoint or "").rstrip("/"))
+        return _fetch(a, dest, (a.endpoint or "").rstrip("/"), only)
 
 
-def _fetch(a, dest: str, endpoint: str) -> dict:
+def _fetch(a, dest: str, endpoint: str, only: list[str] | None) -> dict:
     if os.path.isfile(os.path.join(dest, VERIFIED)):
-        wrong = stamp_problem(dest, a.repo, a.revision)
+        wrong = stamp_problem(dest, a.repo, a.revision, only)
         if wrong:
             raise Failed(f"{dest} holds something else: {wrong} — move it away, then Retry")
         files = files_of(_read_manifest(dest))
@@ -467,21 +519,21 @@ def _fetch(a, dest: str, endpoint: str) -> dict:
     if a.verify_only:
         if not os.path.isdir(dest):
             raise Failed(f"--verify-only: {dest} is not there")
-        manifest = _given_manifest(a.manifest, a.repo, a.revision)
+        manifest = select(_given_manifest(a.manifest, a.repo, a.revision), only)
         files = files_of(manifest)
         found = problems(dest, files)
         if found:
             raise Failed(f"{dest} is not {a.repo}@{a.revision[:12]}: {_said(found)}")
         with open(os.path.join(dest, MANIFEST), "w", encoding="utf-8") as f:
             json.dump(manifest, f)
-        _stamp(dest, a.repo, a.revision, files)
+        _stamp(dest, a.repo, a.revision, files, only)
         return {"ok": True, "state": "verified", "dest": dest, "bytes": sum(_size(e) for e in files)}
     if os.path.exists(dest):
         raise Failed(f"{dest} is there without {VERIFIED}: check it with --verify-only, or move it away")
     tok = token_for(endpoint, a.gated)
     part = f"{dest}.partial"
     os.makedirs(part, exist_ok=True)
-    manifest = fetch_manifest(endpoint, a.repo, a.revision, tok)
+    manifest = select(fetch_manifest(endpoint, a.repo, a.revision, tok), only)
     files = files_of(manifest)
     with open(os.path.join(part, MANIFEST), "w", encoding="utf-8") as f:
         json.dump(manifest, f)
@@ -509,7 +561,7 @@ def _fetch(a, dest: str, endpoint: str) -> dict:
                 os.unlink(os.path.join(part, path))     # the rerun fetches only these
         raise Failed(f"{a.repo}@{a.revision[:12]} failed verification: {_said(found)} — {part} is kept and a Retry "
                      f"fetches only those")
-    _stamp(part, a.repo, a.revision, files)
+    _stamp(part, a.repo, a.revision, files, only)
     _into_place(part, dest)
     return {"ok": True, "state": "fetched", "dest": dest, "bytes": total}
 
@@ -530,11 +582,11 @@ MANIFEST_MAX = 64 << 20
 SYNC_EVERY = 256 << 20
 
 
-def _already(dest: str, repo: str, revision: str) -> dict | None:
+def _already(dest: str, repo: str, revision: str, only: list[str] | None = None) -> dict | None:
     """What a writer finds at `dest` before it writes, holding its lock: a copy stamped for `repo`@`revision` →
     present; a stamp naming anything else, or a folder with no stamp → refused (never written over); nothing → None."""
     if os.path.isfile(os.path.join(dest, VERIFIED)):
-        wrong = stamp_problem(dest, repo, revision)
+        wrong = stamp_problem(dest, repo, revision, only)
         if wrong:
             raise Failed(f"{dest} on {os.uname().nodename} holds something else: {wrong} — move it away, then Retry")
         return {"ok": True, "state": "present", "dest": dest}
@@ -597,14 +649,27 @@ def cmd_held(a) -> dict:
     rest (a stream cut at 190 of 200 GB costs 10 GB on the Retry, not 200)."""
     _pinned(a)
     dest = os.path.expanduser(a.dest)
+    only = only_of(a.file)
     with _one_writer(dest):
-        found = _already(dest, a.repo, a.revision)
+        found = _already(dest, a.repo, a.revision, only)
         if found:
             return found
         part = f"{dest}.partial"
         record = _Record(part, a.manifest_sha256)
         return {"ok": True, "state": "held", "dest": dest, "held": sorted(record.files) if os.path.isdir(part)
                 else []}
+
+
+def _stamped_only(root: str) -> list[str] | None:
+    """The files the stamp at `root` says it holds of its revision (`only`), None for a whole repository — what `push`
+    carries to the box so the box's folder is stamped the same."""
+    try:
+        with open(os.path.join(root, VERIFIED), encoding="utf-8") as f:
+            said = json.load(f)
+    except (OSError, ValueError):
+        return None
+    only = said.get("only") if isinstance(said, dict) else None
+    return only_of(only) if isinstance(only, list) else None
 
 
 def cmd_push(a) -> dict:
@@ -630,7 +695,7 @@ def cmd_push(a) -> dict:
     src = os.path.expanduser(a.src)
     if not os.path.isfile(os.path.join(src, VERIFIED)):
         raise Failed(f"{src} has no {VERIFIED}: fetch it first")
-    wrong = stamp_problem(src, a.repo, a.revision)
+    wrong = stamp_problem(src, a.repo, a.revision, _stamped_only(src))
     if wrong:
         raise Failed(f"{src} is not the download of {a.repo}@{a.revision[:12]}: {wrong}")
     try:
@@ -644,7 +709,7 @@ def cmd_push(a) -> dict:
         raise Failed("push needs the ssh command line that reaches the box after `--` (ssh <options> -- <target>)")
     box = dial[-1]
     words = (" --dest " + shlex.quote(a.dest) + " --repo " + shlex.quote(a.repo) + " --revision "
-             + shlex.quote(a.revision))
+             + shlex.quote(a.revision) + "".join(" --file " + shlex.quote(n) for n in _stamped_only(src) or ()))
     script = open(os.path.abspath(__file__), "rb").read()
     prefix = b"%d\n" % len(script) + script
     asked = _on_box(dial, BOX_WITH_INPUT + " held" + words + " --manifest-sha256 " + _sha256(raw),
@@ -766,18 +831,19 @@ def cmd_receive(a) -> dict:
     pressure it does not need."""
     _pinned(a)
     dest = os.path.expanduser(a.dest)
+    only = only_of(a.file)
     before = signal.signal(signal.SIGTERM, _ended)          # a cancel (the watch's SIGTERM) becomes `Ended`
     try:
         with _one_writer(dest):
-            found = _already(dest, a.repo, a.revision)
+            found = _already(dest, a.repo, a.revision, only)
             if found:
                 return found
-            return _receive(a, dest, f"{dest}.partial", sys.stdin.buffer)
+            return _receive(a, dest, f"{dest}.partial", sys.stdin.buffer, only)
     finally:
         signal.signal(signal.SIGTERM, before)
 
 
-def _receive(a, dest: str, part: str, stream) -> dict:
+def _receive(a, dest: str, part: str, stream, only: list[str] | None = None) -> dict:
     node = os.uname().nodename
     try:
         tar = tarfile.open(fileobj=stream, mode="r|", bufsize=1 << 20)
@@ -791,6 +857,9 @@ def _receive(a, dest: str, part: str, stream) -> dict:
         except ValueError as exc:
             raise Failed(f"the stream's {MANIFEST} is not JSON: {exc}") from None
         files = files_of(manifest)
+        if only is not None and sorted(e["path"] for e in files) != only:
+            raise Failed(f"the stream's {MANIFEST} names {', '.join(sorted(e['path'] for e in files)[:8])}, not the "
+                         f"files asked for ({', '.join(only)}): refused")
         record = _Record(part, _sha256(raw))
         if not record.files:
             shutil.rmtree(part, ignore_errors=True)         # another manifest's, or nothing whole in it: start again
@@ -838,7 +907,7 @@ def _receive(a, dest: str, part: str, stream) -> dict:
     if found:
         raise Failed(f"the copy on {node} is not whole: {_said(found)} — the whole files are kept, Retry sends the rest")
     os.unlink(record.path)
-    _stamp(part, a.repo, a.revision, files)
+    _stamp(part, a.repo, a.revision, files, only)
     _into_place(part, dest)
     return {"ok": True, "state": "received", "dest": dest, "bytes": sum(map(_size, files))}
 
@@ -909,7 +978,8 @@ def cmd_manifest(a) -> dict:
     place (the box's half is `fetch --verify-only --manifest -`)."""
     _pinned(a)
     endpoint = a.endpoint.rstrip("/")
-    return {"ok": True, "manifest": fetch_manifest(endpoint, a.repo, a.revision, token_for(endpoint, a.gated))}
+    return {"ok": True, "manifest": select(fetch_manifest(endpoint, a.repo, a.revision, token_for(endpoint, a.gated)),
+                                           only_of(a.file))}
 
 
 def cmd_verify(a) -> dict:
@@ -933,11 +1003,13 @@ def main(argv: list[str]) -> int:
     f.add_argument("--verify-only", action="store_true")
     f.add_argument("--manifest")
     f.add_argument("--jobs", type=int, default=4)
+    f.add_argument("--file", action="append")
     m = sub.add_parser("manifest")
     m.add_argument("--repo", required=True)
     m.add_argument("--revision", required=True)
     m.add_argument("--endpoint", required=True)
     m.add_argument("--gated", action="store_true")
+    m.add_argument("--file", action="append")
     s = sub.add_parser("push")
     s.add_argument("--src", required=True)
     s.add_argument("--dest", required=True)
@@ -949,10 +1021,12 @@ def main(argv: list[str]) -> int:
     h.add_argument("--repo", required=True)
     h.add_argument("--revision", required=True)
     h.add_argument("--manifest-sha256", required=True)
+    h.add_argument("--file", action="append")
     r = sub.add_parser("receive")
     r.add_argument("--dest", required=True)
     r.add_argument("--repo", required=True)
     r.add_argument("--revision", required=True)
+    r.add_argument("--file", action="append")
     v = sub.add_parser("verify")
     v.add_argument("dir")
     v.add_argument("--sizes", action="store_true")

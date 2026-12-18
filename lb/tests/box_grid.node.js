@@ -464,6 +464,19 @@ const twoUp = doc(); twoUp.servers.find((x) => x.name === 'tf-2').phase = { name
 const h2 = bg.bgRowHead(twoUp, row0, ['box-a', 'box-b'], [{ server: 'tf', live: true, inflight: 3, tokens_per_s: 40 }, { server: 'tf-2', live: true, inflight: 1, tokens_per_s: 2 }]);
 eq([h2.up, h2.figs], [2, { inflight: 4, seats: 16, tps: 42, live: 2 }], 'two serving: summed across them');
 eq(bg.bgRowHead(hb, row0, ['box-a', 'box-b'], []).figs, null, 'no status read for any serving replica: no figures (not zeros)');
+{
+  // A DECISION row's dock figure is the decision's own: requests a minute, never generated tok/s (it generates no text)
+  const dd = doc();
+  dd.recipes.forEach((r) => { r.task = 'decision'; });
+  dd.servers.forEach((x) => { x.task = 'decision'; });
+  const dec = (rpm) => [{ server: 'tf', live: true, inflight: 3, tokens_per_s: 0, throughput: { decision: { requests_per_min: rpm } } }];
+  const dh = bg.bgRowHead(dd, bg.bgRows(dd, ['box-a', 'box-b'])[0], ['box-a', 'box-b'], dec(42.4));
+  eq(dh.figs, { inflight: 3, seats: 8, rpm: 42.4, live: 1 }, 'a decision row: in flight and requests a minute, no tok/s');
+  const html = bg.bgHeadHtml(dh, 0);
+  ok(html.includes('<b>3</b>/8 in flight · <b>42.4</b> req/min') && !/tok\/s/.test(html), 'said as requests a minute');
+  eq(bg.bgRowHead(dd, bg.bgRows(dd, ['box-a', 'box-b'])[0], ['box-a', 'box-b'], dec(null)).figs.rpm, null, 'not measured: no total, never a zero');
+  ok(!/in flight · /.test(bg.bgHeadHtml(bg.bgRowHead(dd, bg.bgRows(dd, ['box-a', 'box-b'])[0], ['box-a', 'box-b'], dec(null)), 0)), 'and not drawn');
+}
 eq(bg.bgRowHead(hb, row0, ['box-a', 'box-b'], live).scale, null, 'tf27 runs on both its places: no +1');
 const gwFree = doc(); gwFree.servers = gwFree.servers.filter((x) => x.name !== 'tf-2' && x.name !== 'loose');
 const hs = bg.bgRowHead(gwFree, bg.bgRows(gwFree, ['box-a', 'box-b'])[0], ['box-a', 'box-b'], live);

@@ -76,6 +76,8 @@ models.staged:
   - faster-whisper-large-v3-turbo
   - faster-whisper-large-v3
   - parakeet-tdt-0.6b-v3
+  - nemotron-3.5-decision-8b-nvfp4
+  - nemotron-3.5-decision-8b-q8-gguf
 
 clusters.names: [pair]
 cluster.control: {pair: ssh}
@@ -89,12 +91,12 @@ pair.images: build
 
 box.backend_url: {box-a: "http://192.0.2.10:8000", box-b: "http://192.0.2.11:8000"}
 
-load_balancers.names: [chat]
-load_balancer.task: {chat: chat}
-load_balancer.default: {chat: true}
-load_balancer.names: {chat: []}
-load_balancer.loose: {chat: [[pair, box-a-classic, box-b-classic]]}
-load_balancer.port: {chat: none}
+load_balancers.names: [chat, decision]
+load_balancer.task: {chat: chat, decision: decision}
+load_balancer.default: {chat: true, decision: true}
+load_balancer.names: {chat: [], decision: []}
+load_balancer.loose: {chat: [[pair, box-a-classic, box-b-classic]], decision: []}
+load_balancer.port: {chat: none, decision: none}
 cluster.load_balancer: {pair: chat}
 box.backend_load_balancer: {box-a: chat, box-b: chat}
 
@@ -127,6 +129,8 @@ checkpoint.path:
   faster-whisper-large-v3-turbo: faster-whisper-large-v3-turbo
   faster-whisper-large-v3: faster-whisper-large-v3
   parakeet-tdt-0.6b-v3: parakeet-tdt-0.6b-v3
+  nemotron-3.5-decision-8b-nvfp4: NVIDIA-Nemotron-3.5-Decision-8B-NVFP4
+  nemotron-3.5-decision-8b-q8-gguf: NVIDIA-Nemotron-3.5-Decision-8B-Q8-GGUF
 checkpoint.uncensored:
   qwen3.8-27b-tensorfold-nvfp4: Qwen3.8-27B-NVFP4_uncensored
   qwen3.8-flash-next-hibrid48: qwen38-flash-next-cluster/Qwen3.8-Flash-Next-hibrid48_uncensored

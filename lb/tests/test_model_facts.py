@@ -84,3 +84,72 @@ def test_the_cli_prints_json_and_check_names_each_difference(tmp_path):
     differs = subprocess.run([sys.executable, "-m", "vllm_lb.model_facts", str(d), "--check", "mai-ui-2b"],
                              capture_output=True, text=True, timeout=60)
     assert differs.returncode == 1 and "architectures" in differs.stderr and "quant_format" in differs.stderr
+
+
+# ── a GGUF folder (llama.cpp's checkpoint: one *.gguf and no config.json) ──────────────────────────────────────────
+
+def _gguf(path, *, file_type: int | None, arch: str = "nvidia-decision", after: int = 0):
+    """A minimal GGUF v3 file: the magic, version, no tensors, and the metadata a reader needs — general.architecture,
+    then (when given) general.file_type, then `after` string-array entries of other keys (a tokenizer's, which a reader
+    must walk past or stop before)."""
+    import struct
+
+    def s(text):
+        raw = text.encode()
+        return struct.pack("<Q", len(raw)) + raw
+
+    kvs = [s("general.architecture") + struct.pack("<I", 8) + s(arch)]
+    if file_type is not None:
+        kvs.append(s("general.file_type") + struct.pack("<II", 4, file_type))
+    if after:
+        kvs.append(s("tokenizer.ggml.tokens") + struct.pack("<IIQ", 9, 8, after) + b"".join(s(f"t{i}") for i in range(after)))
+    path.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, len(kvs)) + b"".join(kvs))
+
+
+def test_a_bf16_gguf_folder_is_its_own_format_unquantised(tmp_path):
+    d = tmp_path / "ckpt"
+    d.mkdir()
+    _gguf(d / "model-BF16.gguf", file_type=32, after=3)
+    got = facts_of(d, today="2026-12-17")
+    assert (got["format"]["value"], got["architectures"]["value"]) == ("gguf", [])
+    assert (got["quant_method"]["value"], got["quant_format"]["value"]) == (None, "none")
+    assert "model-BF16.gguf" in got["format"]["source"] and "file_type" in got["quant_format"]["source"]
+    assert got["shape"] == {}
+
+
+def test_a_q8_0_gguf_has_its_own_quant_word(tmp_path):
+    d = tmp_path / "ckpt"
+    d.mkdir()
+    _gguf(d / "model-Q8_0.gguf", file_type=7, after=2)
+    got = facts_of(d, today="2026-12-17")
+    assert (got["format"]["value"], got["quant_format"]["value"], got["quant_method"]["value"]) == ("gguf", "q8_0", None)
+    assert "general.file_type 7 (q8_0)" in got["quant_format"]["source"] and "unquantised" not in got["quant_format"]["source"]
+
+
+def test_a_gguf_quantisation_with_no_word_is_refused_naming_its_file_type(tmp_path):
+    """No quant word is defined for it here: refused, never read as unquantised."""
+    d = tmp_path / "ckpt"
+    d.mkdir()
+    _gguf(d / "model-Q4_K_M.gguf", file_type=15)
+    with pytest.raises(ValueError, match="file_type 15"):
+        facts_of(d)
+
+
+def test_a_gguf_folder_with_no_file_type_or_two_files_is_refused(tmp_path):
+    d = tmp_path / "ckpt"
+    d.mkdir()
+    _gguf(d / "a.gguf", file_type=None)
+    with pytest.raises(ValueError, match="general.file_type"):
+        facts_of(d)
+    _gguf(d / "a.gguf", file_type=32)
+    _gguf(d / "b.gguf", file_type=32)
+    with pytest.raises(ValueError, match="2 .gguf files"):
+        facts_of(d)
+
+
+def test_a_file_that_is_not_gguf_is_refused(tmp_path):
+    d = tmp_path / "ckpt"
+    d.mkdir()
+    (d / "a.gguf").write_bytes(b"NOPE" + bytes(40))
+    with pytest.raises(ValueError, match="not a GGUF file"):
+        facts_of(d)

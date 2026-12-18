@@ -32,7 +32,7 @@ Gateway  (one listener; every path of every protocol)
 | LoadBalancer | a route of ONE task: `names` it claims, whether it is the task's `default`, its `loose` order (an entry is one server, or several walked as one) | fleet name | `Cluster.default`, `replicas_of`, `exact_models`, `Config.default_cluster_for` |
 | Server | an engine on a topology behind one URL; `control` says who starts it | fleet name | `Cluster` and `fleet.Backend` |
 | Attachment | server → load balancer (or `none`: declared, started, benchmarked, never routed) | the server's key | implicit membership |
-| Protocol | an API family a build answers: `anthropic_messages`, `openai_chat`, `openai_transcriptions` | a word | nothing (new) |
+| Protocol | an API family a build answers: `anthropic_messages`, `openai_chat`, `openai_transcriptions`, `systemone` | a word | nothing (new) |
 | Route | the resolver's answer for one request: load balancer, candidate servers, or a refusal | value object | `_Route`, `Eligible`, `_Refusal` wording |
 | Topology | `OneCard`, `TpOneHost`, `TpAcrossHosts` | unchanged (`executors.py`) | — |
 
@@ -86,7 +86,7 @@ Unchanged: tiers and depth within the pool, `rewrite_model` for loose requests, 
 ```yaml
 load_balancers:                     # NEW, required key ({} = a gateway that routes nothing)
   main:
-    task: chat                      # chat | transcription
+    task: chat                      # chat | transcription | decision
     default: true                   # takes a chat request naming no model, or a name nothing claims
     names: []                       # extra names it claims: exact, or `prefix*`
     loose: [pair, node-a]           # the order a loose request walks — an entry a server, or a list of
@@ -191,8 +191,16 @@ in no route. Every key of a load balancer is required (`task`, `default`, `names
 ## 5. Protocols — a fact of the BUILD
 
 Words: `anthropic_messages` (`/v1/messages`), `openai_chat` (`/v1/chat/completions`), `openai_transcriptions`
-(`/v1/audio/transcriptions`, `/translations`). A path of none (`/v1/completions`) is relayed unfiltered: nothing
-states who answers it.
+(`/v1/audio/transcriptions`, `/translations`), `systemone` (`/v1/systemone`: a decision model's state and typed questions
+in, a probability per option out). A path of none (`/v1/completions`) is relayed unfiltered: nothing
+states who answers it. `/v1/decisions` is not a word: no build has been checked to serve it.
+
+The decision task is routed as the others are, with two differences. A decision request is JSON, so it routes by the body's
+`model` (rewritten to the server's served name; no other field is added — a decision server refuses an unknown one) and
+never by a multipart field. A name that is another task's model is a 400 `task_not_served` naming the task it answers
+(a chat model is never offered a decision request, nor a decision model a chat one); only transcription keeps its loose
+names (OpenAI audio clients send `whisper-1`). The caller's `X-Priority` becomes the body's `priority` on an engine that
+reads one (vLLM) and is refused on one that does not (`catalog.ENGINE_DROPS_PRIORITY`, llama.cpp).
 
 | piece | where |
 |---|---|

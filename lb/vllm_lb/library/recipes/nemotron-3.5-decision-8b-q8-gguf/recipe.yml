@@ -1,0 +1,35 @@
+# THE RECIPE for nemotron-3.5-decision-8b-q8-gguf (vllm_lb/recipes.py; docs/design/recipes.md). How it is launched, independent of the hardware
+# (`launch`: engine, build), and per hardware shape it runs on (`targets.<boxes>x-<type>`) the stated settings for every
+# knob a Start takes, each with its source. A null knob is one the engine refuses: it is not sent. Every key is required.
+model: nemotron-3.5-decision-8b-q8-gguf
+name: nemotron-decision-gguf
+version: null
+versions: {}
+node_engine: llamacpp
+node_draft_checkpoint: false
+launch:
+  node:
+    build: vulkan
+overrides: {}
+targets:
+  1x-radeon8060s:
+    type: radeon8060s
+    boxes: 1
+    cards_per_box: 1
+    link: null
+    variant: null
+    settings:
+      max_model_len: 16384
+      max_num_seqs: 1
+      gpu_memory_utilization: null
+      max_num_batched_tokens: null
+      kv_cache_memory: null
+      kv_offload_ram_gib: null
+      kv_cache_dtype: null
+      max_queue: null
+      compute_type: null
+      reasoning_parser: null
+      tool_call_parser: null
+    source:
+      "max_num_seqs, max_model_len": "ONE seat of 16,384 tokens, chosen 2026-12-18: the window is also --batch-size and --ubatch-size (a decision model reads its whole prompt in one batch, so a prompt past 16,384 tokens is refused) and --parallel is 1. WHY ONE SEAT: llama.cpp (b13409 and b13418, tools/server/server-context.cpp, the prompt-batching loop over `iterate(slots, ...)`) fills each batch from slot 0 upwards in a fixed order, and a decision's question must fit whole into one batch; with 4 slots and long questions, slots 2 and 3 waited until the others ran dry. Measured, 30 questions 4 at a time: p95 438 to 498 s over 6 runs with 4 slots, unchanged by --no-cache-prompt or --batch-size 65536; with 1 slot and the same 4 at once the slowest took 78 s and the throughput was 0.063 decisions/s, the same as 4 slots (0.062 to 0.066). More seats do not help a llama.cpp decision server; the gateway queues in front of the one seat. The Q8_0 file is served, not BF16: one short decision of about 440 tokens at a time, 24 decisions each except BF16 on Vulkan with 16, llama.cpp b13409, window 16,384 x 4 (trial runs on a busy box): Q8_0 Vulkan median 485 ms, Q8_0 ROCm 440 ms, BF16 ROCm 647 ms, BF16 Vulkan 2,568 ms; on the two 11,000-token questions all three setups answered, Q8_0 on Vulkan took 14.5 and 15.2 s, Q8_0 on ROCm 18.2 and 19.1 s, BF16 on ROCm 18.1 and 20.7 s. Unpacked image: 0.9 GB for Vulkan, 23.5 GB for ROCm. The engine's GPU memory is the entry in measurements.json: 16.4 GiB at 1 seat (llama.cpp b13409 Vulkan, 2026-12-18; no 16,384-token question was sent, the largest was 16,307)"
+    estimated: false

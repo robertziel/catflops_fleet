@@ -67,7 +67,9 @@ def _rows(doc: dict) -> dict:
 ADDED = {"qwen3.8-27b-tensorfold-nvfp4", "qwen3.8-27b-tensorfold-mlx", "inkling-2-mini-tensorfold-nvfp4",   # one box each, 2026-11-30
          "qwen4-35b-a3b-tensorfold-mlx",                                                                   # one AMD iGPU box, 2026-12-08
          "qwen4-35b-a3b-uncensored-tensorfold-mlx", "qwen4-35b-a3b-uncensored-tensorfold-nvfp4", "inkling-2-mini-derisked-tensorfold-nvfp4",   # uncensored, beside their originals, 2026-12-15
-         "qwen4-35b-a3b-tensorfold-nvfp4"}                                                                 # one GB10, 2026-12-09
+         "qwen4-35b-a3b-tensorfold-nvfp4",                                                                 # one GB10, 2026-12-09
+         "nemotron-3.5-decision-8b-nvfp4",                                                                  # a decision model, one GB10, 2026-12-17
+         "nemotron-3.5-decision-8b-q8-gguf"}                                                             # the same on llama.cpp, one Radeon 8060S, 2026-12-17
 
 
 # ── the regression: the pair's catalog is unchanged ─────────────────────────────────────────────────

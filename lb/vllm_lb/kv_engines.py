@@ -102,6 +102,12 @@ class SpeechKv(KvCache):
     refused = "a transcription server keeps no KV cache to drop"
 
 
+class DecisionKv(KvCache):
+    """A decision server (llama.cpp's `/v1/systemone`): a non-causal model reads each prompt whole and keeps no prefix
+    cache between requests, so there is none to drop."""
+    refused = "a decision server keeps no KV cache to drop"
+
+
 class UnknownEngine(KvCache):
     def __init__(self, refused: str = "no engine is known for this server") -> None:
         self.refused = refused
@@ -109,7 +115,8 @@ class UnknownEngine(KvCache):
 
 #: engine word (every engine the library names) -> how its KV is dropped. An engine not here is refused, never assumed.
 ENGINES: Mapping[str, KvCache] = MappingProxyType({"sglang": SglangKv(), "vllm": VllmKv(), "tensorfold": TensorfoldKv(),
-                                                   "faster-whisper": SpeechKv(), "nemo": SpeechKv()})
+                                                   "faster-whisper": SpeechKv(), "nemo": SpeechKv(),
+                                                   "llamacpp": DecisionKv()})
 UNKNOWN = UnknownEngine()
 
 

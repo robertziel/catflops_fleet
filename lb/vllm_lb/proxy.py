@@ -922,12 +922,16 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def effective_engine(view: dict, catalog) -> str | None:
-    """The ENGINE a cluster view's EFFECTIVE launch runs (its catalog profile's `engine`) — None while nothing is
-    launched or the catalog does not know the choice: no engine is named that the view does not say."""
+    """The ENGINE a cluster view's EFFECTIVE launch runs (its catalog profile's `engine`; a one-box node's, its row's
+    `node_engine`) — None while nothing is launched or the catalog does not know the choice: no engine is named that the
+    view does not say."""
     choice = ((view or {}).get("effective") or {}).get("model_choice")
     spec = catalog.get(choice) if choice and catalog is not None else None
     profile = spec.profile(CLUSTER_MODE) if spec is not None else None
-    return profile.engine if profile is not None else None
+    if profile is not None:
+        return profile.engine
+    # A ONE-BOX RECIPE SERVER launches no cluster profile: its engine is its catalog row's `node_engine`.
+    return spec.node_engine if spec is not None else None
 
 
 def engine_of_backend(snap, backend: Backend, catalog) -> str | None:
@@ -4697,15 +4701,17 @@ class Proxy:
         # serves is refused here, before any engine is chosen (load_balancers.resolve), never rewritten onto another's.
         model = parsed.get("model") if inference and isinstance(parsed, dict) else None
         task = router.task_of_path(urllib.parse.urlsplit(path).path) if inference else router.CHAT
-        if task != router.CHAT:
-            # AN UPLOAD: its model is the form's field — routed by as a chat body's is (`router.route`), then set to
-            # what the chosen backend serves (`multipart.set_field`) — so a body that is no form is refused here.
+        protocol = protocols.of_path(path) if inference else None
+        upload = protocol == protocols.OPENAI_TRANSCRIPTIONS
+        if upload:
+            # AN UPLOAD (the transcription protocol — a decision request is JSON, whatever its task): its model is the
+            # form's field — routed by as a chat body's is (`router.route`), then set to what the chosen backend
+            # serves (`multipart.set_field`) — so a body that is no form is refused here.
             try:
                 model = multipart.get_field(body, h.headers.get("Content-Type"), "model")
             except ValueError as exc:
                 return h.send_json(400, {"error": {"type": "invalid_request", "message": (
                     f"{urllib.parse.urlsplit(path).path} takes a multipart/form-data upload: {exc}")}})
-        protocol = protocols.of_path(path) if inference else None
         via = getattr(h, "via_lb", None)
         route = _Route(model if isinstance(model, str) else None, False, task, protocol, path, via)
         member = getattr(h, "member", None)
@@ -4746,6 +4752,9 @@ class Proxy:
             # REFUSED BEFORE ANY ENGINE (load_balancers.resolve): a model only servers of another protocol serve —
             # never relayed to be 404ed — and a request no load balancer takes without a served name.
             first = router.route(self.hub.snapshot(), self.cfg, **route.asks(), catalog=self.catalog)
+            if first.wrong_task and first.error == "model_not_served":
+                # A MODEL OF ANOTHER TASK (a chat model named on /v1/systemone): a malformed request, never a retry.
+                first = replace(first, error="task_not_served")
             if first.error in ("protocol_not_served", "model_required", "task_not_served",
                                "load_balancer_unknown"):
                 if first.load_balancer:
@@ -4786,8 +4795,11 @@ class Proxy:
                 # the router chose a server of another model for a member's turn: never sent there (no substitute)
                 return h.send_json(*roles.routed_elsewhere(route.model))
             # …and refused where the CHOSEN engine would drop it (TensorFold reads only "background"): never sent.
-            dropped = (router.priority_refusal(engine_of_backend(snap, backend, self.catalog))
-                       if turn.priority is not None else "")
+            # A `priority` the caller put in its OWN body reaches the engine as it is: refused where THAT value is dropped.
+            engine = engine_of_backend(snap, backend, self.catalog)
+            dropped = router.priority_refusal(engine) if turn.priority is not None else ""
+            if not dropped and isinstance(parsed, dict) and "priority" in parsed:
+                dropped = router.body_priority_refusal(engine, parsed["priority"])
             if dropped:
                 return h.send_json(400, {"error": {"type": "invalid_priority", "message": dropped}})
             # A STATED TRANSLATION (protocols.translation, messages_via_chat.py): this server's build answers the
@@ -4815,7 +4827,9 @@ class Proxy:
             turn.sent_at = time.monotonic()
             out_body = body
             if parsed is not None:
-                rewritten = router.rewrite_effort(parsed, backend, self.cfg)
+                # A reasoning-effort word is a chat template's: a decision body (extra="forbid" on vLLM) is never given one.
+                rewritten = (router.rewrite_effort(parsed, backend, self.cfg) if route.task == router.CHAT
+                             else parsed)
                 rewritten = router.rewrite_model(rewritten, backend, self.cfg)
                 rewritten = router.rewrite_priority(rewritten, turn.priority)
                 if via is not None:
@@ -4835,7 +4849,7 @@ class Proxy:
                     out_body = json.dumps(rewritten).encode()
                 if inference and urllib.parse.urlsplit(out_path).path == "/v1/chat/completions":
                     self._count_prompt(turn, backend.url, rewritten)
-            elif route.task != router.CHAT and router.served_by(backend, self.cfg):
+            elif upload and router.served_by(backend, self.cfg):
                 out_body = multipart.set_field(body, h.headers.get("Content-Type"), "model",
                                                router.served_by(backend, self.cfg)[0])
             netloc = urllib.parse.urlsplit(backend.url).netloc
