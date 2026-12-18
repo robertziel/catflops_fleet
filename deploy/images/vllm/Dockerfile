@@ -94,3 +94,17 @@ COPY priority/ /opt/fleet-patches/
 RUN cd "$(python3 -c 'import os, vllm; print(os.path.dirname(os.path.dirname(vllm.__file__)))')" \
     && patch -p1 --forward --batch < /opt/fleet-patches/priority.patch
 RUN cd /tmp && python3 /opt/fleet-patches/check_priority.py
+
+# ── nemotron-decision: the Nemotron 3.5 Decision 8B image (catalog `nemotron-3.5-decision-8b-nvfp4`) ────────────────
+# BASE (nvidia-sm121): NVIDIA's published vllm/vllm-openai:nemotron-3.5-decision-8b, the build that serves
+# NemotronForDecision and POST /v1/systemone (vLLM 0.35.0rc1.dev724+g910d7541d), pinned by its arm64 digest. NOTHING
+# is added but the compile bound below: the stage exists so the pin gets a tag the image matrix names and a box's docker holds (build.sh `here`:
+# a stage with no RUN builds on any host), never a pull path of its own. The node compose supplies the entrypoint
+# (deploy/standalone/node-engine.vllm.yml). Read inside the pinned image on a GB10 (2026-12-17): its ENTRYPOINT is
+# ["vllm", "serve"] (the node compose replaces it with a shell that runs `vllm serve` once, so no second one), and
+# engine/arg_utils.py defines both `--scheduling-policy` (SchedulerPolicy) and `--enable-mfu-metrics` (bool).
+# MAX_JOBS: the FIRST start of the node compiles and tunes FlashInfer kernels inside the container (359 s of its 388 s on
+# a GB10, 2026-12-17), and that compile runs as many parallel jobs as it finds cores — about 20 drained a GB10's 121 GB for
+# another team. 3 held the box's available memory above 87 GiB through the start and the first benchmark runs.
+FROM ${BASE} AS nemotron-decision
+ENV MAX_JOBS=3

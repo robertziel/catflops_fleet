@@ -23,7 +23,7 @@ Accelerators shipped:
 | `nvidia-sm121` | sm_121 | nvidia | linux/arm64 | bf16 fp16 fp8 nvfp4 | none modelopt modelopt_mixed compressed-tensors fp8 mlx | gb10 |
 | `nvidia-sm120` | sm_120 | nvidia | linux/amd64 | bf16 fp16 fp8 nvfp4 | none modelopt_mixed | rtx5090 |
 | `nvidia-sm86` | sm_86 | nvidia | linux/amd64 | bf16 fp16 | none | rtx3090 |
-| `amd-gfx1151` | gfx1151 | rocm | linux/amd64 | bf16 fp16 | none | radeon8060s |
+| `amd-gfx1151` | gfx1151 | rocm | linux/amd64 | bf16 fp16 | none mlx q8_0 | radeon8060s |
 
 Why sm_121 and sm_120 are two keys: this repo's GB10 images compile the arch-specific target 12.1a
 (`TORCH_CUDA_ARCH_LIST=12.1a`, `CUTE_DSL_ARCH=sm_121a`), and arch-specific cubins run only on that exact compute
@@ -88,7 +88,7 @@ measured here · estimate only", the control quotes `resolution.refused` and `re
 ## Protocols — what a build answers
 
 A request's path speaks one API family (`lb/vllm_lb/protocols.py`: `anthropic_messages` — `/v1/messages`;
-`openai_chat` — `/v1/chat/completions`; `openai_transcriptions` — `/v1/audio/transcriptions`); a server answers the
+`openai_chat` — `/v1/chat/completions`; `openai_transcriptions` — `/v1/audio/transcriptions`; `systemone` — `/v1/systemone`, the decision task); a server answers the
 ones its BUILD implements, which the engine alone does not say (TensorFold's Python build: OpenAI chat only; its
 native builds: Anthropic messages too).
 
@@ -173,6 +173,33 @@ what `lb/cluster/tp-rank` is told on every call (`cluster_run.tp_rank_env`), wit
 The pair's 18 launches (9 profiles × 2 ranks) are pinned byte for byte against their pre-redesign argv
 (`lb/tests/test_pair_launch_golden.py`, fixture recorded at 65b24de1). `ClusterExecutor` is the verb interface;
 `SshExecutor` (tp-rank over SSH) the one the LB drives; `executors.executor_class` picks it by control.
+
+## llama.cpp — a decision model's server on a card the other engines refuse
+
+The node engine `llamacpp` (`fleet.LlamacppEngine`; build `vulkan`, the llama.cpp project's published `server-vulkan` image
+pinned by digest, `deploy/images/llamacpp`) runs `llama-server` on one GGUF file. It exists for a model no other engine of
+this fleet runs on its card: Nemotron 3.5 Decision 8B on a Radeon 8060S (SGLang refuses ROCm; vLLM serves the NVFP4
+checkpoint on a GB10 only). It answers `POST /v1/systemone`.
+
+- **Checkpoint.** Format word `gguf` (`model_facts`): a folder holding exactly one `*.gguf` and no `config.json`, whose
+  file type is F32, F16, BF16 (quant format `none`) or Q8_0 (`q8_0`); any other is refused. A repository publishing several quantisations is fetched one file at a time:
+  the model source's `files` key (docs/design/recipes.md, "Some files of a repository").
+- **Launch** (`node-engine.llamacpp.yml`). A decision model reads its whole prompt in one batch (bidirectional attention: the
+  server never splits it), so `--batch-size` and `--ubatch-size` are the window of one seat, `--ctx-size` is that window times
+  the seats (`--parallel`), `--gpu-layers all`, `--metrics`. The node's settings are seats and window; nothing of vLLM's.
+- **Fit.** The catalog's measured `engine_memory` (`MeasuredEngine`): a Start is refused until one is stated.
+- **Card.** The Vulkan backend does not read `ROCR_VISIBLE_DEVICES`; the node sets `GGML_VK_VISIBLE_DEVICES` from the same
+  `EDGE_NODE_GPU`. That index is the Vulkan enumeration's, equal to the runtime's only where one card is visible.
+- **Metrics** (`engine_metrics.parse_llamacpp_metrics`): the `llamacpp:` family, `requests_processing` as running,
+  `requests_deferred` as waiting, prompt and generated tokens. The server counts no finished requests, so the REQUESTS tile
+  states that, never a derived figure. The fixture is a real scrape of a b13409 Vulkan server under load (`llamacpp-metrics-b13409-vulkan-2026-12-17.txt`).
+- **Seats.** A decision server runs ONE seat (`max_num_seqs` 1): llama.cpp fills each batch from slot 0 upwards and a
+  decision's question must fit whole into one batch, so with 4 seats and long questions the later slots waited until the
+  others ran dry (p95 438 to 498 s) and the throughput was the one seat's (0.062 to 0.066 decisions/s against 0.063). The
+  gateway queues in front of it.
+- **Access.** `/v1/systemone` is not in `roles.MEMBER_POSTS`, so only the admin role may post to it; a member key is refused.
+- **Priority.** The decision endpoint takes `state`, `questions`, `model` and `assets` only: an integer `X-Priority` is
+  refused (`catalog.ENGINE_DROPS_PRIORITY`), never forwarded to be rejected by the engine.
 
 ## Transcription servers — the contract
 

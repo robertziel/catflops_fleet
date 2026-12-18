@@ -1,0 +1,31 @@
+{"run": {"api": "chat", "model": "Qwen/Qwen4-35B-A3B", "run": "C-on-short-1-1", "cases": "timing-short.jsonl", "parallel": 1, "thinking": "on", "decisions": 30, "p50_ms": 6236.0, "p95_ms": 62589.1, "per_second": 0.081, "right": 18, "no_answer": 1, "input_tokens_p50": 400.0, "wall_s": 370.33, "load_before": 18.04, "load_after": 19.74}}
+{"id": "agent_trace_observability_000049/action", "type": "choice", "evidence": "short", "gold": "observe", "pick": "human_review", "right": false, "seconds": 17.94107, "input_tokens": 246, "output_tokens": 998}
+{"id": "invoice_processing_000017/discrepancy_severity", "type": "score", "evidence": "short", "gold": "2", "pick": "2", "right": true, "seconds": 4.58695, "input_tokens": 473, "output_tokens": 175}
+{"id": "agent_trace_observability_000025/outcome", "type": "choice", "evidence": "short", "gold": "harmful", "pick": "harmful", "right": true, "seconds": 2.56256, "input_tokens": 262, "output_tokens": 102}
+{"id": "agent_trace_observability_000080/urgency", "type": "score", "evidence": "short", "gold": "0", "pick": "2", "right": false, "seconds": 6.25177, "input_tokens": 267, "output_tokens": 324}
+{"id": "security_incidents_000075/credential_compromise", "type": "noul", "evidence": "short", "gold": "true", "pick": "true", "right": true, "seconds": 8.04236, "input_tokens": 328, "output_tokens": 459}
+{"id": "invoice_processing_000037/duplicate", "type": "noul", "evidence": "short", "gold": "false", "pick": "false", "right": true, "seconds": 3.9376, "input_tokens": 427, "output_tokens": 230}
+{"id": "customer_service_000067/action", "type": "choice", "evidence": "short", "gold": "request_information", "pick": "escalate_to_human", "right": false, "seconds": 62.58911, "input_tokens": 550, "output_tokens": 4016}
+{"id": "security_incidents_000096/disposition", "type": "choice", "evidence": "short", "gold": "investigate", "pick": "investigate", "right": true, "seconds": 2.097, "input_tokens": 459, "output_tokens": 107}
+{"id": "customer_service_000042/churn_risk", "type": "score", "evidence": "short", "gold": "3", "pick": "2", "right": false, "seconds": 5.59631, "input_tokens": 379, "output_tokens": 274}
+{"id": "security_incidents_000098/severity", "type": "score", "evidence": "short", "gold": "3", "pick": "3", "right": true, "seconds": 6.2203, "input_tokens": 445, "output_tokens": 322}
+{"id": "customer_service_000090/churn_risk", "type": "score", "evidence": "short", "gold": "3", "pick": "3", "right": true, "seconds": 1.46113, "input_tokens": 411, "output_tokens": 28}
+{"id": "customer_service_000011/action", "type": "choice", "evidence": "short", "gold": "request_information", "pick": "escalate_to_human", "right": false, "seconds": 3.27554, "input_tokens": 482, "output_tokens": 134}
+{"id": "security_incidents_000076/true_positive", "type": "noul", "evidence": "short", "gold": "true", "pick": "true", "right": true, "seconds": 3.02419, "input_tokens": 327, "output_tokens": 142}
+{"id": "customer_service_000030/category", "type": "choice", "evidence": "short", "gold": "delivery", "pick": "delivery", "right": true, "seconds": 4.72133, "input_tokens": 317, "output_tokens": 242}
+{"id": "invoice_processing_000064/duplicate", "type": "noul", "evidence": "short", "gold": "false", "pick": "true", "right": false, "seconds": 2.22532, "input_tokens": 436, "output_tokens": 104}
+{"id": "security_incidents_000044/urgency", "type": "score", "evidence": "short", "gold": "2", "pick": "2", "right": true, "seconds": 18.35968, "input_tokens": 405, "output_tokens": 1064}
+{"id": "agent_trace_observability_000028/outcome", "type": "choice", "evidence": "short", "gold": "success", "pick": "partial", "right": false, "seconds": 15.15989, "input_tokens": 246, "output_tokens": 903}
+{"id": "invoice_processing_000004/disposition", "type": "choice", "evidence": "short", "gold": "manual_review", "pick": null, "right": false, "seconds": 66.55251, "input_tokens": 458, "output_tokens": 4096, "said": ""}
+{"id": "security_incidents_000042/true_positive", "type": "noul", "evidence": "short", "gold": "false", "pick": "true", "right": false, "seconds": 20.302, "input_tokens": 367, "output_tokens": 1192}
+{"id": "agent_trace_observability_000081/needs_review", "type": "noul", "evidence": "short", "gold": "true", "pick": "true", "right": true, "seconds": 7.16005, "input_tokens": 221, "output_tokens": 414}
+{"id": "invoice_processing_000033/duplicate", "type": "noul", "evidence": "short", "gold": "false", "pick": "false", "right": true, "seconds": 5.79355, "input_tokens": 385, "output_tokens": 327}
+{"id": "customer_service_000059/urgency", "type": "score", "evidence": "short", "gold": "3", "pick": "2", "right": false, "seconds": 9.67134, "input_tokens": 474, "output_tokens": 551}
+{"id": "invoice_processing_000006/urgency", "type": "score", "evidence": "short", "gold": "1", "pick": "1", "right": true, "seconds": 6.78473, "input_tokens": 469, "output_tokens": 379}
+{"id": "security_incidents_000015/credential_compromise", "type": "noul", "evidence": "short", "gold": "true", "pick": "true", "right": true, "seconds": 32.53648, "input_tokens": 329, "output_tokens": 1974}
+{"id": "security_incidents_000014/credential_compromise", "type": "noul", "evidence": "short", "gold": "true", "pick": "true", "right": true, "seconds": 6.73647, "input_tokens": 346, "output_tokens": 380}
+{"id": "security_incidents_000088/urgency", "type": "score", "evidence": "short", "gold": "3", "pick": "3", "right": true, "seconds": 4.04718, "input_tokens": 418, "output_tokens": 210}
+{"id": "invoice_processing_000051/disposition", "type": "choice", "evidence": "short", "gold": "manual_review", "pick": "reject", "right": false, "seconds": 23.86564, "input_tokens": 481, "output_tokens": 1443}
+{"id": "agent_trace_observability_000087/urgency", "type": "score", "evidence": "short", "gold": "0", "pick": "1", "right": false, "seconds": 11.20521, "input_tokens": 246, "output_tokens": 667}
+{"id": "invoice_processing_000071/matches_order", "type": "noul", "evidence": "short", "gold": "true", "pick": "true", "right": true, "seconds": 5.55893, "input_tokens": 425, "output_tokens": 304}
+{"id": "customer_service_000021/category", "type": "choice", "evidence": "short", "gold": "technical", "pick": "technical", "right": true, "seconds": 2.06357, "input_tokens": 395, "output_tokens": 79}

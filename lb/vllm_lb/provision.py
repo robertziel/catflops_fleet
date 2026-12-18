@@ -71,7 +71,7 @@ from pathlib import Path
 from typing import Callable
 
 from vllm_lb.atomic import write_json
-from vllm_lb.inventory import Remote, StoreUnreachable, marker_problem, on_box, store_dir
+from vllm_lb.inventory import Remote, StoreUnreachable, marker_problem, model_item, on_box, store_dir
 
 log = logging.getLogger("vllm_lb.provision")
 
@@ -100,6 +100,13 @@ class Item:
     @property
     def said(self) -> str:
         return f"{self.role} {self.source.key[:self.source.key.index('@') + 13]}"
+
+
+def file_args(source) -> list[str]:
+    """`--file <path>` for each file a source names (catalog.ModelSource.files), none for the whole repository — the words
+    fetch-checkpoint cuts the revision's manifest down by (a download, the manifest a verify in place is judged against,
+    and that verify on the box). `push` is told nothing: it reads the subset from its download's stamp."""
+    return [w for f in (source.files or ()) for w in ("--file", f)]
 
 
 def items(recipe, target, sources) -> list[Item]:
@@ -429,7 +436,7 @@ class ModelStep:
             raise StepFailed(str(exc)) from None
         if text is None:
             return False
-        wrong = marker_problem(text, {"repo": item.source.repo, "revision": item.source.revision})
+        wrong = marker_problem(text, dict(model_item(item.source).expect))
         if wrong:
             raise StepFailed(f"{box} holds something else at {path}: {wrong} — move it away (or point "
                              f"boxes.{box}.storage.models at a store that holds {item.source.key}), then Retry")
@@ -459,11 +466,13 @@ class ModelStep:
         cfg = job.p.cfg()
         endpoint = cfg.hf_endpoint or HUB_URLS[item.source.hub]
         argv = [sys.executable, "-I", str(job.p.script), "manifest", "--repo", item.source.repo, "--revision",
-                item.source.revision, "--endpoint", endpoint] + (["--gated"] if item.source.gated else [])
+                item.source.revision, "--endpoint", endpoint] + (["--gated"] if item.source.gated else []) \
+            + file_args(item.source)
         job.say("verifying", f"verifying {item.said} on {head} 0%", force=True)
         manifest = job.stream(argv, stdin=None, env=_hub_env(cfg), phase=lambda d, t: None)["manifest"]
         command = (box_with_input(job.p.script) + " fetch --verify-only --repo " + shlex.quote(item.source.repo) + " --revision "
-                   + shlex.quote(item.source.revision) + " --dest " + on_box(path) + " --manifest -")
+                   + shlex.quote(item.source.revision) + " --dest " + on_box(path) + " --manifest -"
+                   + "".join(" " + shlex.quote(w) for w in file_args(item.source)))
         script = job.p.script.read_bytes()
         # watched, on a connection of its own (box_argv): a cancel that ends the ssh ends the box's hashing with it
         job.stream(box_argv(job.p.remote, b.ssh, command),
@@ -487,6 +496,7 @@ class ModelStep:
                 item.source.revision, "--dest", dest, "--endpoint", endpoint]
         if item.source.gated:
             argv.append("--gated")
+        argv += file_args(item.source)
         env = _hub_env(cfg)
         job.say("downloading", f"downloading {item.said} 0%", force=True)
         job.stream(argv, stdin=None, env=env, phase=lambda d, t: job.say(

@@ -90,7 +90,8 @@ box_groups:
 # THE GATEWAY'S ROUTES. The gateway listens on ONE port; a load balancer is a named route of one task behind it. A
 # request goes to the server that SERVES the model it names — whichever load balancer that server is attached to.
 # What is left (no model, a name nothing serves) is the load balancers' to settle:
-#   task     chat | transcription — the one task it routes
+#   task     chat | transcription | decision — the one task it routes: decision is POST /v1/systemone (a state and
+#            typed questions in, a probability per option out, no text) — a decision model is never a chat model
 #   default  true | false — does it take a request of its task naming NO model, or a name nothing claims? At most one
 #            per task; with none such a request is refused (400 model_required, naming the live models)
 #   names    extra names it claims beyond what its servers serve: exact, or `prefix*` ([claude-*]); [] = none
@@ -98,6 +99,10 @@ box_groups:
 #            a list of servers walked as one ([[pair, box-a-classic]]). `refuse` = it takes served names only.
 load_balancers:
   chat: {port: none, task: chat, default: true, names: [], loose: [[pair, box-a-classic, box-b-classic]]}
+  # A DECISION load balancer (task decision): POST /v1/systemone goes only to its servers, never to a chat model, and a
+  # chat request never reaches them. `loose: []` = no server of it takes a request naming no model; a server attached to
+  # it (a recipe server of nemotron-3.5-decision-8b-nvfp4 / -q8-gguf, below) answers the requests that name its model.
+  decision: {port: none, task: decision, default: true, names: [], loose: []}
 
 servers:                            # every engine: TP is the serving cards of its boxes
   pair:
@@ -144,6 +149,17 @@ servers:                            # every engine: TP is the serving cards of i
   #                                       # gateway gives it /v1/messages turns translated (vllm_lb/messages_via_chat.py),
   #                                       # every field mapped exactly or refused naming it. Without it: refused 400.
 
+  # A DECISION SERVER — a recipe server of a model whose task is decision (vLLM on a GB10, llama.cpp on a Radeon 8060S):
+  # it answers /v1/systemone and states `protocols: [systemone]` itself (derived from its recipe's build); its X-Priority
+  # is the body's `priority` on vLLM and refused on llama.cpp (catalog.ENGINE_DROPS_PRIORITY).
+  #   decider:
+  #     load_balancer: decision
+  #     control: local
+  #     boxes: [box-a]
+  #     recipe: nemotron-3.5-decision-8b-nvfp4
+  #     target: 1x-gb10
+  #     port: 8201
+
   # CLASSIC servers — the broker starts one on demand and the gateway leases it (control: broker): one per box, on
   # that box's serving cards. It states its box and its URL; its model is the broker's.
   box-a-classic: {load_balancer: chat, control: broker, url: http://192.0.2.10:8000, boxes: [box-a]}
@@ -177,6 +193,8 @@ checkpoints:
   faster-whisper-large-v3-turbo: {path: faster-whisper-large-v3-turbo}
   faster-whisper-large-v3: {path: faster-whisper-large-v3}
   parakeet-tdt-0.6b-v3: {path: parakeet-tdt-0.6b-v3}
+  nemotron-3.5-decision-8b-nvfp4: {path: NVIDIA-Nemotron-3.5-Decision-8B-NVFP4}
+  nemotron-3.5-decision-8b-q8-gguf: {path: NVIDIA-Nemotron-3.5-Decision-8B-Q8-GGUF}
 
 # REFERENCE BLUEPRINTS (lb/vllm_lb/library/blueprints: the project's proven setups by hardware type) are no key of this
 # file: the setup wizard proposes a blueprint's settings as this deployment's answers (SETUP.md; render.py --prefill),

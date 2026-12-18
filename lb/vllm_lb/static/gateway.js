@@ -391,7 +391,10 @@ function tile(label, value, unit, sub, series, opts) {
   const title = o.title ? ` title="${esc(o.title)}"` : '';
   const colour = blank || o.dim ? null : nowColour(isNum(value) ? value : o.now, series, o);
   const glow = !!colour && nowGlows(isNum(value) ? value : o.now, series, o);
-  const note = o.noNote ? '' : `<div class="t-note"${cutTitle(sub)}>${sub ? `<span class="t-sub">${sub}</span>` : ''}</div>`;
+  // `o.why`: the note IS a reason for a "—" (decisionWhy): its class keeps it on the compact grid card, `o.noteTitle` is the
+  // whole reason for the hover (the note carries a few words).
+  const noteTitle = o.noteTitle ? ` title="${esc(o.noteTitle)}"` : cutTitle(sub);
+  const note = o.noNote ? '' : `<div class="t-note"${noteTitle}>${sub ? `<span class="t-sub${o.why ? ' t-why' : ''}">${sub}</span>` : ''}</div>`;
   return `<div class="tile${blank || o.dim ? ' dim' : ''}${glow ? ' glow' : ''}">
     <div class="t-head" title="${esc(label)}"><span class="t-label">${esc(label)}</span>
     <b class="t-val"${title}${colour ? ` style="color:${colour}${glow ? `;text-shadow:0 0 8px ${colour}` : ''}"` : ''}>${blank ? '—' : esc(value)}${blank ? '' : `<span class="t-unit">${esc(unit || '')}</span>`}</b></div>
@@ -528,6 +531,17 @@ const startingPair = (s, b) => !!b && b.kind === 'cluster' && !b.live
   && STARTING_STATES.has(String(clusterViewOf(s, b).state));
 /** `whyText`, for a server: the state word while the pair starts, else the server's own reason. */
 const reasonText = (s, b, w) => (startingPair(s, b) ? '<span class="pending">starting</span>' : whyText(w));
+/** A REASON IN A FEW WORDS, for a note that must fit the compact grid card and the legacy card without a cut (the whole
+ *  text stays in the hover): the closed `why` vocabulary (rates.py WHY) in short. A reason this table does not know is
+ *  said in full, never guessed at. */
+const WHY_SHORT = { 'server down': 'server down', 'first sample': 'measuring', 'counter reset': 'reset', 'probe gap': 'probe gap',
+  'scrape failed': 'no /metrics', 'not exposed by this server': 'not exposed', 'no request through the LB yet': 'no request',
+  'too short to time': 'too short', 'window not reached': 'measuring' };
+function shortReason(s, b, w) {
+  if (startingPair(s, b)) return { sub: '<span class="pending">starting</span>', title: 'starting' };
+  const whole = w ? plain(whyText(w)) : 'not reported';
+  return { sub: w ? esc(WHY_SHORT[w] || whole) : 'not reported', title: whole };
+}
 /** After this long a last request is old news: its tile dims. */
 const LAST_REQUEST_DIMS_AFTER_S = 300;
 
@@ -952,7 +966,7 @@ function queueTile(b, hist, opts) {
   // the effective depth, which is what the queue really drains at (`queueOpts`).
   const fits = isNum(o.fits) && o.concurrency > 0 && o.fits < o.concurrency ? ` · fits ${o.fits}` : '';
   const of = o.concurrency ? `/${o.concurrency} seats${fits}` : '';
-  return tile('queue', onServer(b), of, queueParts(b, o.engine), series, o);
+  return tile('queue', onServer(b), of, queueParts(b, o.engine, o.decision), series, o);
 }
 
 /** THE QUEUE'S PARTS, under its graph (operator, 2026-10-12: "tell how many are streaming, filling, queued"), and they
@@ -960,8 +974,15 @@ function queueTile(b, hist, opts) {
  *  the client) and FILLING (running, no byte back yet: prefilling — the rest of `running`), then QUEUED = its waiting,
  *  and why they wait where the figures prove it (request_queue.admission). With more LB streams than the engine runs
  *  (a probe older than the streams) no split is guessed: "R running". No rows for this server: nothing. */
-function queueParts(b, eng) {
+function queueParts(b, eng, decision) {
   if (!eng || !eng.rows || !isNum(b.running) || !isNum(b.waiting)) return null;
+  // A DECISION server streams nothing and fills no generation: the engine's own two words, running and queued.
+  if (decision) {
+    const dparts = [`${fmtInt(b.running)}&nbsp;running`, `${fmtInt(b.waiting)}&nbsp;queued`];
+    const dwhy = { kv: 'kv&nbsp;full', seats: 'seats&nbsp;full', deferred: 'deferred' }[eng.wait];
+    if (dwhy && b.waiting > 0) dparts.push(dwhy);
+    return `<span title="${esc(`the engine's own /metrics read, not this gateway's list · running: the engine's slots in use · queued: the engine's waiting${eng.why ? ` — ${eng.why}` : ''}`)}">engine: ${dparts.join(' &middot; ')}</span>`;
+  }
   const streams = eng.rows.streaming || 0;
   // A figure and its word never part at a wrap (&nbsp;); the parts may.
   const parts = streams <= b.running
@@ -6880,9 +6901,9 @@ function engineStats(b, hasCeilings, hist, draftMethod, upSince, now) {
  *  (operator 2026-10-30: "ensure each graph cell is compact and doesn't change height over data change"): it wrapped
  *  to one, two or three lines as pairs came and went, moving the card. The line is cut with an ellipsis (gateway.css
  *  `.stats`); every pair is in the row's `title` and each pair's reason in its own. */
-function statsRow(stats) {
+function statsRow(stats, wrap) {
   const whole = stats.map(([k, v]) => `${k} ${v == null ? '—' : v}`).join(' · ');
-  return `<div class="stats" title="${esc(whole)}">${stats.map(([k, v, why]) => `<span class="stat${v == null ? ' dim' : ''}"${why ? ` title="${esc(why)}"` : ''}>`
+  return `<div class="stats${wrap ? ' wrap' : ''}" title="${esc(whole)}">${stats.map(([k, v, why]) => `<span class="stat${v == null ? ' dim' : ''}"${why ? ` title="${esc(why)}"` : ''}>`
     + `<span>${esc(k)}</span><b>${v == null ? '—' : esc(v)}</b></span>`).join('')}</div>`;
 }
 
@@ -6932,10 +6953,43 @@ function speechStats(b, c, upSince, now) {
   return statsRow(stats);
 }
 
+/** THE DECISION TILES (a decision server, `throughput.decision`, throughput.py `decision`): the queue, the prompt
+ *  tokens it read per second and the requests it answered per minute — the engine's own counters over one window, or
+ *  "—" with the reason. A decision model generates no text and keeps no KV worth drawing: no other tile. */
+function decisionTiles(s, b, c) {
+  const d = (b.throughput || {}).decision || {};
+  const prompt = fmtNum(d.prompt_tok_s);
+  const done = fmtNum(d.requests_per_min);
+  const over = isNum(d.window_s) ? `over ${Math.round(d.window_s)} s` : '';
+  const noPrompt = prompt.text == null ? shortReason(s, b, d.prompt_why) : null;
+  const noDone = done.text == null ? shortReason(s, b, d.requests_why) : null;
+  return queueTile(b, b.history, Object.assign(queueOpts(s, b), { decision: true }))
+    + tile('prompt', prompt.text, ' tok/s', noPrompt ? noPrompt.sub : '', null,
+      { now: d.prompt_tok_s, title: 'prompt tokens read per second', why: !!noPrompt, noteTitle: noPrompt && noPrompt.title })
+    + tile('requests', done.text, '/min', noDone ? noDone.sub : over, null,
+      { now: d.requests_per_min, title: 'requests answered per minute', why: !!noDone, noteTitle: noDone && noDone.title });
+}
+
+/** THE DECISION STATS under its tiles: the engine's totals since it started and its queue — each "—" where the engine
+ *  does not say (`throughput.decision`). */
+function decisionStats(b, c, upSince, now) {
+  const d = (b.throughput || {}).decision || {};
+  const tot = d.totals || {};
+  const stats = [
+    ['Σ requests', isNum(tot.requests) ? fmtInt(tot.requests) : null, d.requests_why || 'requests answered since the engine started'],
+    ['Σ prompt', isNum(tot.prompt_tokens) ? fmtInt(tot.prompt_tokens) : null, 'prompt tokens read since the engine started'],
+    ['run + wait', b.depth_known === false ? null : `${b.running} + ${b.waiting}`, b.depth_known === false ? 'engine not answering' : ''],
+  ];
+  if (isNum(upSince) && isNum(now)) stats.push(['up', fmtDuration(now - upSince), 'since the node started']);
+  return statsRow(stats, true);          // wraps: its pairs are cut at 390 px in one line
+}
+
 function serverCard(s, b) {
   const c = clusterViewOf(s, b);            // ITS cluster's view: with several, each card is its own
   const groups = tileGroupsOf(c);
   const speech = groups.includes('speech');
+  const decision = groups.includes('requests');         // the decision task's own tile (fleet.py TASK_TILES)
+  const llm = !speech && !decision;
   const hist = b.history || {};
   const st = clusterStatusOf(s, b);
   const tone = st.tone;
@@ -6966,7 +7020,7 @@ function serverCard(s, b) {
   const cardTone = tone === 'ok' ? 'ok' : tone === 'bad' ? 'bad'
     : tone === 'warn' ? 'warn' : tone === 'park' ? 'park' : 'idle';
   const sat = b.live && groups.includes('saturation') ? figureOf(s, clusterViewOf(s, b), 'saturation') : null;
-  return `<article class="card server ${cardTone}${b.live ? '' : ' down'}">
+  return `<article class="card server ${cardTone}${b.live ? '' : ' down'}${decision ? ' decision' : ''}">
     <div class="card-head">
       <div class="box-id">
         ${diode(st)}
@@ -6980,15 +7034,17 @@ function serverCard(s, b) {
     ${info ? modelBadge(info) : ''}
     ${modelLine(s, b, !!info, kvOnTile)}
     ${figures && speech ? `<div class="tiles tiles4">${speechTiles(s, b, c)}</div>` : ''}
-    ${figures && !speech ? `<div class="tiles tiles${tileCount(b)}">
+    ${figures && decision ? `<div class="tiles tiles3">${decisionTiles(s, b, c)}</div>` : ''}
+    ${figures && llm ? `<div class="tiles tiles${tileCount(b)}">
       ${throughputTiles(s, b)}
       ${queueTile(b, hist, queueOpts(s, b))}
       ${kvTile(s, b, hist)}
       ${kvOffloadOf(b) ? kvRamTile(s, b, hist) : ''}
     </div>` : ''}
-    ${figures && !speech ? kvDiskRow(b, c) : ''}
+    ${figures && llm ? kvDiskRow(b, c) : ''}
     ${b.live && speech ? speechStats(b, c, c.up_since, s.now) : ''}
-    ${b.live && !speech ? engineStats(b, !!sat, hist, (info || {}).draftMethod, c.up_since, s.now) : ''}
+    ${b.live && decision ? decisionStats(b, c, c.up_since, s.now) : ''}
+    ${b.live && llm ? engineStats(b, !!sat, hist, (info || {}).draftMethod, c.up_since, s.now) : ''}
     ${sat ? ceilingTiles(sat, rankLink(c)) : ''}
     ${b.live && figures && groups.includes('bandwidth') ? unusedGraphs(b, sat, c) : ''}
     ${foot ? `<div class="card-foot">${foot}</div>` : ''}

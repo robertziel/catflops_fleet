@@ -34,9 +34,9 @@ const fetchImpl = (url, opts) => {
 };
 const document = { getElementById: () => null, querySelector: () => null };
 const nav = {};
-const rr = new Function('document', 'fetch', 'setTimeout', 'clearTimeout', 'navigator', `${board}\n${src}
-;return { rrPortCheck, rrLbs, rrServersOf, rrRecipes, rrOptions, rrMoreOptions, rrConflicts, rrStartBody, rrPlus, rrTopHtml, rrRecipesHtml,
-  rrOptionsHtml, rrStartHtml, rrState, rrAct, rrChange, rrSettingsLine, rrFresh, fbState, RR_NOT_ROUTED };`)(document, fetchImpl, () => 0, () => {}, nav);
+const rr = new Function('document', 'fetch', 'setTimeout', 'clearTimeout', 'navigator', `${board}\nlet selectedCluster = null;\n${src}
+;return { setSelected: (n) => { selectedCluster = n; }, rrTab, rrPortCheck, rrLbs, rrServersOf, rrRecipes, rrOptions, rrMoreOptions, rrConflicts, rrStartBody, rrPlus, rrTopHtml, rrRecipesHtml,
+  rrOptionsHtml, rrStartHtml, rrState, rrAct, rrChange, rrSettingsLine, rrFresh, fbState, RR_NOT_ROUTED, RR_PATHS };`)(document, fetchImpl, () => 0, () => {}, nav);
 
 let checks = 0;
 const ok = (cond, msg) => { assert.ok(cond, msg); checks += 1; };
@@ -100,6 +100,25 @@ const doc = () => ({
   eq(rr.rrServersOf(B, 'chat', NOW).map((r) => r.name), ['tf', 'tf-2', 'pair'], 'chat lists its own servers');
   eq(rr.rrServersOf(B, 'transcription', NOW).map((r) => r.name), ['stt'], 'transcription its own');
   eq(rr.rrServersOf(B, rr.RR_NOT_ROUTED, NOW).map((r) => r.name), ['loose'], 'Not routed: the one on none');
+  // THE SERVER TAB ABOVE decides the runner's tab (legacy page: clusters.js `selectedCluster`): a decision or speech
+  // server's tab opens ITS load balancer, not the default (chat) one; a tab the operator clicked stays until the server
+  // selection moves again.
+  {
+    Object.assign(rr.rrState, rr.rrFresh());
+    eq(rr.rrTab(B, rr.rrState).key, 'chat', 'no server selected: the default load balancer');
+    rr.setSelected('stt');
+    eq(rr.rrTab(B, rr.rrState).key, 'transcription', 'the selected server answers on transcription: its tab opens');
+    rr.rrAct('tab', { v: 'chat' });
+    eq(rr.rrTab(B, rr.rrState).key, 'chat', 'a tab the operator clicked stays while the selection holds');
+    rr.setSelected('tf');
+    eq(rr.rrTab(B, rr.rrState).key, 'chat', 'a chat server selected: chat');
+    rr.setSelected('stt');
+    eq(rr.rrTab(B, rr.rrState).key, 'transcription', 'the selection moved: the tab follows it');
+    rr.setSelected('loose');
+    eq(rr.rrTab(B, rr.rrState).key, 'chat', 'a server on no load balancer: the default one');
+    rr.setSelected(null);
+    Object.assign(rr.rrState, rr.rrFresh());
+  }
   const st0 = Object.assign(rr.rrFresh(), { lb: 'chat' });
   const top = rr.rrTopHtml(B, st0, NOW);
   ok(/role="tab"[^>]*aria-selected="true"[^>]*data-v="chat"/.test(top), 'the chat tab is selected');
@@ -523,5 +542,7 @@ const doc = () => ({
   ok(!xr.includes('<b>m</b>'), 'a model is escaped');
   ok(!/\.reason\.(match|split|replace|includes|startsWith|indexOf)|message\.(match|split|replace|includes|startsWith|indexOf)/.test(src), "the gateway's sentences are never parsed");
   ok(!/\bcluster\b/i.test(src.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '').replace(/cluster-[\w-]+|\bcs-model\b/g, '')), 'no "cluster" in its words (a server is a server)');
-  console.log(`recipe_runner.node.js: ${checks} checks ok`);
+  // the decision task's path: what a load balancer's endpoint relays to a server stating `systemone`
+  eq(rr.RR_PATHS.systemone, 'POST /v1/systemone', 'a decision server is called on /v1/systemone');
+console.log(`recipe_runner.node.js: ${checks} checks ok`);
 })().catch((e) => { console.error(e); process.exit(1); });

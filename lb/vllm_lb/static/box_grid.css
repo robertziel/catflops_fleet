@@ -278,11 +278,14 @@
 /* its graphs need the height; a row with none (a "+", a placeholder) is one line, a pill or a module as tall as it is */
 .machine-slot > .bg-cell.bg-folded:has(.bg-engine) { height: var(--bg-compact-h); }
 .machine-slot > .bg-cell.bg-folded:not(:has(.bg-engine, .bg-load, .bg-pill)) { max-height: var(--bg-compact-line-h); }
+/* A DECISION CARD is never clipped by the compact cell: its tiles stack their labels at a phone's width and stand taller than
+   the fixed compact height, so its cell takes its content's height (the other cells of its row keep theirs). */
+.machine-slot > .bg-cell.bg-folded:has(.card.server.decision) { height: auto; max-height: none; }
 .bg-cell.bg-folded .bg-plus { min-height: 0; padding-block: .35rem; }
 .bg-cell.bg-folded > .bg-more, .bg-cell.bg-folded .model-badge, .bg-cell.bg-folded .stats, .bg-cell.bg-folded .ceils,
 .bg-cell.bg-folded .unused, .bg-cell.bg-folded .bg-card-setup, .bg-cell.bg-folded .bg-card-acts, .bg-cell.bg-folded .rq-cell,
 .bg-cell.bg-folded .bg-pill-setup, .bg-cell.bg-folded .bg-other, .bg-cell.bg-folded .bg-cell-versions,
-.bg-cell.bg-folded .t-sub, .bg-cell.bg-folded .bg-switch .bg-why,
+.bg-cell.bg-folded .t-sub:not(.t-why), .bg-cell.bg-folded .bg-switch .bg-why,
 .bg-cell.bg-folded .bg-load-first, .bg-cell.bg-folded .bg-load-detail, .bg-cell.bg-folded .bg-load .bg-setup { display: none; }
 /* five tiles in one line: each cuts its text at its own edge, never reaches into the next */
 .bg-cell.bg-folded .tiles5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }

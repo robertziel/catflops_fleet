@@ -181,7 +181,7 @@ def _standalone(recipe: recipes.Recipe, target: recipes.Target) -> tuple[list[st
     """A one-box target's (target-file lines, compose files, engine image) — the gateway's own launch of it
     (`fleet.recipe_launch`), its image the recipe image, rendered by `fleet.launch_lines` without the box's card and
     limits (those are .env's)."""
-    from vllm_lb.fleet import _model, launch_lines, recipe_launch
+    from vllm_lb.fleet import _model, launch_lines, mfu_quant, recipe_launch
     from vllm_lb.hardware import types
     ref = recipe.model + (f"@{target.variant}" if target.variant else "")
     model = _model(f"{recipe.file} targets.{target.key}", ref, _catalog(), store=True)
@@ -191,12 +191,12 @@ def _standalone(recipe: recipes.Recipe, target: recipes.Target) -> tuple[list[st
         raise Problem(f"{recipe.file}: targets.{target.key}: hardware type {target.type} states no gpu_runtime "
                       f"({hw.gpu_runtime.source}): no compose file attaches its card")
     engine_image = recipes.image_tag(recipe, target)
-    files = _compose_files(launch, model.spec.quant_method, hw.gpu_runtime.value)
+    files = _compose_files(launch, mfu_quant(model.spec), hw.gpu_runtime.value)
     lines = [f"COMPOSE_FILE={':'.join('compose/' + f for f in files)}",
              f"RECIPE_TARGET={target.key}", f"RECIPE_BUILD={recipe.build_of(target)}",
              f"RECIPE_ENGINE_IMAGE={engine_image}",
              *launch_lines(replace(launch, image=f"{IMAGE_PREFIX}{recipe.base}:{target.key}"),
-                           quant_method=model.spec.quant_method, gpu_runtime=hw.gpu_runtime.value,
+                           quant_method=mfu_quant(model.spec), gpu_runtime=hw.gpu_runtime.value,
                            platform=recipes.platform_of(target))]
     return lines, files, engine_image
 

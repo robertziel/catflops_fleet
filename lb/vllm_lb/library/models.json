@@ -1734,6 +1734,134 @@
           4
         ]
       }
+    },
+    {
+      "id": "nemotron-3.5-decision-8b-nvfp4",
+      "label": "Nemotron 3.5 Decision 8B NVFP4 · vLLM",
+      "served_name": "nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4",
+      "family": "Nemotron Decision",
+      "sources": {
+        "weights": {
+          "hub": "huggingface",
+          "repo": "nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4",
+          "revision": "c6b695cf42f0130b159163e580d1af765c9fd804",
+          "gated": false
+        },
+        "draft": null,
+        "variants": {},
+        "notes": {
+          "draft": "a decision model: it generates no text, so it has no drafter"
+        },
+        "licenses": {
+          "weights": {
+            "value": "openmdw-1.1",
+            "source": "the model card of nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4 at c6b695cf42f0 — read 2026-12-17 off the Hugging Face API (cardData.license: openmdw-1.1). Its NOTICE (shipped in the checkpoint) names the model and tokenizer origin (nvidia/Nemotron-Labs-Diffusion-8B, NVIDIA Nemotron Open Model License) and mistralai/Ministral-3-8B-Instruct-2512-BF16 (Apache-2.0): the recipe directory's NOTICE keeps them"
+          }
+        }
+      },
+      "size_gib": 6.619,
+      "quant_method": {
+        "value": "modelopt_mixed",
+        "source": "nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4's config.json at c6b695cf42f0 (read 2026-12-17 off the Hugging Face API): quantization_config quant_method modelopt, quant_algo MIXED_PRECISION, producer modelopt 0.48.0 (NVFP4 and FP8 layers with BF16 embeddings, output head and norms; the model card's Precision row). model.safetensors 7,090,089,840 B, the whole checkpoint 7,107,438,006 B = 6.619 GiB (the same API's tree listing)"
+      },
+      "quant_format": {
+        "value": "modelopt_mixed",
+        "source": "its quantization_config's method and algorithm (this row's quant_method source): the word the other ModelOpt MIXED_PRECISION rows of this library use"
+      },
+      "format": {
+        "value": "hf",
+        "source": "a Hugging Face folder whose config.json names its architectures"
+      },
+      "architectures": {
+        "value": [
+          "NemotronForDecision"
+        ],
+        "source": "nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4's config.json at c6b695cf42f0 (read 2026-12-17 off the Hugging Face API): architectures [NemotronForDecision]; model_type ministral3, is_causal false (bidirectional attention, the model card's Architecture row)"
+      },
+      "vision": {
+        "value": false,
+        "source": "a text decision model: the model card's input is the state text and the questions; decision.json has no image layout, and the llama.cpp converter's NemotronForDecision refuses an `assets` object that is not empty (\"for text decisions\")"
+      },
+      "chat": {
+        "value": false,
+        "source": "a decision model: POST /v1/systemone answers a probability per option and no text (the model card; vLLM image vllm/vllm-openai:nemotron-3.5-decision-8b); it holds no conversation"
+      },
+      "task": {
+        "value": "decision",
+        "source": "the model card's API: POST /v1/systemone with a state and typed questions (choice, score, noul), answered with a probability per option; max_input_tokens 131,072 and 512 questions a request (decision.json). Served by vLLM from the image vllm/vllm-openai:nemotron-3.5-decision-8b"
+      },
+      "limits": {
+        "max_model_len": 131072,
+        "max_num_seqs": [
+          1,
+          16
+        ]
+      }
+    },
+    {
+      "id": "nemotron-3.5-decision-8b-q8-gguf",
+      "label": "Nemotron 3.5 Decision 8B Q8_0 · llama.cpp GGUF",
+      "served_name": "NVIDIA-Nemotron-3.5-Decision-8B-Q8_0",
+      "family": "Nemotron Decision",
+      "sources": {
+        "weights": {
+          "hub": "huggingface",
+          "repo": "dbirks/NVIDIA-Nemotron-3.5-Decision-8B-GGUF",
+          "revision": "3a8af44e3716e3bf0ee0fc62e019b4cb4a4dab67",
+          "gated": false,
+          "files": [
+            "NVIDIA-Nemotron-3.5-Decision-8B-Q8_0.gguf"
+          ]
+        },
+        "draft": null,
+        "variants": {},
+        "notes": {
+          "draft": "a decision model: it generates no text, so it has no drafter"
+        },
+        "licenses": {
+          "weights": {
+            "value": "openmdw-1.1",
+            "source": "not stated: the community conversion's own card (dbirks/NVIDIA-Nemotron-3.5-Decision-8B-GGUF at 3a8af44e3716) was not read for a licence here; it is NVIDIA's Nemotron 3.5 Decision 8B in the GGUF format, and the same model's NVFP4 checkpoint is nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4@c6b695cf42f0130b159163e580d1af765c9fd804, whose card states license `openmdw-1.1` (read 2026-12-17 off the Hugging Face API, cardData.license). That model's NOTICE (the model and tokenizer origin: nvidia/Nemotron-Labs-Diffusion-8B, NVIDIA Nemotron Open Model License; mistralai/Ministral-3-8B-Instruct-2512-BF16, Apache-2.0) is kept by the recipe directory's NOTICE",
+            "inherited_from": "nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4@c6b695cf42f0130b159163e580d1af765c9fd804"
+          }
+        }
+      },
+      "size_gib": 8.409,
+      "quant_method": {
+        "value": null,
+        "source": "NVIDIA-Nemotron-3.5-Decision-8B-Q8_0.gguf is the Q8_0 conversion (llama.cpp's 8-bit block quantisation): dbirks/NVIDIA-Nemotron-3.5-Decision-8B-GGUF at 3a8af44e3716 lists it at 9,028,874,112 B (8.409 GiB), sha256 fb6abf6cfa38b364c35c4ed1ef931d01cbc45c50d3c7823ac87d8d0fbfb6e4a7 (the repository's tree listing, read 2026-12-17); a GGUF quantisation carries no quantization_config, so there is no quant method, and the MFU byte-size patch (vLLM's) is not its"
+      },
+      "quant_format": {
+        "value": "q8_0",
+        "source": "NVIDIA-Nemotron-3.5-Decision-8B-Q8_0.gguf's own metadata: general.file_type 7 (llama.cpp's LLAMA_FTYPE_MOSTLY_Q8_0): the word `q8_0` is that file type's name, read by vllm_lb.model_facts"
+      },
+      "format": {
+        "value": "gguf",
+        "source": "a folder holding one *.gguf file (NVIDIA-Nemotron-3.5-Decision-8B-Q8_0.gguf) and no config.json: the GGUF format llama.cpp loads (the `gguf` word is read by vllm_lb.model_facts from that file)"
+      },
+      "architectures": {
+        "value": [],
+        "source": "a GGUF file names its architecture in its own metadata, not a Hugging Face `architectures` list (no config.json beside it): the format is what the engine is checked against"
+      },
+      "vision": {
+        "value": false,
+        "source": "a text decision model (the NVFP4 row's vision source): llama.cpp's decision endpoint refuses an `assets` object for it (\"for text decisions\")"
+      },
+      "chat": {
+        "value": false,
+        "source": "a decision model: POST /v1/systemone answers a probability per option and no text (llama.cpp tools/server/README.md, b13418); it holds no conversation"
+      },
+      "task": {
+        "value": "decision",
+        "source": "llama.cpp's POST /v1/systemone for a native decision model (tools/server/README.md 'POST /v1/systemone', b13418): a state and typed questions in, a probability per option out; at most 512 questions a request, the whole prompt in one batch. The same API as the NVFP4 row's"
+      },
+      "limits": {
+        "max_model_len": 131072,
+        "max_num_seqs": [
+          1,
+          16
+        ]
+      }
     }
   ]
 }

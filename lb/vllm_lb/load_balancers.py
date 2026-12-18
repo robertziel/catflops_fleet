@@ -55,6 +55,11 @@ from vllm_lb import protocols as protocol_words
 NAMED, LOOSE = "named", "loose"
 #: The tasks a load balancer may route (catalog.TASKS, by their protocols).
 TASKS = tuple(protocol_words.OF_TASK)
+#: The tasks whose requests carry a `model` that is only a LABEL: OpenAI's audio clients send a fixed `whisper-1`, so a
+#: name no transcription server serves goes loose to the load balancer's default, even a chat model's. Every other task
+#: names a model it means (a probability from THAT decision model, a chat model's answer): a name of another task's is
+#: refused, 400 (`Route.wrong_task`).
+NAME_IS_A_LABEL = frozenset({"transcription"})
 #: The task whose servers hold one context window per load balancer (lb_window.py): a conversation is spread over them.
 CHAT = "chat"
 #: A claimed name: an exact model name, or a prefix ending in ONE trailing `*`.
@@ -227,6 +232,11 @@ class Route:
     default: str = ""
     #: The load balancer's tagged default model on a LOOSE route (None: no tag) — what a substitute stands in for.
     tagged: str | None = None
+    #: A `model_not_served` refusal of a model that IS served — by servers of ANOTHER task (a chat model named on
+    #: /v1/systemone): the tasks it answers. The request is malformed for that model, not early for it, so the gateway
+    #: answers 400 (`task_not_served`), where a model nobody serves yet is a 503 that may be retried. Empty elsewhere;
+    #: never set on a load balancer's own port, which tells a client nothing of what else the gateway serves.
+    wrong_task: tuple[str, ...] = ()
 
 
 def _overlap(a: str, b: str) -> bool:
@@ -608,6 +618,17 @@ def resolve(table: Table, candidates: Iterable[Candidate], *, task: str, model: 
         + [c.server for c in candidates if c.serves(model) and c.server in table.servers
            and table.servers[c.server].task == task and mine(c.server)])
     base, _, variant = (model or "").partition("@")
+    # A MODEL ONLY SERVERS OF ANOTHER TASK KNOW (a chat model named on /v1/systemone; the speech model on a chat path):
+    # the same refusal, flagged `wrong_task` so the gateway answers 400 — never moved onto this task's model. Not on an
+    # UPLOAD (`NAME_IS_A_LABEL`): OpenAI clients send a fixed `whisper-1`, so a name of another task is loose there.
+    other = sorted({table.servers[n].task for n in table.servers if table.servers[n].task != task
+                    and model is not None and model in table.servers[n].can_run}
+                   | {table.servers[c.server].task for c in candidates if c.serves(model)
+                      and c.server in table.servers and table.servers[c.server].task != task}
+                   ) if scope is None and task not in NAME_IS_A_LABEL else []
+    if other and not knowing and model is not None:
+        return Route(NAMED, None, error="model_not_served", wrong_task=tuple(other), message=(
+            unserved + f"; it answers {' and '.join(other)} requests, and this path asks for {task}: name a {task} model"))
     if model is not None and (model in table.models or knowing or (variant and base in table.models)):
         def how(n: str) -> str:
             # WHAT WOULD MAKE IT ANSWER, in that server's own terms — never an action its routes refuse.

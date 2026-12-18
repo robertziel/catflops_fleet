@@ -40,7 +40,7 @@ const RR_NOT_ROUTED = '-not-routed';
  *  port being set ({lb, value, err}: null = none being edited), the text just copied ({v}) or to copy by hand
  *  ({text, why}). */
 function rrFresh() {
-  return { lb: undefined, wiz: null, menu: null, newLb: null, port: null, copied: null, copyHand: null };
+  return { lb: undefined, seen: null, wiz: null, menu: null, newLb: null, port: null, copied: null, copyHand: null };
 }
 const rrState = rrFresh();
 
@@ -57,10 +57,16 @@ function rrLbs(B) {
 }
 const rrRouted = (B, s) => !!s.load_balancer && fbLbs(B).some((l) => l.name === s.load_balancer);
 
-/** The tab shown: the one chosen while it still exists, else the default load balancer, else the first. */
+/** The tab shown: the one chosen while it still exists, else the load balancer of the server selected above (the server
+ *  tabs, clusters.js `selectedCluster`: a decision or speech server's tab opens ITS load balancer, never the chat one),
+ *  else the default load balancer, else the first. A tab the operator clicked holds until the server selection moves. */
 function rrTab(B, st) {
   const tabs = rrLbs(B);
-  return tabs.find((t) => t.key === st.lb) || tabs.find((t) => t.default) || tabs[0] || null;
+  const sel = typeof selectedCluster === 'string' ? selectedCluster : null;
+  if (sel !== null && st.seen !== sel) { st.seen = sel; st.lb = undefined; }
+  const server = sel === null ? null : fbServers(B).find((s) => s.name === sel);
+  return tabs.find((t) => t.key === st.lb) || (server && tabs.find((t) => t.key === server.load_balancer))
+    || tabs.find((t) => t.default) || tabs[0] || null;
 }
 
 /** The rows of tab `key`: each server with its state as the board says it, and whether "+" can add a box to it. */
@@ -307,7 +313,7 @@ const rrPortBody = (v) => (String(v).trim() === '' ? null : Number(String(v).tri
 /** THE PATH each API family is called on (vllm_lb/protocols.py) — what a load balancer's endpoint relays to a server
  *  stating it. A family this table lacks is shown by its own name, never dropped. */
 const RR_PATHS = { anthropic_messages: 'POST /v1/messages', openai_chat: 'POST /v1/chat/completions',
-  openai_transcriptions: 'POST /v1/audio/transcriptions' };
+  openai_transcriptions: 'POST /v1/audio/transcriptions', systemone: 'POST /v1/systemone' };
 
 /** WHO REACHES an endpoint published on `bind` (lb/.env LB_ENDPOINT_BIND) — the address said, never guessed past it. */
 function rrReach(bind) {

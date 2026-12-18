@@ -180,6 +180,21 @@ def test_a_current_reservation_named_by_another_start_id_is_adopted_by_its_purpo
     assert res is not None and res.job_id == made and stale == ()
 
 
+def test_a_one_host_nodes_reservation_on_the_box_is_never_a_pairs_current_or_stale_one(broker_db):
+    """THE LIVE BUG (a one-host node's start, its box shared with OFF pairs): a pair's stale scan took the node's row (a
+    cluster purpose on its box) for its own old one and, being off, RETURNED it within a second of the node asking for it.
+    A node's rows carry `inputs.cluster` (the pair's carry none), and a pair reads only its own: not as its current
+    (even where the node's start numbered its wish like the pair's generation) and not as stale."""
+    leases = BrokerLeases(CFG)
+    node = leases.reserve_for_cluster("box-a", 4, "nodeA:start1", model=MODEL, cluster="nodeA")
+    assert node is not None
+    assert seen(leases) == (None, ()), "the node's row is neither the pair's current nor a stale one of it"
+    mine = leases.reserve_for_cluster("box-a", 4, START, model=MODEL)
+    res, stale = seen(leases)
+    assert res is not None and res.job_id == mine and stale == ()
+    assert [r.job_id for r in leases.node_reservations("box-a", "nodeA")] == [node], "the node still reads its own"
+
+
 def test_the_classic_recover_never_adopts_or_closes_a_reservation(broker_db):
     leases = BrokerLeases(CFG)
     leases.reserve_for_cluster("box-a", 4, START, model=MODEL)

@@ -853,11 +853,11 @@ questions:
   # ── models ──────────────────────────────────────────────────────────────────────────────────────────────────────────
   - id: models.task
     section: models
-    ask: "What should the fleet answer: chat (/v1/chat/completions, /v1/messages), transcription (/v1/audio/transcriptions), or both?"
-    why: "a cluster serves one task; both means at least two clusters"
+    ask: "What should the fleet answer: chat (/v1/chat/completions, /v1/messages), transcription (/v1/audio/transcriptions), decision (/v1/systemone: a probability per option, no text), or several?"
+    why: "a cluster serves one task; several means at least two clusters"
     kind: multi
     choices_from: tasks
-    validate: "one or both"
+    validate: "one or more of the tasks"
     writes: ["none — narrows the library's models offered below"]
   - id: models.engine
     section: models
@@ -939,6 +939,16 @@ questions:
     kind: bool
     validate: "true or false"
     writes: ["none — informs download.hf_token"]
+  - id: newmodel.files
+    section: newmodel
+    per: newmodel
+    ask: "Which files of the repo is this model — comma-separated paths — or `all`? (A repo that publishes several checkpoints side by side, one GGUF per quant, holds one model per file.)"
+    why: "the fetch downloads, verifies and stamps only those files; another model of the same repo and revision then needs its own files, never the same folder"
+    kind: text
+    pattern: "all|[A-Za-z0-9_.+/-]+(,[A-Za-z0-9_.+/-]+)*"
+    validate: "all, or plain relative paths of the repo, each once"
+    manual: true
+    writes: ["none — the row's sources.weights.files in lb/vllm_lb/library/models.json, written by hand"]
   - id: newmodel.label
     section: newmodel
     per: newmodel
@@ -979,7 +989,7 @@ questions:
   - id: newmodel.task
     section: newmodel
     per: newmodel
-    ask: "Its task — chat or transcription — and the source that says it is served that way."
+    ask: "Its task — chat, transcription or decision — and the source that says it is served that way."
     why: "the routing key"
     kind: fact
     validate: "{value, source} with value one of the tasks"
@@ -1151,7 +1161,7 @@ questions:
     section: clusters
     per: cluster
     when: "cluster.control in [local, none]"
-    ask: "WHICH API FAMILIES does its server answer? The image is yours, so you say: anthropic_messages (POST /v1/messages — what Claude Code speaks), openai_chat (POST /v1/chat/completions), openai_transcriptions (POST /v1/audio/transcriptions). A chat server answers one or both of the first two, a transcription server the third. A request on a path it does not answer is refused naming the path it does — never relayed to be 404ed."
+    ask: "WHICH API FAMILIES does its server answer? The image is yours, so you say: anthropic_messages (POST /v1/messages — what Claude Code speaks), openai_chat (POST /v1/chat/completions), openai_transcriptions (POST /v1/audio/transcriptions), systemone (POST /v1/systemone — a decision model's probability per option). A chat server answers one or both of the first two, a transcription server the third, a decision server the fourth. A request on a path it does not answer is refused naming the path it does — never relayed to be 404ed."
     why: "one engine's builds differ (TensorFold's Python server has no /v1/messages, its native build does); the gateway routes a request only to a server that answers its path"
     kind: multi
     choices_from: protocols
@@ -1391,11 +1401,11 @@ questions:
     per: cluster
     when: "cluster.control == local or cluster.launch_known == true"
     required: false
-    ask: "The engine's tool-call parser (e.g. qwen3_coder, hermes) — REQUIRED for a chat node (clients send tools), absent for a transcription node."
+    ask: "The engine's tool-call parser (e.g. qwen3_coder, hermes) — REQUIRED for a chat node (clients send tools), absent for a transcription or a decision node."
     why: "--tool-call-parser with auto tool choice"
     kind: text
     pattern: "[A-Za-z0-9][A-Za-z0-9._:/+-]*"
-    validate: "chat: required; transcription: leave unanswered (the fleet refuses it there)"
+    validate: "chat: required; transcription and decision: leave unanswered (the fleet refuses it there)"
     prefill: fixed.tool_call_parser
     writes: ["lb/fleet/fleet.yml servers.<cluster>.launch.tool_call_parser"]
   - id: cluster.kv_cache_dtype
@@ -1668,7 +1678,7 @@ questions:
   # ── load balancers ──────────────────────────────────────────────────────────────────────────────────────────────────
   - id: load_balancers.names
     section: load_balancers
-    ask: "Name each LOAD BALANCER — a named route of ONE task behind the gateway's one port (e.g. chat, transcription). A request goes to the server that serves the model it names; a load balancer settles the rest: which servers a request naming no model walks, and which extra names it claims. One per task is the usual answer."
+    ask: "Name each LOAD BALANCER — a named route of ONE task behind the gateway's one port (e.g. chat, transcription, decision). A request goes to the server that serves the model it names; a load balancer settles the rest: which servers a request naming no model walks, and which extra names it claims. One per task is the usual answer."
     why: "the fleet's routes; every server is attached to one of them, or to none"
     kind: list
     pattern: "[A-Za-z0-9][A-Za-z0-9._-]*"
@@ -1677,7 +1687,7 @@ questions:
   - id: load_balancer.task
     section: load_balancers
     per: load_balancer
-    ask: "Which task does it route? chat — /v1/messages and /v1/chat/completions; transcription — /v1/audio/transcriptions."
+    ask: "Which task does it route? chat — /v1/messages and /v1/chat/completions; transcription — /v1/audio/transcriptions; decision — /v1/systemone."
     why: "a load balancer routes one task; only servers of that task attach to it"
     kind: choice
     choices_from: tasks

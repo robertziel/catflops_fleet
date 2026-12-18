@@ -34,7 +34,7 @@ GPU_RUNTIMES = ("nvidia", "rocm")
 NODE_GPU = tuple(f"node-gpu.{rt}.yml" for rt in GPU_RUNTIMES)
 #: Which server the node runs, one compose override per engine family (lb/vllm_lb/fleet.py ENGINES, the catalog row's
 #: `node_engine`): up.sh picks the file BY THAT VALUE (EDGE_NODE_ENGINE), never by a branch on a model.
-ENGINES = ("vllm", "faster-whisper", "nemo", "sglang", "tensorfold")
+ENGINES = ("vllm", "faster-whisper", "nemo", "sglang", "tensorfold", "llamacpp")
 NODE_ENGINE = tuple(f"node-engine.{e}.yml" for e in ENGINES)
 #: THE SIGNED-IN EDGE (docker-compose.yml: two gates + nginx on nginx.conf.template) is built against a private
 #: sign-in client, so the public release ships WITHOUT it: PUBLISHING.md's recipe drops those two files and
@@ -1544,3 +1544,59 @@ class StandaloneGpuRuntime(unittest.TestCase):
         self.assertEqual(tuple(re.findall(r'"([a-z]+)"', m.group(1))), GPU_RUNTIMES)
         for name in NODE_GPU:
             self.assertTrue((SA / name).is_file(), name)
+
+
+class StandaloneLlamacppNode(unittest.TestCase):
+    """THE LLAMA.CPP NODE (node-engine.llamacpp.yml, EDGE_NODE_ENGINE=llamacpp): llama-server on a GGUF checkpoint.
+    Its entrypoint is run here for real, with a `llama-server` that prints its argv, over a model folder in a temp dir:
+    the one *.gguf in the folder is started, zero or several are refused; a decision model reads its whole prompt in one
+    batch, so --batch-size and --ubatch-size are the window of ONE seat and --ctx-size the window of every seat."""
+
+    FILE = SA / "node-engine.llamacpp.yml"
+
+    def _node(self) -> str:
+        return self.FILE.read_text().split("\n  node:", 1)[1]
+
+    def _run(self, gguf: tuple[str, ...], **env: str):
+        import json
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        models = tmp / "models"
+        (models / "ckpt").mkdir(parents=True)
+        for name in gguf:
+            (models / "ckpt" / name).write_bytes(b"")
+        fake = tmp / "llama-server"
+        fake.write_text(f"#!{sys.executable}\nimport json, os, sys\n"
+                        "print(json.dumps({'argv': sys.argv[1:], 'env': dict(os.environ)}))\n")
+        fake.chmod(0o755)
+        script = re.search(r"\n      - '(.*)'\n", self._node(), re.S).group(1).replace("$$", "$")
+        script = script.replace("/app/llama-server", str(fake)).replace("/models/", f"{models}/")
+        base = {"PATH": "/usr/bin:/bin", "EDGE_NODE_NICE": "10", "EDGE_NODE_MODEL": "ckpt",
+                "EDGE_NODE_SERVED_NAME": "decider", "EDGE_NODE_MAX_MODEL_LEN": "32768", "EDGE_NODE_MAX_NUM_SEQS": "4"}
+        r = subprocess.run(["/bin/sh", "-c", script], env={**base, **env}, capture_output=True, text=True, timeout=30)
+        return r, (json.loads(r.stdout) if r.returncode == 0 else None)
+
+    def test_it_starts_the_one_gguf_with_the_window_of_a_seat_as_the_batch(self):
+        r, got = self._run(("m-BF16.gguf",))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        argv = got["argv"]
+        pairs = {a: argv[i + 1] for i, a in enumerate(argv) if a.startswith("-") and i + 1 < len(argv)}
+        self.assertTrue(pairs["--model"].endswith("/ckpt/m-BF16.gguf"))
+        self.assertEqual((pairs["--alias"], pairs["--port"], pairs["--parallel"]), ("decider", "8000", "4"))
+        self.assertEqual((pairs["--batch-size"], pairs["--ubatch-size"], pairs["--ctx-size"]),
+                         ("32768", "32768", str(32768 * 4)), "one batch holds a whole prompt; the context is every seat's")
+        self.assertEqual(pairs["--gpu-layers"], "all")
+        self.assertIn("--metrics", argv)
+
+    def test_it_refuses_no_gguf_and_several_naming_the_folder(self):
+        for names, said in (((), "holds 0 "), (("a.gguf", "b.gguf"), "holds 2 ")):
+            r, _ = self._run(names)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("llamacpp:", r.stderr)
+            self.assertIn(said, r.stderr)
+
+    def test_the_vulkan_card_is_the_nodes_card_and_the_port_is_the_nodes(self):
+        code = "\n".join(ln for ln in self._node().splitlines() if not ln.lstrip().startswith("#"))
+        self.assertIn('GGML_VK_VISIBLE_DEVICES: "${EDGE_NODE_GPU:?', code,
+                      "a Vulkan build does not read ROCR_VISIBLE_DEVICES: the card is picked by its own variable")
+        self.assertIn("localhost:8000/health", code, "the image's own healthcheck asks :8080, where nothing listens")
+        self.assertNotIn("vllm", code)

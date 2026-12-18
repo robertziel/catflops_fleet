@@ -1,0 +1,77 @@
+# HELP llamacpp:prompt_tokens_total Number of prompt tokens processed, excluding cached tokens
+# TYPE llamacpp:prompt_tokens_total counter
+llamacpp:prompt_tokens_total 77815
+# HELP llamacpp:prompt_tokens_cached_total Number of prompt tokens reused from the cache
+# TYPE llamacpp:prompt_tokens_cached_total counter
+llamacpp:prompt_tokens_cached_total 0
+# HELP llamacpp:prompt_seconds_total Total time spent processing prompts
+# TYPE llamacpp:prompt_seconds_total counter
+llamacpp:prompt_seconds_total 78.5569
+# HELP llamacpp:tokens_predicted_total Number of generation tokens processed
+# TYPE llamacpp:tokens_predicted_total counter
+llamacpp:tokens_predicted_total 0
+# HELP llamacpp:tokens_predicted_seconds_total Total time spent generating tokens
+# TYPE llamacpp:tokens_predicted_seconds_total counter
+llamacpp:tokens_predicted_seconds_total 0
+# HELP llamacpp:n_decode_total Total number of llama_decode() calls, excluding speculative decoding and multimodal decoding
+# TYPE llamacpp:n_decode_total counter
+llamacpp:n_decode_total 159
+# HELP llamacpp:n_tokens_max Largest observed sequence length (prompt + generation)
+# TYPE llamacpp:n_tokens_max counter
+llamacpp:n_tokens_max 11174
+# HELP llamacpp:spec_decode_num_draft_tokens_total Speculative: Total draft tokens generated
+# TYPE llamacpp:spec_decode_num_draft_tokens_total counter
+llamacpp:spec_decode_num_draft_tokens_total 0
+# HELP llamacpp:spec_decode_num_accepted_tokens_total Speculative: Total draft tokens accepted by the target model
+# TYPE llamacpp:spec_decode_num_accepted_tokens_total counter
+llamacpp:spec_decode_num_accepted_tokens_total 0
+# HELP llamacpp:spec_decode_num_drafts_total Speculative: Total speculative decoding verification steps
+# TYPE llamacpp:spec_decode_num_drafts_total counter
+llamacpp:spec_decode_num_drafts_total 0
+# HELP llamacpp:prompt_cache_disk_saves_total Disk prompt cache: Number of prompts saved
+# TYPE llamacpp:prompt_cache_disk_saves_total counter
+llamacpp:prompt_cache_disk_saves_total 0
+# HELP llamacpp:prompt_cache_disk_save_bytes_total Disk prompt cache: Number of bytes written
+# TYPE llamacpp:prompt_cache_disk_save_bytes_total counter
+llamacpp:prompt_cache_disk_save_bytes_total 0
+# HELP llamacpp:prompt_cache_disk_save_seconds_total Disk prompt cache: Total time spent saving prompts
+# TYPE llamacpp:prompt_cache_disk_save_seconds_total counter
+llamacpp:prompt_cache_disk_save_seconds_total 0
+# HELP llamacpp:prompt_cache_disk_loads_total Disk prompt cache: Number of prompts loaded
+# TYPE llamacpp:prompt_cache_disk_loads_total counter
+llamacpp:prompt_cache_disk_loads_total 0
+# HELP llamacpp:prompt_cache_disk_load_bytes_total Disk prompt cache: Number of bytes read
+# TYPE llamacpp:prompt_cache_disk_load_bytes_total counter
+llamacpp:prompt_cache_disk_load_bytes_total 0
+# HELP llamacpp:prompt_cache_disk_load_seconds_total Disk prompt cache: Total time spent loading prompts
+# TYPE llamacpp:prompt_cache_disk_load_seconds_total counter
+llamacpp:prompt_cache_disk_load_seconds_total 0
+# HELP llamacpp:prompt_cache_disk_evictions_total Disk prompt cache: Number of files removed to stay under the size limit
+# TYPE llamacpp:prompt_cache_disk_evictions_total counter
+llamacpp:prompt_cache_disk_evictions_total 0
+# HELP llamacpp:prompt_tokens_seconds Average prompt throughput in tokens/s
+# TYPE llamacpp:prompt_tokens_seconds gauge
+llamacpp:prompt_tokens_seconds 990.556
+# HELP llamacpp:predicted_tokens_seconds Average generation throughput in tokens/s
+# TYPE llamacpp:predicted_tokens_seconds gauge
+llamacpp:predicted_tokens_seconds 0
+# HELP llamacpp:requests_processing Number of requests processing
+# TYPE llamacpp:requests_processing gauge
+llamacpp:requests_processing 1
+# HELP llamacpp:requests_deferred Number of requests deferred
+# TYPE llamacpp:requests_deferred gauge
+llamacpp:requests_deferred 0
+# HELP llamacpp:n_busy_slots_per_decode Average number of busy slots per llama_decode() call
+# TYPE llamacpp:n_busy_slots_per_decode gauge
+llamacpp:n_busy_slots_per_decode 1
+# HELP llamacpp:prompt_cache_disk_files Disk prompt cache: Number of files in the directory
+# TYPE llamacpp:prompt_cache_disk_files gauge
+llamacpp:prompt_cache_disk_files 0
+# HELP llamacpp:prompt_cache_disk_bytes Disk prompt cache: Size of the directory in bytes
+# TYPE llamacpp:prompt_cache_disk_bytes gauge
+llamacpp:prompt_cache_disk_bytes 0
+# HELP llamacpp:prompt_cache_disk_skips_total Disk prompt cache: Number of saves skipped by reason
+# TYPE llamacpp:prompt_cache_disk_skips_total counter
+llamacpp:prompt_cache_disk_skips_total{reason="lora"} 0
+llamacpp:prompt_cache_disk_skips_total{reason="min_tokens"} 0
+llamacpp:prompt_cache_disk_skips_total{reason="quota"} 0

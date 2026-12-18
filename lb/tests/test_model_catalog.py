@@ -657,7 +657,7 @@ def test_the_status_view_carries_what_both_pickers_need():
                           "inkling-2-mini-tensorfold-nvfp4",
                           DENSE, SEEDED, DFLASH, SGLANG, GLM, DSV4, "mai-ui-2b", "whisper-large-v3-turbo",
                           "faster-whisper-large-v3-turbo", "faster-whisper-large-v3",
-                          "parakeet-tdt-0.6b-v3"]
+                          "parakeet-tdt-0.6b-v3", "nemotron-3.5-decision-8b-nvfp4", "nemotron-3.5-decision-8b-q8-gguf"]
     assert view[DENSE] == {
         "id": DENSE, "label": "Qwen3.8 27B · dense NVFP4", "served_name": "Qwen/Qwen3.8-27B", "size_gib": 20.4,
         "limits": {"max_model_len": 262144, "max_num_seqs": [1, 48]},

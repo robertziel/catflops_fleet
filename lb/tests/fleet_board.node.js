@@ -42,7 +42,8 @@ const tabs = [];
 const fb = new Function('document', 'fetch', 'selectTab', 'setTimeout', 'clearTimeout', `${src}
 ;return { fbPhase, fbLayout, fbSvg, fbBarHtml, fbPopHtml, fbPickerHtml, fbStartBody, fbNewLbName, fbSummary, fbVerdicts,
   fbFreshUi, fbAct, fbChange, fbGo, fbRefresh, fbState, fbKey, fbSpans, fbEscape, fbPick, fbFit, FB_RH,
-  fbDockFacts, fbDockHtml, fbDockPill, fbDockBusy, fbLive, fbSayHtml, fbSay, fbSayPaint, fbModalClosed, fbDockFits };`)(
+  fbDockFacts, fbDockHtml, fbDockPill, fbDockBusy, fbLive, fbSayHtml, fbSay, fbSayPaint, fbModalClosed, fbDockFits,
+  fbTask, FB_SEAT_WORDS };`)(
   document, fetchImpl, (n, f) => tabs.push([n, f]), () => 0, () => {});
 
 let checks = 0;
@@ -433,6 +434,13 @@ const doc = () => ({
   ok(h.includes('behind transcription') && h.includes('data-recipe="ears"') && !h.includes('data-recipe="small"'), 'from a load balancer: its task only');
   ok(h.includes('<div class="fb-pk-head">Add recipe<small>'), 'the picker lists recipes and says so: "Add recipe"');
   ok(!/add a model/i.test(src), 'no "Add a model" left in the module (operator: the picker lists recipes)');
+}
+
+// ── 8b. the decision task: its name for people, and what a seat of it holds ─────────────────────────
+{
+  eq([fb.fbTask('chat'), fb.fbTask('transcription'), fb.fbTask('decision')], ['Chat', 'Speech-to-text', 'Decisions'], 'a task\'s words');
+  eq(fb.FB_SEAT_WORDS, { chat: 'chats', transcription: 'transcriptions', decision: 'decisions' }, 'what a seat holds, by task');
+  eq(fb.fbTask('someday'), 'someday', 'a task the table does not know is shown as the API names it');
 }
 
 // ── 9. writes and reads ────────────────────────────────────────────────────────────────────────────────────

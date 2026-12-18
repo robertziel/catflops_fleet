@@ -7,8 +7,11 @@ A model's facts are never TYPED from memory or a model card: they are read at ST
 and each carries its source — the file, the key, the date it was read. What it reads:
 
   format          `hf` (a config.json naming `architectures`), `ctranslate2` (model.bin beside a config.json that names
-                  none — faster-whisper's conversion), `nemo` (a .nemo archive)
-  architectures   config.json `architectures` ([] for a format that has none: the engine is checked by format)
+                  none — faster-whisper's conversion), `nemo` (a .nemo archive), `gguf` (one *.gguf file and no config.json —
+                  llama.cpp's checkpoint; quant format `none` for F32/F16/BF16, `q8_0` for Q8_0, any other file type
+                  refused until a word is defined for it)
+  architectures   config.json `architectures` ([] for a format that has none — a GGUF names its architecture in its own
+                  metadata: the engine is checked by format)
   quant_method    config.json `quantization_config.quant_method` (None: unquantised, or MLX's own)
   quant_format    what the engine and the accelerator are checked against: the quant method, `mlx` for MLX's own
                   `quantization` block, `none` for unquantised weights
@@ -36,6 +39,85 @@ def _fact(value, source: str) -> dict:
     return {"value": value, "source": source}
 
 
+#: GGUF's metadata value types (ggml's gguf.h): the fixed sizes of the scalar ones; 8 is a string, 9 an array.
+_GGUF_SCALAR = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+#: `general.file_type` (llama.cpp's llama_ftype, include/llama.h) of the UNQUANTISED files: 0 F32, 1 F16, 32 BF16 — read
+#: as quant format `none`.
+GGUF_UNQUANTISED = {0: "F32", 1: "F16", 32: "BF16"}
+#: The quantised file types that have a quant-format WORD here, named as llama.cpp names the type, lowercase: 7 Q8_0 -> `q8_0`.
+#: Every other file type is refused until a word is defined for it (and its build lists it).
+GGUF_QUANTISED = {7: "q8_0"}
+
+
+def _gguf_metadata(path: Path, wanted: tuple[str, ...]) -> dict:
+    """The `wanted` keys of a GGUF file's metadata (header: "GGUF", version u32, tensor count u64, key count u64, then
+    key/type/value triples), read in file order and stopping at the last of them — never the whole file, never the
+    tensors. ValueError naming the file where it is no GGUF v2/v3 file or ends inside the metadata."""
+    import struct
+    found: dict = {}
+    with open(path, "rb") as f:
+        def take(n: int) -> bytes:
+            raw = f.read(n)
+            if len(raw) != n:
+                raise ValueError(f"{path.name}: ends inside its metadata (a truncated GGUF file)")
+            return raw
+
+        def string() -> str:
+            return take(struct.unpack("<Q", take(8))[0]).decode("utf-8", "replace")
+
+        def skip(kind: int) -> None:
+            if kind in _GGUF_SCALAR:
+                take(_GGUF_SCALAR[kind])
+            elif kind == 8:
+                string()
+            elif kind == 9:
+                inner, count = struct.unpack("<IQ", take(12))
+                for _ in range(count):
+                    skip(inner)
+            else:
+                raise ValueError(f"{path.name}: metadata value of unknown type {kind}")
+
+        if f.read(4) != b"GGUF":
+            raise ValueError(f"{path.name}: not a GGUF file (it does not start with GGUF)")
+        version, _tensors, keys = struct.unpack("<IQQ", take(20))
+        if version not in (2, 3):
+            raise ValueError(f"{path.name}: GGUF version {version}: only 2 and 3 are read")
+        for _ in range(keys):
+            key = string()
+            kind = struct.unpack("<I", take(4))[0]
+            if key in wanted:
+                found[key] = string() if kind == 8 else struct.unpack(
+                    {4: "<I", 5: "<i", 10: "<Q", 11: "<q"}.get(kind) or "<I", take(_GGUF_SCALAR[kind]))[0]
+                if len(found) == len(wanted):
+                    break
+            else:
+                skip(kind)
+    return found
+
+
+def _gguf_facts(files: list[Path], where: str) -> dict:
+    """The facts of a folder holding ONE GGUF file: format `gguf`, no architectures, the quant word of its file type. ValueError for two files, for a file with no architecture or file type, and for a quantised file type."""
+    if len(files) != 1:
+        raise ValueError(f"{files[0].parent}: {len(files)} .gguf files ({', '.join(f.name for f in files)}): llama.cpp's "
+                         f"node starts the one it finds, so a checkpoint folder holds exactly one")
+    gguf = files[0]
+    meta = _gguf_metadata(gguf, ("general.architecture", "general.file_type"))
+    for key in ("general.architecture", "general.file_type"):
+        if key not in meta:
+            raise ValueError(f"{gguf}: no {key} in its metadata: not a checkpoint this tool reads")
+    ftype = meta["general.file_type"]
+    if ftype not in GGUF_UNQUANTISED and ftype not in GGUF_QUANTISED:
+        raise ValueError(f"{gguf}: general.file_type {ftype} has no quant format word: only "
+                         + ", ".join(f"{k} ({v})" for k, v in {**GGUF_UNQUANTISED, **GGUF_QUANTISED}.items()) + " are read")
+    word = "none" if ftype in GGUF_UNQUANTISED else GGUF_QUANTISED[ftype]
+    named = GGUF_UNQUANTISED.get(ftype, GGUF_QUANTISED.get(ftype))
+    return {"format": _fact("gguf", f"{where}: {gguf.name}, a GGUF file (general.architecture {meta['general.architecture']!r}) and no config.json"),
+            "architectures": _fact([], f"{where}: a GGUF file names its architecture in its own metadata, never a Hugging Face `architectures` list"),
+            "quant_method": _fact(None, f"{where}: {gguf.name} carries no quantization_config"),
+            "quant_format": _fact(word, f"{where}: {gguf.name}: general.file_type {ftype} ({named})" + (", unquantised" if word == "none" else "")),
+            "shape": {}}
+
+
 def facts_of(folder: str | Path, *, today: str | None = None) -> dict:
     """The facts of the checkpoint in `folder` — or ValueError naming the folder and what it lacks."""
     d = Path(folder)
@@ -50,8 +132,11 @@ def facts_of(folder: str | Path, *, today: str | None = None) -> dict:
                 "quant_method": _fact(None, f"{where}: a .nemo archive carries no quantization_config"),
                 "quant_format": _fact("none", f"{where}: unquantised (no quantization_config)"),
                 "shape": {}}
+    ggufs = sorted(d.glob("*.gguf")) if d.is_dir() else []
+    if cfg is None and ggufs:
+        return _gguf_facts(ggufs, where)
     if not isinstance(cfg, dict):
-        raise ValueError(f"{d}: no config.json (and no .nemo archive) — not a checkpoint folder this tool reads")
+        raise ValueError(f"{d}: no config.json (and no .nemo or .gguf file) — not a checkpoint folder this tool reads")
     arch = cfg.get("architectures")
     if arch is None:
         if not (d / "model.bin").is_file():

@@ -76,6 +76,12 @@ def test_nothing_under_lb_names_the_deployment_it_was_built_on():
     assert found == {}, f"deployment words in the tree: {found}"
 
 
+def test_no_path_under_lb_names_the_deployment_either():
+    """A folder or file NAME is read as the content is (a set-aside folder was once named for the host it ran on)."""
+    found = {str(p.relative_to(LB)): hits for p in _tree_files() if (hits := offenders(str(p.relative_to(LB)).replace("/", " ")))}
+    assert found == {}, f"deployment words in a path: {found}"
+
+
 def test_the_guard_bites_a_planted_word(tmp_path):
     """The proof the scan is live: a file holding the canary — as a word, inside a hyphenated name, in any case — is
     caught; a file that only has the product spelling (ALLOWED) is not."""

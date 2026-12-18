@@ -120,10 +120,17 @@ class StartupProgress:
     #: when that line carries no time of its own (a tqdm bar). Not part of `view()`: it is the stall clock's
     #: (`cluster_loop._track`), so the silence a restarted LB states is the head's, not the LB's.
     printed_at: float | None = None
+    #: THE FLASHINFER AUTOTUNE'S BAR, (operation, completed, total), while the step is AUTOTUNING and a frame was read.
+    #: It is in `view()` because the step is long and prints nothing else: a decision model's first start tunes for six
+    #: minutes (359 s, 2026-12-17) in bars alone, and the stall clock restarts only when the view changes.
+    tuning: tuple[str, int, int] | None = None
 
     def view(self) -> dict:
         """`cluster.loading`, the contract the page reads."""
         out: dict = {"phase": self.phase, "steps": list(self.steps)}
+        if self.tuning is not None:
+            op, completed, total = self.tuning
+            out["tuning"] = {"op": op, "completed": completed, "total": total}
         if self.counting and self.passes:
             now = self.passes[-1]
             out.update(completed=now.completed, total=now.total, percent=now.percent)
@@ -147,6 +154,9 @@ _BAR = re.compile(r"Loading safetensors checkpoint shards|Multi-thread loading s
 _DRAFTER_METHOD = re.compile(r"speculative_config.{0,30}?method'?\s*[=:]\s*'(\w+)'"
                              r"|'speculative_algorithm':\s*'(\w+)'")
 _DRAFTER_ARCH = re.compile(r"Resolved architecture: (\w*(?:MTP|Draft\w*))\b")
+#: FlashInfer's autotuner bar, `[AutoTuner]: Tuning fp8_gemm:  17%|█▋  | 4/23 [00:01<…]`: the operation and its count. A
+#: `\\r` frame is not a line end, so a line may hold many: the last wins.
+_TUNING = re.compile(r"\[AutoTuner\]: Tuning ([\w.-]+):\s*\d+%\|[^|]*\|\s*(\d+)/(\d+)")
 _COMPILE = re.compile(r"Using cache directory: \S*/(\w+) for vLLM's torch\.compile")
 _LOAD_BEGINS = "Loading model from scratch"
 _LOAD_PASS_ENDS = "Loading weights took"
@@ -340,8 +350,9 @@ def read_startup(log: str, *, now: float | None = None) -> StartupProgress | Non
     phase = ""
     steps: list[str] = []
     moved_at: float | None = None
+    tuning: tuple[str, int, int] | None = None
     for line in log.split("\n"):
-        before = (phase, counting, len(passes), passes[-1] if passes else None)
+        before = (phase, counting, len(passes), passes[-1] if passes else None, tuning)
         if load_begins in line:
             # vLLM prints its opener ONCE, before the whole load, so it resets what came before. SGLang
             # prints "Load weight begin." per PASS — the target's, then the drafter's — so resetting there
@@ -371,6 +382,10 @@ def read_startup(log: str, *, now: float | None = None) -> StartupProgress | Non
                                       drafter=drafter)
                 passes.append(LoadPass(name, completed, total, percent))
             counting, phase = True, StartupPhase.loading(passes[-1].name)
+        elif (bars := _TUNING.findall(line)):
+            op, completed, total = bars[-1]
+            tuning = (op, int(completed), int(total))
+            counting, phase = False, StartupPhase.AUTOTUNING
         elif load_pass_ends in line:
             name = passes[-1].name if counting else LoadPass.named(finished + 1, load_in_view=load_in_view,
                                                                    drafter=drafter)
@@ -399,11 +414,13 @@ def read_startup(log: str, *, now: float | None = None) -> StartupProgress | Non
                     phase = StartupPhase.loading(name)
         # THE TRAIL. One read is handed the whole tail, so every step the start passed through is in
         # front of it; reporting only `phase` is what threw ten of generation 109's nineteen away.
+        if phase != StartupPhase.AUTOTUNING:
+            tuning = None
         if phase and (not steps or steps[-1] != phase):
             steps.append(phase)
-        if (phase, counting, len(passes), passes[-1] if passes else None) != before:
+        if (phase, counting, len(passes), passes[-1] if passes else None, tuning) != before:
             moved_at = printed_at(line, now)
-    return StartupProgress(phase, tuple(passes), counting, tuple(steps), moved_at) if phase else None
+    return StartupProgress(phase, tuple(passes), counting, tuple(steps), moved_at, tuning) if phase else None
 
 
 #: THE PREFILL BUDGET THE ENGINE RUNS, in its own words — what the LB SENT is not evidence of what the engine took

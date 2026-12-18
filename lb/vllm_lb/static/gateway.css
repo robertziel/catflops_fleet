@@ -699,6 +699,8 @@ body {
    figure in ink, a middle dot between pairs. One row for every small figure the card measures. */
 .stats { display: block; min-width: 0; font-size: var(--small); line-height: 1.4;
   height: 1.4em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* `.wrap`: a decision card's row (its pairs are not cut at a phone's width): as many lines as the card's width needs. */
+.stats.wrap { height: auto; white-space: normal; overflow: visible; text-overflow: clip; }
 .stat { display: inline; white-space: nowrap; }
 .stat:not(:first-child) { margin-left: .45rem; }
 .stat:not(:first-child)::before { content: "\00b7"; color: var(--ink-faint); margin-right: .15rem; }

@@ -77,6 +77,9 @@ def test_every_cluster_recipe_states_its_gb10_pair_target_and_every_stated_knob_
             assert all(t.boxes == 1 for t in r.targets.values()) and (r.node_build is not None or not r.targets), \
                 r.model
             for t in r.targets.values():
+                if t.settings is None:                  # no tested settings: the target says why, in words
+                    assert t.source, (r.model, t.key)
+                    continue
                 assert set(t.settings) == set(recipes.NODE_KNOBS), r.model
                 for knob, value in t.settings.items():
                     assert (value is None) == (t.source_of(knob) == ""), (r.model, knob)

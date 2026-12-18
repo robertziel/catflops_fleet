@@ -488,7 +488,8 @@ class BrokerLeases:
 
         None overall when the rows cannot be read — never "no reservation". Open ones are found by
         their PURPOSE TAG among our open lease runs, so a restarted LB adopts what it asked for and an
-        older generation's is found to be returned. This generation's is then looked up by its derived
+        older generation's is found to be returned — the PAIR'S rows only: a one-host node's carry `inputs.cluster`
+        and are read by `node_reservations`. This generation's is then looked up by its derived
         id, so one that ended — even one whose run someone closed — still reads as ended."""
         from queue_workflows import db, node_queue, run_store
 
@@ -505,9 +506,12 @@ class BrokerLeases:
             found = []
             for run_id in run_ids:
                 for job in node_queue.list_jobs_for_run(run_id):
-                    tag = (job.get("inputs") or {}).get("purpose")
+                    inputs = job.get("inputs") or {}
+                    tag = inputs.get("purpose")
                     box = next((str(b) for b in (job.get("force_box") or []) if b), None)
-                    if is_cluster_purpose(tag) and box in current:
+                    # A ONE-HOST NODE'S ROW (`inputs.cluster`, `_cluster_reservation_kwargs`) is that node's, never the
+                    # pair's: read as stale, an off pair returned it a second after the node asked for it
+                    if is_cluster_purpose(tag) and box in current and "cluster" not in inputs:
                         found.append((run_id, job, tag, box))
             for run_id, job, tag, box in sorted(found, key=lambda f: f[0] != derived[f[3]]):
                 if tag == purpose and current[box] is None:

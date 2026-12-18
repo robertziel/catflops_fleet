@@ -534,6 +534,38 @@
         "max_num_seqs": 4,
         "source": "measured 2026-12-15 on one GB10 (DGX Spark) of this fleet, tensorfold-qwen4nv12:c05d9ff3-v1.2-fleet.1 (images/tensorfold.yml qwen4nv12), stien95/Qwen4-35B-A3B-Uncensored-NVFP4 @ 2ff264aa with RadixArk/Qwen4-35B-A3B-NVFP4's config.json in place of its own, the DFlash2 drafter RadixArk/Qwen4-35B-A3B-Dflash2 @ 162f0a55, --context 131072 --parallel 4 --prompt-cache-gib 0. The engine's start line: 'model 24.94 GiB; 4 streams at once, 3.50 GiB each at a 131072-token window, of 65.2 GiB left after a 12.2 GiB reserve' — 14.0 GiB of stream caches, which the recipe's kv_cache_memory (14 GiB) states. The WHOLE engine, read as the drop of /proc/meminfo MemAvailable from the engine stopped (104.03 GiB) to its lowest under 4 concurrent prompts of about 124,500 tokens (58.32 GiB, sampled every 1 s; all 4 answered, 140 s): 45.71 GiB — 31.71 beside the stream caches, kept as 31.8, rounded up. The original reads 26.48 the same way with the same start line; the 5.2 GiB between them is not explained and is kept, not trimmed. The startup reserve (12.2 GiB here) is not in it"
       }
+    },
+    {
+      "model": "nemotron-3.5-decision-8b-nvfp4",
+      "covers": [
+        {
+          "engine": "vllm",
+          "accelerator": "nvidia-sm121",
+          "tp": 1
+        }
+      ],
+      "covers_source": "the engine_memory source below names the run it was measured on",
+      "engine_memory": {
+        "gib": 20.4,
+        "max_num_seqs": 4,
+        "source": "measured 2026-12-17 on one GB10, the pinned image vllm/vllm-openai:nemotron-3.5-decision-8b (vLLM 0.35.0rc1.dev724, MAX_JOBS=3), --max-model-len 32768 --max-num-batched-tokens 32768 --max-num-seqs 4 --gpu-memory-utilization 0.30: the WHOLE engine, read as the drop of /proc/meminfo MemAvailable from the engine stopped (107.40 GiB) to its lowest (87.01 GiB, sampled every 5 s) under 3,187 answered requests, 1 and 4 at a time, prompts of about 440 and about 11,700 tokens — 20.39 GiB, kept as 20.4. NO 32,768-token prompt was sent, so the peak at a full window is not measured. For information: nvidia-smi showed 7,529 MiB right after the start and 15,861 MiB at the peak; vLLM's own line is 'Model loading took 6.71 GiB memory'. The model has no KV cache (vLLM: 'the model has no KV cache')"
+      }
+    },
+    {
+      "model": "nemotron-3.5-decision-8b-q8-gguf",
+      "covers": [
+        {
+          "engine": "llamacpp",
+          "accelerator": "amd-gfx1151",
+          "tp": 1
+        }
+      ],
+      "covers_source": "the engine_memory source below names the run it was measured on",
+      "engine_memory": {
+        "gib": 16.4,
+        "max_num_seqs": 1,
+        "source": "measured 2026-12-18 on one Radeon 8060S, llama.cpp b13409 (Vulkan build), the Q8_0 file, window 16384, --parallel 1, batch and ubatch 16384: the GTT used by the engine, 16.41 GiB after 12 long questions of about 11,250 tokens, kept as 16.4. NO 16,384-token question was sent: the largest was 16,307 tokens, so the peak at a full window is not measured"
+      }
     }
   ]
 }

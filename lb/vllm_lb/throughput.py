@@ -414,6 +414,7 @@ class Throughput:
                 "kv_disk": self.kv_disk(),
                 "engine_config": engine_config,
                 "speech": self.speech(),
+                "decision": self.decision(),
                 **common}
 
     def kv_offload(self) -> dict | None:
@@ -750,6 +751,21 @@ class Throughput:
                 **{k: scrape.get(k) for k in ("seats", "queue_capacity", "running", "waiting", "gpu_memory_bytes")},
                 "totals": {"audio_seconds": scrape.get("audio_seconds_total"),
                            **{word: scrape.get(f"requests_{name}_total") for name, word in SPEECH_OUTCOMES.items()}}}
+
+    def decision(self) -> dict:
+        """THE DECISION FIGURES (a server whose task is decision — it generates no text and keeps no KV worth
+        showing): the prompt tokens it read per second (`PROMPT_WINDOW_S`), the requests it answered per minute
+        (`SPEECH_WINDOW_S`: finished requests' own counter, an engine that writes none says not exposed), the queue as the
+        last scrape read it and the totals since the engine started — each null with its why, never another engine's
+        figure."""
+        prompt, finished = self._read("prompt", "finished")
+        scrape = self._last_scrape or {}
+        return {"prompt_tok_s": prompt.tok_s, "prompt_why": prompt.why, "prompt_window_s": prompt.window_s,
+                "requests_per_min": None if finished.tok_s is None else finished.tok_s * 60,
+                "requests_why": finished.why, "window_s": finished.window_s,
+                **{k: scrape.get(k) for k in ("running", "waiting")},
+                "totals": {"requests": scrape.get("requests_finished_total"),
+                           "prompt_tokens": scrape.get("prompt_tokens_total")}}
 
     def _spec_decode(self) -> dict:
         """MTP: the share of drafted tokens accepted, and the tokens a draft step emits."""

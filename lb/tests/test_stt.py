@@ -24,7 +24,8 @@ from vllm_lb.catalog import document, NODE_ENGINES, TASKS, ModelCatalog
 from vllm_lb.config import Config
 from vllm_lb.fleet import ENGINES, node_env, parse_fleet, validate_launch
 from tests.routing import serving
-from vllm_lb.router import TRANSCRIPTION_PATHS, choose, task_of_path
+from vllm_lb.protocols import OPENAI_TRANSCRIPTIONS, PATHS
+from vllm_lb.router import choose, task_of_path
 from vllm_lb.state import CLUSTER, Backend, Snapshot
 from tests.wiring import WIRING
 
@@ -219,7 +220,7 @@ def test_a_chat_nodes_env_names_the_vllm_engine_and_its_tool_parser():
 # ── routing by task ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 def test_the_audio_paths_are_the_transcription_task():
-    for path in TRANSCRIPTION_PATHS:
+    for path in PATHS[OPENAI_TRANSCRIPTIONS]:
         assert task_of_path(path) == "transcription"
     assert task_of_path("/v1/audio/transcriptions?x=1") == "transcription"
     for path in ("/v1/chat/completions", "/v1/messages", "/v1/completions", "/v1/embeddings"):

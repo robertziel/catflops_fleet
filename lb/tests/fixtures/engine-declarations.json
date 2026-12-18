@@ -512,5 +512,81 @@
   "tiles": [
    "speech"
   ]
+ },
+ "llamacpp/chat": {
+  "name": "llamacpp",
+  "label": "llama.cpp",
+  "task": "chat",
+  "vocabulary": "llamacpp",
+  "memory": "the catalog's measured engine_memory",
+  "whole_file": "engine",
+  "settings": [
+   {
+    "key": "model",
+    "name": "model",
+    "env": "EDGE_NODE_MODEL",
+    "options": [],
+    "unset": null
+   },
+   {
+    "key": "max_num_seqs",
+    "name": "seats",
+    "env": "EDGE_NODE_MAX_NUM_SEQS",
+    "options": [],
+    "unset": null
+   },
+   {
+    "key": "max_model_len",
+    "name": "context",
+    "env": "EDGE_NODE_MAX_MODEL_LEN",
+    "options": [],
+    "unset": null
+   }
+  ],
+  "tiles": [
+   "generated",
+   "prefill",
+   "prompt",
+   "queue",
+   "kv",
+   "bandwidth",
+   "compute",
+   "saturation",
+   "swarm"
+  ]
+ },
+ "llamacpp/transcription": {
+  "name": "llamacpp",
+  "label": "llama.cpp",
+  "task": "transcription",
+  "vocabulary": "llamacpp",
+  "memory": "the catalog's measured engine_memory",
+  "whole_file": "engine",
+  "settings": [
+   {
+    "key": "model",
+    "name": "model",
+    "env": "EDGE_NODE_MODEL",
+    "options": [],
+    "unset": null
+   },
+   {
+    "key": "max_num_seqs",
+    "name": "seats",
+    "env": "EDGE_NODE_MAX_NUM_SEQS",
+    "options": [],
+    "unset": null
+   },
+   {
+    "key": "max_model_len",
+    "name": "context",
+    "env": "EDGE_NODE_MAX_MODEL_LEN",
+    "options": [],
+    "unset": null
+   }
+  ],
+  "tiles": [
+   "speech"
+  ]
  }
 }

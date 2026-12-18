@@ -1,6 +1,6 @@
 """ONE FIELD OF A multipart/form-data BODY, read or set — every other byte kept (RFC 7578).
 
-A transcription upload (POST /v1/audio/transcriptions, router.TRANSCRIPTION_PATHS) is a form: the audio file and a few
+A transcription upload (POST /v1/audio/transcriptions, protocols.PATHS[protocols.OPENAI_TRANSCRIPTIONS]) is a form: the audio file and a few
 text fields, one of them `model`. Clients name the model loosely (OpenAI clients send `whisper-1`), and the engine refuses any
 name but its own (vLLM: 404 "The model `x` does not exist"), so the LB sets the field to what the chosen backend serves
 — as `router.rewrite_model` does for a JSON body — after routing by the name it gave (`get_field`). Only that part's VALUE changes: the boundary, the other parts (the

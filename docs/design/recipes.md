@@ -129,6 +129,13 @@ A standalone runs as `docker compose --env-file .env --env-file targets/<target>
 on the model drive at the standard layout (`hub/models--<org>--<name>/snapshots/<revision>`), so boxes that mount one
 drive share one copy.
 
+**Some files of a repository.** A model source (`library/models.json` `sources.<role>`) may carry `files`: the paths of
+the repository this model is, for a repo that publishes several checkpoints side by side (one GGUF per quant). The fetch
+(`lb/cluster/fetch-checkpoint --file`) cuts the revision's manifest to them and downloads, verifies, pushes and stamps
+only those; the folder's `.verified` says `"only": [...]`. It is the revision's one standard folder, so another model of the
+same repo and revision with other files is refused, naming both — never taken for this one (`inventory.model_item`
+expects the stamp's `only`; a whole source expects none). A source without `files` is the whole repository, as before.
+
 ### README sections
 
 | section |
@@ -155,7 +162,10 @@ The rules a recipe's server is held to:
   gives the panel nothing; a new engine is a new vocabulary and parser in `engine_metrics.py`, never a second list in a caller.
 - **It gives the required figures** (`stats_check.REQUIRED`): a chat engine `running`, `waiting`, `prompt_tokens_total`,
   `gen_tokens_total` (a counter that moves WHILE tokens are generated, not when a request finishes) and `kv_cache_usage`;
-  a transcription engine `running`, `waiting`, `requests_finished_total`, `audio_seconds_total`.
+  a transcription engine `running`, `waiting`, `requests_finished_total`, `audio_seconds_total`;
+  a decision engine (a model answering `POST /v1/systemone`: no text, so no generated tokens and no KV figure) `running`,
+  `waiting`, `prompt_tokens_total`. One engine can serve two tasks (vLLM: chat and decision), so the check is told which
+  (`python -m vllm_lb.stats_check --task decision`) and refuses a task the engine does not serve.
 - **A figure it does not give is null, with why** — the vocabulary's `*_UNAVAILABLE` words, else "this build writes no family
   the gateway reads as <key>". Never a substitute number, never another server's reading: a box's GPU reading is shown
   under a server only while that server runs there (`proxy.server_gpus`).

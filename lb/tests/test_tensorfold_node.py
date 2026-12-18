@@ -496,7 +496,7 @@ def test_the_inkling_fit_is_the_streams_kV_plus_what_the_engine_holds_beside_it(
     beside = c.model.spec.engine_memory.gib
     assert ENGINES["tensorfold"].pool_gib(c.model, c.serving_cards[0].type, c.launch) == pytest.approx(37 + beside)
     with pytest.raises(ValueError, match="kept free"):
-        validate_launch(c, {"kv_cache_memory": 120 * GIB})
+        validate_launch(c, {"kv_cache_memory": 98 * GIB})
 
 
 def test_more_streams_than_the_inkling_figure_allows_are_refused():

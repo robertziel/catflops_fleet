@@ -50,6 +50,14 @@ def test_the_gb10_is_the_dgx_boxes_unified_memory_gpu():
     assert gb10.controls == ("ssh", "local"), "tp-rank drives DGX Spark pairs; a one-host node runs on one (Parakeet)"
 
 
+def test_the_gb10_states_the_memory_vllms_start_check_reads_each_with_its_measurement():
+    gb10 = profile("gb10")
+    assert (gb10.visible_gib.value, gb10.free_at_start_gib.value) == (121.63, 115.84)
+    assert "torch.cuda.get_device_properties" in gb10.visible_gib.source and "2026-12-18" in gb10.visible_gib.source
+    assert "psutil" in gb10.free_at_start_gib.source and "ceiling" in gb10.free_at_start_gib.source
+    assert "busy box" in gb10.free_at_start_gib.source, "a start on a busy box is judged by the reading at that moment"
+
+
 def test_the_323_nvfp4_peak_is_one_gpus_measured_on_one_box_not_the_pairs():
     """The operator's question, 2026-10-11: per box, or for the pair? lb/docker-compose.yml: 'What ONE GPU can
     compute … MEASURED on an idle GB10 2026-09-30 (the pair must be stopped …)'; worklog/bench/prefill_probe.py:
@@ -103,7 +111,7 @@ def test_the_5090_states_the_memory_vllm_finds_on_it_at_start_measured_with_its_
     for fact in (card.visible_gib, card.free_at_start_gib):
         assert "utils.py:761" in fact.source and "2026-10-11" in fact.source, fact.source
     assert "CUDA context" in card.free_at_start_gib.source, "the free figure is an idle card's WITH vLLM's own context"
-    for key in ("gb10", "rtx3090"):              # (the radeon8060s is measured: its own test)
+    for key in ("rtx3090",):              # (the radeon8060s and the gb10 are measured: their own tests)
         t = profile(key)
         assert (t.visible_gib.value, t.free_at_start_gib.value) == (None, None), key
         assert t.free_at_start_gib.source and t.visible_gib.source, key
@@ -237,9 +245,9 @@ def test_the_memory_a_launch_takes_a_fraction_of_is_the_familys_reading_of_the_t
     """What gpu_memory_utilization is a fraction of, as its FAMILY reads the type: a discrete card's own VRAM (its spec
     `memory_gb`); on unified memory the GPU POOL vLLM itself measures and takes the fraction of (`visible_gib`, its start
     check's total — the spec states no size for an APU, and a GB10's 128 GB is not what vLLM divides) — each with its
-    source, or absent with its reason (a GB10's pool is not measured: no one-card start check runs on it here)."""
+    source, or absent with its reason."""
     card, chip, apu = profile("rtx5090").gpu_memory(), profile("gb10").gpu_memory(), profile("radeon8060s").gpu_memory()
-    assert (card.value, chip.value, apu.value) == (32, None, 124.0)
+    assert (card.value, chip.value, apu.value) == (32, 121.63, 124.0)
     assert card.source.startswith("its own VRAM") and chip.source.startswith("the GPU pool vLLM measures")
     assert "boot-startcheck.log:58" in apu.source
 
