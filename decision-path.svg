@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" width="1200" height="700" role="img" aria-label="A decision request goes to the gateway, which sends it only to a Nemotron decision server: on a GB10 box with vLLM, or on a Radeon 8060S box with llama.cpp and one slot. A chat model named on that path is refused. Below, measured bars: on the same GB10 box Nemotron answers a short decision in 57 ms against 221 ms for Qwen4, and gets 1,361 of 2,000 right against 1,315." font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif">
+  <title>How a decision request is answered</title>
+  <defs>
+    <marker id="k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#5a6478"/></marker>
+    <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#b42318"/></marker>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#12703a"/></marker>
+  </defs>
+  <rect width="1200" height="700" fill="#fff"/>
+  <text x="40" y="52" font-size="28" fill="#1b2230" font-weight="700">How a decision request is answered</text>
+  <text x="40" y="82" font-size="17" fill="#5a6478">An app sends a situation and typed questions; the gateway picks a Nemotron server, which returns a probability per option.</text>
+
+  <rect x="40" y="150" width="250" height="84" rx="10" fill="#e9f0fd" stroke="#2456b8" stroke-width="1.8"/>
+  <text x="165" y="182" font-size="16" fill="#2456b8" text-anchor="middle" font-weight="700">An app asks a decision</text>
+  <text x="165" y="204" font-size="14" fill="#2456b8" text-anchor="middle">a situation, then a choice,</text>
+  <text x="165" y="222" font-size="14" fill="#2456b8" text-anchor="middle">a yes or no, or a score 0 to 3</text>
+
+  <rect x="380" y="150" width="270" height="84" rx="10" fill="#e6f5ec" stroke="#12703a" stroke-width="1.8"/>
+  <text x="515" y="182" font-size="16" fill="#12703a" text-anchor="middle" font-weight="700">The gateway's decision path</text>
+  <text x="515" y="204" font-size="14" fill="#12703a" text-anchor="middle">new: only decision models</text>
+  <text x="515" y="222" font-size="14" fill="#12703a" text-anchor="middle">answer it; queues for a free seat</text>
+
+  <rect x="760" y="112" width="400" height="76" rx="10" fill="#e6f5ec" stroke="#12703a" stroke-width="1.8"/>
+  <text x="960" y="142" font-size="16" fill="#12703a" text-anchor="middle" font-weight="700">Nemotron on a GB10 box (vLLM)</text>
+  <text x="960" y="166" font-size="14" fill="#12703a" text-anchor="middle">4 at once · 20.4 GiB measured</text>
+
+  <rect x="760" y="204" width="400" height="76" rx="10" fill="#e6f5ec" stroke="#12703a" stroke-width="1.8"/>
+  <text x="960" y="234" font-size="16" fill="#12703a" text-anchor="middle" font-weight="700">Nemotron on a Radeon 8060S box (llama.cpp)</text>
+  <text x="960" y="258" font-size="14" fill="#12703a" text-anchor="middle">one at a time · 16.4 GiB measured</text>
+
+  <rect x="380" y="290" width="270" height="76" rx="10" fill="#fdecea" stroke="#b42318" stroke-width="1.8"/>
+  <text x="515" y="320" font-size="16" fill="#b42318" text-anchor="middle" font-weight="700">A chat model named here</text>
+  <text x="515" y="344" font-size="14" fill="#b42318" text-anchor="middle">refused at once: name a decision model</text>
+
+  <line x1="290" y1="192" x2="372" y2="192" stroke="#5a6478" stroke-width="2.5" marker-end="url(#k)"/>
+  <line x1="650" y1="180" x2="752" y2="152" stroke="#12703a" stroke-width="2.5" marker-end="url(#g)"/>
+  <line x1="650" y1="206" x2="752" y2="240" stroke="#12703a" stroke-width="2.5" marker-end="url(#g)"/>
+  <line x1="515" y1="234" x2="515" y2="282" stroke="#b42318" stroke-width="2.5" marker-end="url(#r)"/>
+
+  <rect x="40" y="400" width="1120" height="270" rx="14" fill="#fafbfd" stroke="#cfd5e0" stroke-width="1.8"/>
+  <text x="70" y="436" font-size="16" fill="#1b2230" font-weight="700">Measured on the same GB10 box, thinking off</text>
+
+  <text x="70" y="474" font-size="14" fill="#5a6478">One short decision, one at a time (median)</text>
+  <text x="70" y="510" font-size="14" fill="#1b2230">Nemotron</text>
+  <rect x="180" y="494" width="44" height="24" rx="4" fill="#12703a"/>
+  <text x="234" y="512" font-size="14" fill="#1b2230">57 ms</text>
+  <text x="70" y="548" font-size="14" fill="#1b2230">Qwen4</text>
+  <rect x="180" y="532" width="170" height="24" rx="4" fill="#9aa3b5"/>
+  <text x="360" y="550" font-size="14" fill="#1b2230">221 ms</text>
+
+  <text x="620" y="474" font-size="14" fill="#5a6478">Right answers of 2,000 labelled questions</text>
+  <text x="620" y="510" font-size="14" fill="#1b2230">Nemotron</text>
+  <rect x="730" y="494" width="300" height="24" rx="4" fill="#12703a"/>
+  <text x="1040" y="512" font-size="14" fill="#1b2230">1,361</text>
+  <text x="620" y="548" font-size="14" fill="#1b2230">Qwen4</text>
+  <rect x="730" y="532" width="290" height="24" rx="4" fill="#9aa3b5"/>
+  <text x="1030" y="550" font-size="14" fill="#1b2230">1,315</text>
+
+  <text x="70" y="604" font-size="14" fill="#5a6478">Long questions (about 11,500 tokens): 2.2 s against 2.8 s. The accuracy gap may be chance (p = 0.10).</text>
+  <text x="70" y="636" font-size="14" fill="#5a6478">Radeon box with 4 slots: two long questions waited about 8 minutes, so its recipe runs one slot (slowest 78 s).</text>
+</svg>
