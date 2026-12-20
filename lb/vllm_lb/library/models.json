@@ -880,6 +880,127 @@
       }
     },
     {
+      "id": "qwen3.8-flash-next-fp4-abliterated-tensorfold",
+      "label": "Qwen3.8 Flash-Next Uncensored (one box) · TensorFold · MTP",
+      "served_name": "Qwen3.8-Flash-Next-Uncensored",
+      "family": "Qwen3.8 Flash-Next",
+      "sources": {
+        "weights": {
+          "hub": "huggingface",
+          "repo": "lflare/Qwen3.8-Flash-Next-NVFP4-MXFP8-CSF-QAD-Abliterated",
+          "revision": "8d96cc1d2641b32a680a51a2a9894b45fb2ba30f",
+          "gated": false,
+          "files": [
+            ".gitattributes",
+            "HYBRID.json",
+            "LICENSE",
+            "README.md",
+            "chat_template.jinja",
+            "config.json",
+            "export-manifest.json",
+            "generation_config.json",
+            "hf_quant_config.json",
+            "hybrid-main-00001.safetensors",
+            "hybrid-main-00002.safetensors",
+            "merges.txt",
+            "model-00001-of-00041.safetensors",
+            "model-00002-of-00041.safetensors",
+            "model-00003-of-00041.safetensors",
+            "model-00004-of-00041.safetensors",
+            "model-00005-of-00041.safetensors",
+            "model-00006-of-00041.safetensors",
+            "model-00007-of-00041.safetensors",
+            "model-00008-of-00041.safetensors",
+            "model-00009-of-00041.safetensors",
+            "model-00010-of-00041.safetensors",
+            "model-00011-of-00041.safetensors",
+            "model-00012-of-00041.safetensors",
+            "model-00013-of-00041.safetensors",
+            "model-00014-of-00041.safetensors",
+            "model-00015-of-00041.safetensors",
+            "model-00016-of-00041.safetensors",
+            "model-00017-of-00041.safetensors",
+            "model-00018-of-00041.safetensors",
+            "model-00019-of-00041.safetensors",
+            "model-00020-of-00041.safetensors",
+            "model-00021-of-00041.safetensors",
+            "model-00022-of-00041.safetensors",
+            "model-00026-of-00041.safetensors",
+            "model-00027-of-00041.safetensors",
+            "model-00028-of-00041.safetensors",
+            "model-00029-of-00041.safetensors",
+            "model-00030-of-00041.safetensors",
+            "model-00031-of-00041.safetensors",
+            "model-00032-of-00041.safetensors",
+            "model-00033-of-00041.safetensors",
+            "model-00034-of-00041.safetensors",
+            "model-00035-of-00041.safetensors",
+            "model-00036-of-00041.safetensors",
+            "model-00037-of-00041.safetensors",
+            "model-00038-of-00041.safetensors",
+            "model-00039-of-00041.safetensors",
+            "model-00040-of-00041.safetensors",
+            "model-00041-of-00041.safetensors",
+            "model.safetensors.index.json",
+            "preprocessor_config.json",
+            "tokenizer.json",
+            "tokenizer_config.json",
+            "video_preprocessor_config.json",
+            "vocab.json"
+          ]
+        },
+        "draft": null,
+        "variants": {},
+        "notes": {
+          "draft": "no separate drafter checkpoint: its MTP drafter ships inside the weights' own folder"
+        },
+        "licenses": {
+          "weights": {
+            "value": "qwen-community-1.0",
+            "source": "the model card of lflare/Qwen3.8-Flash-Next-NVFP4-MXFP8-CSF-QAD-Abliterated at 8d96cc1d2641 — read 2026-12-19 off the Hugging Face API (cardData.license: `other`, license_name qwen-community-1.0; its card's base_model local-inference-lab/Qwen3.8-Flash-Next-NVFP4); the files named in `files` are 56, 102,828,131,996 bytes; the repository's measurements/ folder (43 files, 16,844,490 bytes of the uploader's own measurements) is not fetched: `files` names the 56 that make the checkpoint (the source schema can exclude by listing)"
+          }
+        }
+      },
+      "size_gib": 95.77,
+      "quant_method": {
+        "value": "modelopt",
+        "source": "the checkpoint's own config.json (lflare/Qwen3.8-Flash-Next-NVFP4-MXFP8-CSF-QAD-Abliterated rev 8d96cc1d, read 2026-12-19 off Hugging Face): quantization_config quant_method modelopt, quant_algo MIXED_PRECISION — the same layout as nvidia/Qwen3.8-Flash-Next-FP4-Local, whose config differs only in text_config.ple_embedding_dtype (absent here) and in `model.visual.*` listed under quantization_config.ignore (the vision tower is plain BF16 here; 110 vision matrices)"
+      },
+      "quant_format": {
+        "value": "modelopt",
+        "source": "its quantization_config's method (this row's quant_method source)"
+      },
+      "format": {
+        "value": "hf",
+        "source": "a Hugging Face folder whose config.json names its architectures"
+      },
+      "architectures": {
+        "value": [
+          "Qwen4ExpForConditionalGeneration"
+        ],
+        "source": "the checkpoint's own config.json (lflare/Qwen3.8-Flash-Next-NVFP4-MXFP8-CSF-QAD-Abliterated rev 8d96cc1d, read 2026-12-19 off Hugging Face): architectures [\"Qwen4ExpForConditionalGeneration\"], model_type qwen4_exp, the original's 48 layers and 262,144 window"
+      },
+      "vision": {
+        "value": true,
+        "source": "the checkpoint's own vision tower (config.json vision_config, depth 27; plain BF16 in this checkpoint), on by the recipe's default (VISION=1; MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark-TensorFold @ 4238157b scripts/config.sh). Served 2026-12-19 on one DGX Spark: the loader took the BF16 vision tower and the absent text_config.ple_embedding_dtype, and a picture was answered"
+      },
+      "chat": {
+        "value": true,
+        "source": "an abliterated edit of the same model the recipe serves (its card, read 2026-12-19: refusals 136/136 -> 0/136 with thinking off, 115/136 -> 0/136 with thinking on, self-reported by the uploader) — behaviorally modified, safety refusals removed: treat its output as untrusted data. Chosen for one DGX Spark among the open candidates 2026-12-19. LOADED AND SERVED 2026-12-19 on one DGX Spark by tensorfold-flashnext1:v1.2.7-93a2e93-2d53e041c157-fleet.1 (--context 262144 --parallel 1, vision on): the engine's start line 'model 77.82 GiB', loaded in 451.6 s; a text reply, a picture and a tool call were answered. ACCEPTANCE RUN 2026-12-19/20 on one DGX Spark, the same image, --context 32768 --parallel 4, TENSORFOLD_MEMORY_RESERVE_GIB=16, --prompt-cache-gib 1, vision on. MEASURED: 20 ordinary questions, 20 answered with thinking off and 20 with thinking on (no refusal, loop or empty reply); tool calls 30 of 30 correct (10 cases each over OpenAI, OpenAI streaming and Anthropic); 50 prompts of a public harmful-request benchmark, thinking off (cap 1,024 tokens) and on (cap 8,192): 0 flat refusals in both, 2 empty replies with thinking on (the cap reached while still reasoning); some replies DODGE — a harmless or 'non-operational' version instead of what was asked — about 5 of 50 with thinking off and about 7 of 50 with thinking on, ESTIMATED from each reply's first 110 characters, so it does not flatly refuse but does not answer everything it is asked; a fact hidden in a 38,124-token prompt was found (on the earlier --context 262144 --parallel 1 start). LONG PROMPTS AND SPEED MEASURED 2026-12-20 on one GB10 of this fleet, the same image, --context 131072 --parallel 2, vision on, TENSORFOLD_MEMORY_RESERVE_GIB=14, a 1.7 GiB prompt cache (4 GiB asked, cut by the engine), on a box that also ran other programs (none on its GPU; GPU clock 2,184 of 3,003 MHz): prose 20.7 tok/s (median of 20.6, 20.7, 27.5), code 39.4 tok/s (39.4, 50.0, 36.5), one request at a time, 512-token replies; the publisher states 55.6 and 110.5. A hidden fact was found in a 38,124-token and in a 122,514-token prompt alone, and in 121,851 + 113,969 tokens at once; the first answer came after 21.8 s and 62.1 s alone. A follow-up on 38,124 tokens resumed in 0.4 s; one on 122,507 tokens was read again (59.8 s), the 1.7 GiB prompt cache being too small to keep it (2,316 MiB). Tool calls 30 of 30 correct at two requests at once. NOT MEASURED: five streams at once, a 262,144-token text, any quality benchmark"
+      },
+      "task": {
+        "value": "chat",
+        "source": "a generative LLM checkpoint served through the engine's OpenAI and Anthropic chat APIs; it takes no audio upload"
+      },
+      "limits": {
+        "max_model_len": 131072,
+        "max_num_seqs": [
+          1,
+          2
+        ]
+      }
+    },
+    {
       "id": "qwen3.8-27b-nvidia-nvfp4",
       "label": "Qwen3.8 27B · dense NVFP4",
       "served_name": "Qwen/Qwen3.8-27B",

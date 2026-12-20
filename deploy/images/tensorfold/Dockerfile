@@ -12,6 +12,12 @@
 # inkling2 — the Inkling 2 Mini recipe (Inkling-2-Mini-DGX-Spark-TensorFold): a DIFFERENT TensorFold tree (the C4 head,
 # PR #4441) over the recipe's nvcr PyTorch base, built entirely here — stages inkling_codecs, inkling_build, inkling2.
 #
+# flashnext1 — the Qwen3.8 Flash Next single-DGX-Spark recipe (Qwen3.8-Flash-Next-Single-DGX-Spark-TensorFold): TensorFold's
+# v1.2.7 release tree plus the recipe's 13 patches, over the same nvcr PyTorch base as inkling2, built entirely here —
+# stages inkling_codecs (the SAME decoder stage inkling2 uses), flashnext1_build, flashnext1. Video (libtfvideo over a
+# static FFmpeg) and PDF (libpdfium) are left out: the recipe builds them for VIDEO=1 / PDF=1, both off by default, and
+# the engine loads each by dlopen only when asked, so a server without them starts and refuses just those parts.
+#
 # Every pin (the base and its id, the tree, the Zig) is the build's and the accelerator's, in <build>.<accelerator>.env
 # beside this file — none is defaulted here. Build with deploy/images/build.sh tensorfold <build> <accelerator>
 # remote <build-box> [<box> ...] (deploy/tensorfold/image/build.sh pins the pair's cell).
@@ -182,6 +188,110 @@ ENV EDGE_NODE_TF_FLAGS="--thinking --kv-cache fp8" \
     TF_INKLING2_PREFILL_TC=1 \
     TF_INKLING2_ATTN_FP8_TC=1 \
     TENSORFOLD_MEMORY_RESERVE_GIB=9 \
+    CUDA_CACHE_PATH=/cache/nv
+WORKDIR /workspace
+ARG FLEET_PATCHES
+ARG PATCHES_HASH
+RUN : "${FLEET_PATCHES:?}" "${PATCHES_HASH:?}"
+LABEL tf.fleet.patches=${FLEET_PATCHES} tf.patches=${PATCHES_HASH} tf.kernels=embedded
+
+# ── THE FLASHNEXT1 BUILD ───────────────────────────────────────────────────────────────────────────────
+# The recipe's own Dockerfile (scripts/prepare.sh at RECIPE_REF) in this file's terms: its `codecs` stage is
+# inkling_codecs above (same libjpeg-turbo 3.1.4.1 and libwebp 1.6.0, same checksums), its `build` stage is below minus
+# FFmpeg/video, its `grammar` stage is the release archive's prebuilt libtfgrammar.so held to TF_RELEASE_AARCH64_SHA256.
+FROM ${BASE} AS flashnext1_build
+ENV GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.ext.allow GIT_CONFIG_VALUE_0=never
+ARG ZIG_VERSION
+ARG ZIG_PLATFORM
+ARG ZIG_SHA256
+RUN : "${ZIG_VERSION:?}" "${ZIG_PLATFORM:?}" "${ZIG_SHA256:?}" && \
+    curl -fsSL -o /tmp/zig.tar.xz "https://ziglang.org/download/${ZIG_VERSION}/zig-${ZIG_PLATFORM}-${ZIG_VERSION}.tar.xz" && \
+    echo "${ZIG_SHA256}  /tmp/zig.tar.xz" | sha256sum -c - && \
+    mkdir -p /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1 && rm /tmp/zig.tar.xz && \
+    /opt/zig/zig version
+ARG TF_REPO
+ARG TF_REF
+ARG RECIPE_REPO
+ARG RECIPE_REF
+RUN : "${TF_REPO:?}" "${TF_REF:?}" "${RECIPE_REPO:?}" "${RECIPE_REF:?}" && \
+    git init -q /tensorfold && cd /tensorfold && git remote add origin "${TF_REPO}" && \
+    git fetch -q --depth 1 origin "${TF_REF}" && git checkout -q --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = "${TF_REF}" && \
+    git init -q /recipe && cd /recipe && git remote add origin "${RECIPE_REPO}" && \
+    git fetch -q origin && git checkout -q --detach "${RECIPE_REF}" && \
+    cd /tensorfold && for p in /recipe/patches/*.patch; do git apply --check "$p" && git apply "$p" || exit 1; done
+# The pin is held to the checkout: the recipe's OWN image_hash() (patches + prepare.sh's Dockerfile + its pins) must equal PATCHES_HASH.
+ARG PATCHES_HASH
+RUN cd /recipe && test "$(bash -c 'source scripts/config.sh >/dev/null; image_hash')" = "${PATCHES_HASH:?}" || { \
+      echo "flashnext1: the recipe checkout at RECIPE_REF is not image_hash ${PATCHES_HASH}"; exit 1; }
+# The recipe's build line without `video`: the kernels are embedded in the binary (fatbins + native).
+RUN cd /tensorfold && /opt/zig/zig build -Dnvcc=/usr/local/cuda/bin/nvcc -Doptimize=fast --prefix /opt/tf-flashnext1 \
+      -j"$(nproc)" fatbins native && \
+    test -x /opt/tf-flashnext1/native/bin/tensorfold-native
+# libtfgrammar.so (structured output, required tool calls): the release archive of TF_RELEASE_VERSION (the release that
+# matches TF_REF), checked against its SHA-256, with xgrammar's notices; the engine finds it in <binary dir>/../lib.
+ARG TF_RELEASE_VERSION
+ARG TF_RELEASE_AARCH64_SHA256
+RUN : "${TF_RELEASE_VERSION:?}" "${TF_RELEASE_AARCH64_SHA256:?}" && mkdir -p /opt/tfrel && cd /tmp && \
+    curl -fsSL --retry 3 -o tf-rel.tar.gz "https://github.com/ashhart/TensorFold/releases/download/v${TF_RELEASE_VERSION}/tensorfold-${TF_RELEASE_VERSION}-linux-aarch64.tar.gz" && \
+    echo "${TF_RELEASE_AARCH64_SHA256}  tf-rel.tar.gz" | sha256sum -c - && \
+    tar -xzf tf-rel.tar.gz -C /opt/tfrel --strip-components=1 \
+      tensorfold-${TF_RELEASE_VERSION}-linux-aarch64/lib/libtfgrammar.so \
+      tensorfold-${TF_RELEASE_VERSION}-linux-aarch64/LICENSES/xgrammar-Apache-2.0.txt \
+      tensorfold-${TF_RELEASE_VERSION}-linux-aarch64/LICENSES/xgrammar-NOTICE.txt \
+      tensorfold-${TF_RELEASE_VERSION}-linux-aarch64/LICENSES/dlpack-Apache-2.0.txt && \
+    test -s /opt/tfrel/lib/libtfgrammar.so && rm -f tf-rel.tar.gz && \
+    mkdir -p /opt/tf-flashnext1/native/lib && cp /opt/tfrel/lib/libtfgrammar.so /opt/tf-flashnext1/native/lib/libtfgrammar.so && \
+    mkdir -p /opt/tf-flashnext1/share/doc/tensorfold/LICENSES-grammar && \
+    cp /opt/tfrel/LICENSES/* /opt/tf-flashnext1/share/doc/tensorfold/LICENSES-grammar/
+RUN cd /tensorfold && \
+    for f in LICENSE LICENSE.md LICENSES NOTICE THIRD_PARTY_NOTICES.md; do \
+      if [ -e "$f" ]; then cp -a "$f" /opt/tf-flashnext1/share/doc/tensorfold/ || exit 1; fi; done
+
+# The image's OWN serve defaults, baked as the node's compose reads them (EDGE_NODE_TF_FLAGS, word-split; the recipe's
+# start.sh passes the same flags): thinking on, fp8 KV, its sampling defaults, a default reply limit of 32,768 tokens (a
+# request may state another) and a request's image limits (50 images, 16,384 tokens; read only under --vision). The
+# kernel and memory environment is the recipe's scripts/config.sh exports that are not the engine's own defaults, less
+# those no code of the pinned engine reads (TENSORFOLD_VISION_WORKSPACE_MIB is in its docs alone).
+# `--prompt-cache-gib 1.7`: the engine sizes its prompt cache at start from whatever memory is FREE above its reserve
+# (the recipe's README: "a cap, not a reservation"), and that is memory the fleet's fit never counts. The flag names it
+# the size that RAN: measured 2026-12-20 on one GB10 at --context 131072 --parallel 2, `--prompt-cache-gib 4` was asked and
+# the engine cut it to 1.7 GiB (1,719 MiB) because only 7.0 GiB were left; library/measurements.json counts that 1.7 GiB.
+# A kept prompt needing more than that is not kept (122,507 tokens need 2,316 MiB), so a follow-up on it is read again.
+FROM ${BASE} AS flashnext1
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
+COPY --from=flashnext1_build /opt/tf-flashnext1 /opt/tensorfold
+COPY --from=inkling_codecs /opt/codecs/lib/ /opt/tensorfold/native/lib/
+COPY --from=inkling_codecs /opt/codecs/doc/ /opt/tensorfold/share/doc/tensorfold/LICENSES-codecs/
+RUN ln -s /opt/tensorfold/native/bin/tensorfold-native /usr/local/bin/tensorfold-native && \
+    ln -s /opt/tensorfold/native/bin/tensorfold-native /usr/local/bin/tensorfold
+# TENSORFOLD_MEMORY_RESERVE_GIB=17, not the publisher's 9 (inkling2's stays 9): the engine checks it ONLY at start
+# (zig/src/native/cuda.zig:256, :339) and nothing re-checks free memory when a stream is opened (`Lane` open,
+# families/flashnext/cuda_lanes.zig:279). In the one measured run (reserve 14) memory outside the engine's own count took
+# the box 1.6 GiB under it (lowest MemAvailable 12.4 GiB); whether that was the engine's memory outside the GPU or other
+# programs is not known. 17 = the 12 GiB default danger floor of a memory guard + a 3 GiB margin + that 1.6 GiB, rounded
+# up: the lowest would be about 15.4 GiB (calculated, not run). The 3 GiB is about twice the median drop of other
+# programs' memory in the hour after a start (1.6 GiB); it does NOT cover their large drops (9 to 12 GiB were seen).
+ENV EDGE_NODE_TF_FLAGS="--thinking --kv-cache fp8 --max-tokens 32768 --temperature 1.0 --top-p 0.95 --top-k 20 --vision-max-images 50 --vision-image-tokens 16384 --prompt-cache-gib 1.7" \
+    TENSORFOLD_LIBTURBOJPEG=/opt/tensorfold/native/lib/libturbojpeg.so.0 \
+    TENSORFOLD_LIBWEBP=/opt/tensorfold/native/lib/libwebpdecoder.so.3 \
+    TF_FLASHNEXT_CHUNK=3072 \
+    TF_FLASHNEXT_DRAFTS=6 \
+    TF_FLASHNEXT_WARM_AHEAD=1 \
+    TF_FLASHNEXT_PROMPT_EXPERT_TILE=2 \
+    TF_FLASHNEXT_PROMPT_MX128=1024 \
+    TF_FLASHNEXT_HC_UPMIX=1 \
+    TF_FLASHNEXT_HEAD_TWOSTAGE=1 \
+    TF_FLASHNEXT_ATTN_RAW=1 \
+    TF_FLASHNEXT_WARM_ASYNC=1 \
+    TF_FLASHNEXT_TABLE_WARM=1 \
+    TF_FLASHNEXT_CONFIDENCE=-0.4 \
+    TF_FLASHNEXT_SHARED_DRAFTS=0 \
+    TF_FLASHNEXT_DRAFT_HEAD=affine4 \
+    TENSORFOLD_MEMORY_RESERVE_GIB=17 \
+    TENSORFOLD_NO_UPDATE_CHECK=1 \
+    HF_HOME=/root/.cache/huggingface \
     CUDA_CACHE_PATH=/cache/nv
 WORKDIR /workspace
 ARG FLEET_PATCHES

@@ -21,6 +21,7 @@ REPO = Path(__file__).resolve().parents[2]
 IMAGE = REPO / "deploy" / "images" / "tensorfold"
 PIN = IMAGE / "native.nvidia-sm121.env"
 INKLING_PIN = IMAGE / "inkling2.nvidia-sm121.env"
+FLASHNEXT_PIN = IMAGE / "flashnext1.nvidia-sm121.env"
 ENTRY = REPO / "deploy" / "tensorfold" / "image" / "build.sh"
 
 
@@ -65,7 +66,8 @@ class TensorFoldImage(unittest.TestCase):
         build = PIN.read_text()
         for pin in ("TF_REF=db281878ddb836fd0df510d8771ecb7e0fe47d26",
                     "RECIPE_REF=be3ed857ab1055ca47b36134d22691f00f2bb94a",   # image_hash f3e1300f4f62 = BASE's tf.patches
-                    "BASE_ID=sha256:5eb5d4d384773543109baa26783fc6ea38ad619dff330f01672e05c01721cfb0",
+                    "BASE=ghcr.io/miaai-lab/qwen3.8-flash-dual-dgx-sparks-tensorfold@sha256:"
+                    "e188128ddabdc67ac02c05781f5c0c6b348db5f050cac297861d82b7f086e18c",
                     "ZIG_SHA256=9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8"):
             self.assertIn(pin, build)
 
@@ -160,10 +162,10 @@ class TensorFoldImage(unittest.TestCase):
         self.assertIn('.filters = &.{ "fleet late system:", "deferred tools:" }', diff)
 
     def test_the_builds_refuse_gits_ext_transport(self):
-        """A repo or submodule URL like `ext::sh -c …` makes git exec an arbitrary helper at build time. All three
+        """A repo or submodule URL like `ext::sh -c …` makes git exec an arbitrary helper at build time. All
         stages that dial git refuse the ext transport — every URL here is https, so nothing legitimate needs it."""
         dockerfile = (IMAGE / "Dockerfile").read_text()
-        self.assertEqual(dockerfile.count("GIT_CONFIG_VALUE_0=never"), 3)   # the native, inkling and hip141 fetch stages
+        self.assertEqual(dockerfile.count("GIT_CONFIG_VALUE_0=never"), 4)   # the native, inkling, flashnext1 and hip141 fetch stages
         self.assertIn("GIT_CONFIG_KEY_0=protocol.ext.allow", dockerfile)
 
     def test_the_inkling2_image_carries_its_own_serve_dialect_for_the_node(self):
@@ -178,6 +180,89 @@ class TensorFoldImage(unittest.TestCase):
         self.assertIn("TENSORFOLD_MEMORY_RESERVE_GIB=9", S)
         self.assertIn("tf.patches=", S)                              # PATCHES_HASH as the recipe's own label
         self.assertIn("tf.fleet.patches=", S)                        # and the fleet's: none here
+
+    def test_the_flashnext1_build_pins_the_recipes_tree_patches_and_hash(self):
+        """Qwen3.8 Flash Next on one DGX Spark (MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark-TensorFold): TensorFold v1.2.7
+        plus the recipe's 13 patches at its head 4238157b; PATCHES_HASH is the recipe's own image_hash() there."""
+        pin = dict(ln.split("=", 1) for ln in FLASHNEXT_PIN.read_text().splitlines() if ln and not ln.startswith("#"))
+        self.assertEqual(pin["TARGET"], "flashnext1")
+        self.assertEqual(pin["TF_REF"], "93a2e93ecebff8aa52b88e58c5dd222516e69c5f")        # refs/tags/v1.2.7^{}
+        self.assertEqual(pin["RECIPE_REF"], "4238157bcddc62d38cdab876be2eea94c8cca8aa")
+        self.assertEqual(pin["PATCHES_HASH"], "2d53e041c157")
+        self.assertEqual(pin["TF_RELEASE_VERSION"], "1.2.7")
+        self.assertEqual(pin["BASE"], dict(ln.split("=", 1) for ln in INKLING_PIN.read_text().splitlines()
+                                           if ln and not ln.startswith("#"))["BASE"], "the recipe's base, as inkling2's")
+        self.assertNotIn("BASE_ID", pin, "pulled by digest: nothing pre-loaded")
+        self.assertEqual(pin["FLEET_PATCHES"], "none")
+
+    def test_the_flashnext1_stages_reuse_the_codecs_and_hold_the_pin_to_the_recipes_hash(self):
+        S = stages(IMAGE / "Dockerfile")
+        self.assertIn("flashnext1_build", S)
+        build = " ".join(S["flashnext1_build"])
+        self.assertIn("/recipe/patches", build)
+        self.assertIn("image_hash", build)
+        self.assertIn('= "${PATCHES_HASH', build)
+        self.assertIn("fatbins native", build)
+        self.assertNotIn("video", build.replace("without `video`", ""), "no FFmpeg, no libtfvideo: VIDEO is off in the recipe")
+        self.assertIn("sha256sum -c -", build)                       # the Zig and the grammar archive are checksum-held
+        self.assertIn("libtfgrammar.so", build)
+        final = " ".join(S["flashnext1"])
+        self.assertIn("COPY --from=inkling_codecs /opt/codecs/lib/", final, "one decoder stage, not a copy of it")
+        self.assertEqual([k for k in S if "codecs" in k], ["inkling_codecs"])
+        self.assertIn("EDGE_NODE_TF_FLAGS=--thinking --kv-cache fp8", final.replace('"', "").replace("\\ ", ""))
+        self.assertIn("TF_FLASHNEXT_CHUNK=3072", final)
+        # The engine takes a request's image limits as flags only: the recipe's start.sh turns its own variables of these
+        # names into them, and as environment they would be ignored (the engine's defaults are 4 images, 4,096 tokens).
+        self.assertIn("--vision-max-images 50 --vision-image-tokens 16384", final)
+        for unread in ("TENSORFOLD_MAX_IMAGES", "TENSORFOLD_IMAGE_TOKENS", "TENSORFOLD_VISION_WORKSPACE_MIB"):
+            self.assertNotIn(unread, final, "no code of the pinned engine reads it")
+        self.assertIn("/usr/local/bin/tensorfold ", final + " ")
+        self.assertIn("tf.patches=", final)
+
+    def test_the_flashnext1_image_names_its_prompt_cache_because_the_engine_would_size_it_from_free_memory(self):
+        """The engine's prompt cache takes whatever memory is free above its reserve (a cap, not a reservation: the
+        recipe's README), memory the fleet's fit never counts. The image states the 1.7 GiB cache that ran in its serve flags, with
+        its reason beside it, and the tag moved with the content (-fleet.1 had no such flag)."""
+        text = (IMAGE / "Dockerfile").read_text()
+        final = " ".join(stages(IMAGE / "Dockerfile")["flashnext1"])
+        self.assertIn(" --prompt-cache-gib 1.7\"", final.replace("\\ ", ""))
+        self.assertIn("that is memory the fleet's fit never counts", " ".join(text.replace("\n#", " ").split()))
+        r = subprocess.run(["bash", "deploy/images/image-tag.sh", "tensorfold", "flashnext1", "nvidia-sm121", "linux/arm64"],
+                           cwd=REPO, capture_output=True, text=True)
+        self.assertTrue(r.stdout.strip().endswith("-fleet.2"), r.stdout)
+
+    def test_the_flashnext1_measurement_counts_the_prompt_cache_the_image_names(self):
+        """Stated once in the image, read back where it is counted (as the hip141 stage's): the engine_memory of the
+        measured model says it was taken with that cache."""
+        image = " ".join(stages(IMAGE / "Dockerfile")["flashnext1"])
+        cache = re.search(r"--prompt-cache-gib ([\d.]+)\"", image.replace("\\ ", "")).group(1)
+        measured = json.loads((REPO / "lb/vllm_lb/library/measurements.json").read_text())["measurements"]
+        entry = next((m for m in measured if m["model"] == "qwen3.8-flash-next-fp4-abliterated-tensorfold"), None)
+        self.assertIsNotNone(entry, "no engine_memory for the Flash Next one-box model: every Start of it is refused")
+        source = entry["engine_memory"]["source"]
+        self.assertIn(f"--prompt-cache-gib {cache}", source)
+        self.assertIn(f"the {cache} GiB prompt cache", source)
+
+    def test_the_flashnext1_startup_reserve_is_the_one_the_image_sets_and_the_one_that_ran(self):
+        """The engine checks TENSORFOLD_MEMORY_RESERVE_GIB only at start and nothing re-checks free memory when a stream
+        is opened; memory outside the engine's count took the box 1.6 GiB under the reserve in the one measured run. The
+        image's ENV and the image matrix's startup_reserve (what the fleet's fit holds beside the pool) are ONE figure,
+        the 17 GiB the guard floor + margin + that 1.6 GiB ask for (the run used 14), not the publisher's 9 (inkling2
+        keeps its own 9)."""
+        final = " ".join(stages(IMAGE / "Dockerfile")["flashnext1"])
+        env = re.search(r"TENSORFOLD_MEMORY_RESERVE_GIB=(\S+)", final).group(1)
+        matrix = (REPO / "lb/vllm_lb/library/images/tensorfold.yml").read_text()
+        row = next(ln for ln in matrix.splitlines() if ln.startswith("  flashnext1: {"))
+        self.assertEqual(re.search(r"startup_reserve: \{value: ([^,]+),", row).group(1), env)
+        self.assertEqual(env, "17")
+        self.assertIn("publisher's own is 9", row)
+        inkling = " ".join(stages(IMAGE / "Dockerfile")["inkling2"])
+        self.assertIn("TENSORFOLD_MEMORY_RESERVE_GIB=9", inkling)
+
+    def test_the_flashnext1_tag_is_the_image_matrixs_flashnext1_build(self):
+        r = subprocess.run(["bash", "deploy/images/image-tag.sh", "tensorfold", "flashnext1", "nvidia-sm121", "linux/arm64"],
+                           cwd=REPO, capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "tensorfold-flashnext1:v1.2.7-93a2e93-2d53e041c157-fleet.2"))
 
     def test_the_native_build_is_still_the_default_stage(self):
         """The native pin names no TARGET, so the Dockerfile's LAST stage must stay the native image."""

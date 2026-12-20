@@ -78,9 +78,9 @@ PINS = {
         "BASE": "eugr/spark-vllm-b12x@sha256:03a956544e9f9b4b7ba91690469fbe7848bdbef29a7d2e0f5788368467bb3595"},
     ("tensorfold", "native", "nvidia-sm121"): {
         "PLATFORM": "linux/arm64",
-        "BASE": "tensorfold-qwen38fn:zig-db28187-ghcr",
-        "BASE_ID": "sha256:5eb5d4d384773543109baa26783fc6ea38ad619dff330f01672e05c01721cfb0",
-        "BASE_DIGEST": "unknown",   # its registry digest is an operator value: the pin is incomplete (test_image_pins)
+        # The mia-ai recipe's published image by digest (tag zig-db28187-f3e1300f4f62; config digest sha256:5eb5d4d3…).
+        "BASE": "ghcr.io/miaai-lab/qwen3.8-flash-dual-dgx-sparks-tensorfold@sha256:"
+                "e188128ddabdc67ac02c05781f5c0c6b348db5f050cac297861d82b7f086e18c",
         "TF_REPO": "https://github.com/ashhart/TensorFold.git",
         "TF_REF": "db281878ddb836fd0df510d8771ecb7e0fe47d26",
         "RECIPE_REPO": "https://github.com/MiaAI-Lab/Qwen3.8-Flash-Dual-DGX-Sparks-TensorFold.git",
@@ -89,6 +89,23 @@ PINS = {
         "ZIG_PLATFORM": "aarch64-linux",
         "ZIG_SHA256": "9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8",
         "FLEET_PATCHES": "0013-anthropic-merge-late-system.patch 0014-work-counters.patch"},
+    ("tensorfold", "flashnext1", "nvidia-sm121"): {
+        "PLATFORM": "linux/arm64", "TARGET": "flashnext1",
+        # The recipe's nvcr PyTorch base (26.07-py3), the same digest inkling2 pins.
+        "BASE": "nvcr.io/nvidia/pytorch@sha256:2140e699b3beaf7f96a0081fd9c9406bc3832b435cdb60dfa2d261f7d2f34a1c",
+        "TF_REPO": "https://github.com/ashhart/TensorFold.git",
+        "TF_REF": "93a2e93ecebff8aa52b88e58c5dd222516e69c5f",   # v1.2.7
+        "RECIPE_REPO": "https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark-TensorFold.git",
+        "RECIPE_REF": "4238157bcddc62d38cdab876be2eea94c8cca8aa",
+        "ZIG_VERSION": "0.17.0",
+        "ZIG_PLATFORM": "aarch64-linux",
+        "ZIG_SHA256": "9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8",
+        "TF_RELEASE_VERSION": "1.2.7",
+        "TF_RELEASE_AARCH64_SHA256": "250b7cd3d1aa2685cbf011f501c4f10bbff44c6ccd876dc63a7a4bbf337ed01b",
+        "PATCHES_HASH": "2d53e041c157",   # the recipe's own image_hash at RECIPE_REF
+        "JPEG_SHA256": "ecae8008e2cc9ade2f2c1bb9d5e6d4fb73e7c433866a056bd82980741571a022",
+        "WEBP_SHA256": "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564",
+        "FLEET_PATCHES": "none"},
     ("tensorfold", "mia27b", "nvidia-sm121"): {
         "PLATFORM": "linux/arm64", "TARGET": "mia27b",
         # The MiaAI-Lab 27B recipe's published image the 27B's engine memory was measured on (tag v0.6.0-fb91a0019fdc).
@@ -161,6 +178,31 @@ def matrix_tag(engine: str, build: str, accelerator: str, platform: str) -> str:
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     return r.stdout.strip()
+
+
+#: A locally loaded base, planted: what the native pin was before its registry digest was read — a local name, held to
+#: its config digest (BASE_ID) on every box, its registry digest stated unknown. build.sh's rule for such a pin stays
+#: and is tested on this one; no committed pin uses it now.
+LOCAL_BASE = {"BASE": "tensorfold-qwen38fn:zig-db28187-ghcr",
+              "BASE_ID": "sha256:5eb5d4d384773543109baa26783fc6ea38ad619dff330f01672e05c01721cfb0",
+              "BASE_DIGEST": "unknown"}
+
+
+def planted_local_base(case: unittest.TestCase) -> tuple[Path, dict[str, str]]:
+    """A copy of deploy/images (beside the LB's image matrix it reads its tags from) whose TensorFold native pin has
+    LOCAL_BASE for its base. Returns the copy's build.sh and the planted pin."""
+    root = scratch(case)
+    shutil.copytree(IMAGES, root / "deploy/images")
+    shutil.copytree(REPO / "lb/vllm_lb/library/images", root / "lb/vllm_lb/library/images")
+    pin_file = root / "deploy/images/tensorfold/native.nvidia-sm121.env"
+    lines = []
+    for ln in pin_file.read_text().splitlines():
+        lines.append(ln)
+        if ln.startswith("PLATFORM="):
+            lines.extend(f"{k}={v}" for k, v in LOCAL_BASE.items() if k != "BASE")
+    pin_file.write_text("\n".join(ln for ln in lines if not ln.startswith("BASE=")) + "\n"
+                        + f"BASE={LOCAL_BASE['BASE']}\n")
+    return root / "deploy/images/build.sh", {**PINS[("tensorfold", "native", "nvidia-sm121")], **LOCAL_BASE}
 
 
 def stages(dockerfile: Path) -> dict[str, list[str]]:
@@ -295,8 +337,7 @@ class PinFiles(unittest.TestCase):
                 self.assertEqual(len(keys), len(set(keys)), "a key once")
                 pin = read_pin(p)
                 self.assertTrue({"BASE", "PLATFORM"} <= set(pin))
-                if pin.get("BASE_DIGEST") != "unknown":
-                    self.assertRegex(pin["BASE"], DIGEST, "a base is pinned by digest (test_image_pins: the standard)")
+                self.assertRegex(pin["BASE"], DIGEST, "a base is pinned by digest (test_image_pins: the standard)")
                 matrix_tag(engine, build, accelerator, pin["PLATFORM"])
         self.assertEqual(seen, len(PINS))
 
@@ -370,18 +411,27 @@ class SharedBuild(unittest.TestCase):
         self.assertNotIn("--target", argv, "a pin without TARGET builds the Dockerfile's last stage")
 
     def test_a_base_id_is_checked_before_the_build_and_never_passed(self):
-        pin = PINS[("tensorfold", "native", "nvidia-sm121")]
+        build, pin = planted_local_base(self)
         good = Fakes(scratch(self), image_id=pin["BASE_ID"])
-        r = run(BUILD, ["tensorfold", "native", "nvidia-sm121", "build"], good)
+        r = run(build, ["tensorfold", "native", "nvidia-sm121", "build"], good)
         self.assertEqual(r.returncode, 0, r.stderr)
         argv = self._docker_build(good.calls())
         self.assertFalse([a for a in argv if a.split("=")[0] in NOT_BUILD_ARGS])
         self.assertIn("ZIG_PLATFORM=aarch64-linux", argv)
         bad = Fakes(scratch(self))
-        r = run(BUILD, ["tensorfold", "native", "nvidia-sm121", "build"], bad)
+        r = run(build, ["tensorfold", "native", "nvidia-sm121", "build"], bad)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn(pin["BASE_ID"], r.stderr)
         self.assertFalse([c for c in bad.calls() if c[:2] == ["docker", "build"]], "nothing built on the wrong base")
+
+    def test_the_committed_native_pin_holds_no_box_to_an_id_and_inspects_no_base(self):
+        """Its base is pinned by registry digest: pulled at build time, nothing pre-loaded, so no box's copy is checked."""
+        fakes = Fakes(scratch(self))
+        r = run(BUILD, ["tensorfold", "native", "nvidia-sm121", "build"], fakes)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        base = PINS[("tensorfold", "native", "nvidia-sm121")]["BASE"]
+        self.assertFalse([c for c in fakes.calls() if "inspect" in c and base in c], "no base inspected")
+        self.assertIn("BASE=" + PINS[("tensorfold", "native", "nvidia-sm121")]["BASE"], self._docker_build(fakes.calls()))
 
     def test_a_cell_with_no_pin_is_refused_naming_the_file(self):
         fakes = Fakes(scratch(self))
@@ -455,9 +505,9 @@ class RemoteBuild(unittest.TestCase):
     byte-identical)."""
 
     def test_one_build_on_the_first_box_copied_to_the_rest_and_checked(self):
-        pin = PINS[("tensorfold", "native", "nvidia-sm121")]
+        build, pin = planted_local_base(self)
         fakes = Fakes(scratch(self), image_id=pin["BASE_ID"])
-        r = run(BUILD, ["tensorfold", "native", "nvidia-sm121", "remote", "box-a", "box-b"], fakes)
+        r = run(build, ["tensorfold", "native", "nvidia-sm121", "remote", "box-a", "box-b"], fakes)
         self.assertEqual(r.returncode, 0, r.stderr)
         calls = remote(fakes)
         self.assertFalse([c for c in fakes.calls() if c[0] == "docker"], "nothing runs on this host")
@@ -473,6 +523,16 @@ class RemoteBuild(unittest.TestCase):
         base_checks = [box for box, cmd in calls if cmd.endswith(" " + pin["BASE"]) and "inspect" in cmd]
         self.assertEqual(base_checks, ["box-a", "box-b"])
         self.assertEqual([box for box, cmd in calls if cmd == "docker load"], ["box-b"])
+
+    def test_the_committed_native_pin_is_built_once_and_copied_without_a_base_check(self):
+        fakes = Fakes(scratch(self))
+        r = run(BUILD, ["tensorfold", "native", "nvidia-sm121", "remote", "box-a", "box-b"], fakes)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = remote(fakes)
+        base = PINS[("tensorfold", "native", "nvidia-sm121")]["BASE"]
+        self.assertEqual([b for b, cmd in calls if cmd.startswith(REMOTE_BUILD)], ["box-a"])
+        self.assertFalse([b for b, cmd in calls if cmd.endswith(" " + base)], "no box's base is checked: it is pulled")
+        self.assertEqual([b for b, cmd in calls if cmd == "docker load"], ["box-b"])
 
     def _raw(self, fakes, starts: str) -> str:
         """The whole command line (watch included) of the one ssh call whose command starts with `starts`."""
@@ -515,9 +575,8 @@ class RemoteBuild(unittest.TestCase):
     def test_a_docker_load_on_a_box_is_stopped_once_its_ssh_session_is_gone(self):
         """Not only the build: every command build.sh runs on a box (`on`: the copy's docker save and docker load, the
         store's save) is watched the same way."""
-        pin = PINS[("tensorfold", "native", "nvidia-sm121")]
         root = scratch(self)
-        fakes = Fakes(root, image_id=pin["BASE_ID"])
+        fakes = Fakes(root)
         run(BUILD, ["tensorfold", "native", "nvidia-sm121", "remote", "box-a", "box-b"], fakes)
         self._stopped_once_sshd_is_gone(self._raw(fakes, "docker load"), root)
 
@@ -533,16 +592,15 @@ class RemoteBuild(unittest.TestCase):
         """Without a pty a remote command is not signalled when its ssh dies: the box's shell watches its parent (the
         session's sshd) and sends the build SIGTERM once it is gone — the docker CLI then stops the BuildKit build. The
         shell the box runs is the command build.sh sends, run here under a stand-in parent killed as sshd would go."""
-        pin = PINS[("tensorfold", "native", "nvidia-sm121")]
         root = scratch(self)
-        fakes = Fakes(root, image_id=pin["BASE_ID"])
+        fakes = Fakes(root)
         run(BUILD, ["tensorfold", "native", "nvidia-sm121", "remote", "box-a"], fakes)
         self._stopped_once_sshd_is_gone(self._raw(fakes, REMOTE_BUILD), root)
 
     def test_a_copy_whose_id_differs_is_refused(self):
         root = scratch(self)
-        fakes = Fakes(root, image_id=PINS[("tensorfold", "native", "nvidia-sm121")]["BASE_ID"])
-        # the second box answers a different id for everything after its base check
+        fakes = Fakes(root)
+        # the second box answers a different id for the copied image
         ssh = fakes.bin / "ssh"
         ssh.write_text(ssh.read_text().replace(
             "case \"$*\" in *inspect*)",
@@ -591,8 +649,7 @@ class EntryPoints(unittest.TestCase):
         self.assertEqual([box for box, cmd in remote(fakes) if cmd == "docker load"], ["box-b"])
 
     def test_the_tensorfold_build_takes_its_boxes_as_arguments(self):
-        pin = PINS[("tensorfold", "native", "nvidia-sm121")]
-        fakes = Fakes(scratch(self), image_id=pin["BASE_ID"])
+        fakes = Fakes(scratch(self))
         r = run(REPO / "deploy/tensorfold/image/build.sh", ["box-a", "box-b"], fakes)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual([box for box, cmd in remote(fakes) if cmd.startswith(REMOTE_BUILD)], ["box-a"])

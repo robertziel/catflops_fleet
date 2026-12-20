@@ -340,6 +340,7 @@ table differs from that render.
 | [`qwen3.8-27b-sglang-dflash2`](lb/vllm_lb/library/recipes/qwen3.8-27b-sglang-dflash2/README.md) | Qwen3.8 27B · dense NVFP4 · SGLang DFlash2 | chat | `2x-gb10` · sglang `fleet.2` · measured |
 | [`qwen3.8-27b-tensorfold-mlx`](lb/vllm_lb/library/recipes/qwen3.8-27b-tensorfold-mlx/README.md) | Qwen3.8 27B MLX 4-bit · TensorFold (one box) · DFlash2 | chat | the fleet file's server entry (`launch.fleet`) |
 | [`qwen3.8-27b-tensorfold-nvfp4`](lb/vllm_lb/library/recipes/qwen3.8-27b-tensorfold-nvfp4/README.md) | Qwen3.8 27B NVFP4 · TensorFold (one box) · DFlash2 | chat | `1x-gb10` · tensorfold `mia27b` · measured |
+| [`qwen3.8-flash-next-fp4-abliterated-tensorfold`](lb/vllm_lb/library/recipes/qwen3.8-flash-next-fp4-abliterated-tensorfold/README.md) | Qwen3.8 Flash-Next Uncensored (one box) · TensorFold · MTP | chat | `1x-gb10` · tensorfold `flashnext1` · measured |
 | [`qwen3.8-flash-next-hibrid48`](lb/vllm_lb/library/recipes/qwen3.8-flash-next-hibrid48/README.md) | Qwen3.8 Flash-Next hibrid48 · MoE NVFP4 | chat | `2x-gb10` · vllm `fleet` · measured |
 | [`qwen3.8-flash-next-sglang`](lb/vllm_lb/library/recipes/qwen3.8-flash-next-sglang/README.md) | Qwen3.8 Flash-Next hibrid48 · MoE NVFP4 · SGLang NEXTN | chat | `2x-gb10` · sglang `fleet.4` · measured |
 | [`qwen3.8-flash-next-tensorfold-mlx-mtp`](lb/vllm_lb/library/recipes/qwen3.8-flash-next-tensorfold-mlx-mtp/README.md) | Qwen3.8 Flash-Next MLX 4-bit MTP · TensorFold 0.6.6 | chat | `2x-gb10` · tensorfold `py066` · measured |

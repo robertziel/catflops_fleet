@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`lb`: Qwen3.8 Flash Next, Uncensored, on one GB10** — recipe `qwen3.8-flash-next-fp4-abliterated-tensorfold` (the
+  MiaAI-Lab single-DGX-Spark recipe at 4238157b; TensorFold v1.2.7 plus its 13 patches, image build `flashnext1`) serving
+  `lflare/Qwen3.8-Flash-Next-NVFP4-MXFP8-CSF-QAD-Abliterated`, an abliterated edit of the model; only its 56 checkpoint
+  files are fetched, not its `measurements/` folder. The Original checkpoint is not offered because it was not measured.
+  Target `1x-gb10` MEASURED on one GB10 at `--context 131072 --parallel 2` (75.15 GiB load, 2.64 GiB a stream, GPU peak
+  82.0 GiB, loaded in 344.6 s; 20.7 tok/s prose, 39.4 tok/s code on a box that also ran other programs); the
+  publisher's 5 x 262,144 is not run here. Its acceptance run (20 ordinary questions answered, tool calls 30 of 30, 0 flat
+  refusals of 50 harmful-request prompts but some dodged replies, estimated) is stated in the model's `chat` source. The
+  image names its prompt cache (`--prompt-cache-gib 1.7`, the size that ran; a 122,507-token prompt is too big to keep)
+  and builds with `deploy/images/build.sh tensorfold flashnext1 nvidia-sm121 remote <box>`.
+  The image keeps a 17 GiB startup reserve (the publisher's own is 9): the engine checks it only at start, nothing re-checks free memory when a stream opens, and memory outside the engine's count took the box 1.6 GiB under the run's 14 (12 guard floor + 3 margin + 1.6, rounded up). The engine's memory is 79.5 GiB, a careful ESTIMATE from one run (the GPU peak 82.0 and the lowest MemAvailable 12.4 GiB are measured; the box lost 83 to 90 GiB depending on the level it started from), to be settled by the first start with the shipped image: a Start needs 6 + 79.5 + 17 = 102.5 GiB.
+  The model's limits are what was measured: `max_model_len` 131072 (native 262,144) and `max_num_seqs` 1..2, because this
+  engine ignores the pool figure and allocates by `--parallel` x `--context`; a Start above them is refused naming the limit.
 - **One recipe, several versions of a model.** `recipe.yml` takes `version` and `versions` (both required): weights that
   differ only in what was trained into them launch from one recipe, each with its own served name, source, licence and
   measurement. The grid's Run recipe dialog and the legacy runner show one recipe with a version switch and the
@@ -61,6 +74,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it through a closed page or its own restart, and checks the version's files before it unloads anything.
 
 ### Fixed
+- **`deploy/images`: the TensorFold Flash-Next recipe can be installed from the board.** Its base image is now pinned by
+  registry digest (`native.nvidia-sm121.env`), so the pin is complete and the recipe is no longer "not available to
+  install yet"; the build pulls the base by digest and no longer needs it pre-loaded on each box.
 - **`lb` grid: updated in place.** A figure that moves changes that figure; the buttons beside it stay the same
   elements, so a click, the keyboard's focus and the hover survive every poll, and a row that moves keeps its cells.
 - **`lb` grid: the only server up has its engine card whichever server is selected.** It drew as a bare line.

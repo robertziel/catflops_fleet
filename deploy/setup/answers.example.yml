@@ -65,6 +65,7 @@ models.staged:
   - qwen4-35b-a3b-uncensored-tensorfold-mlx
   - qwen4-35b-a3b-uncensored-tensorfold-nvfp4
   - inkling-2-mini-derisked-tensorfold-nvfp4
+  - qwen3.8-flash-next-fp4-abliterated-tensorfold
   - qwen3.8-27b-nvidia-nvfp4
   - qwen3.8-27b-nvfp4
   - qwen3.8-27b-dflash2
@@ -118,6 +119,7 @@ checkpoint.path:
   qwen4-35b-a3b-uncensored-tensorfold-mlx: Qwen4-35B-A3B-Uncensored-MLX-4bit-g64
   qwen4-35b-a3b-uncensored-tensorfold-nvfp4: Qwen4-35B-A3B-Uncensored-NVFP4
   inkling-2-mini-derisked-tensorfold-nvfp4: Inkling-2-Mini-Derisked
+  qwen3.8-flash-next-fp4-abliterated-tensorfold: Qwen3.8-Flash-Next-FP4-Abliterated
   qwen3.8-27b-nvidia-nvfp4: Qwen3.8-27B-NVFP4
   qwen3.8-27b-nvfp4: base.qwen3.8-dense-nvfp4-vllm
   qwen3.8-27b-dflash2: dflash2-27b-tp2/Qwen3.8-27B-NVFP4-bf16head

@@ -566,6 +566,22 @@
         "max_num_seqs": 1,
         "source": "measured 2026-12-18 on one Radeon 8060S, llama.cpp b13409 (Vulkan build), the Q8_0 file, window 16384, --parallel 1, batch and ubatch 16384: the GTT used by the engine, 16.41 GiB after 12 long questions of about 11,250 tokens, kept as 16.4. NO 16,384-token question was sent: the largest was 16,307 tokens, so the peak at a full window is not measured"
       }
+    },
+    {
+      "model": "qwen3.8-flash-next-fp4-abliterated-tensorfold",
+      "covers": [
+        {
+          "engine": "tensorfold",
+          "accelerator": "nvidia-sm121",
+          "tp": 1
+        }
+      ],
+      "covers_source": "the engine_memory source below names the run it was measured on",
+      "engine_memory": {
+        "gib": 79.5,
+        "max_num_seqs": 2,
+        "source": "measured 2026-12-20 on one GB10 of this fleet, tensorfold-flashnext1:v1.2.7-93a2e93-2d53e041c157-fleet.1 (TensorFold v1.2.7, images/tensorfold.yml flashnext1), lflare/Qwen3.8-Flash-Next-NVFP4-MXFP8-CSF-QAD-Abliterated @ 8d96cc1d, vision on, thinking default, fp8 KV, 2 streams at a 131072-token window, TENSORFOLD_MEMORY_RESERVE_GIB=14, --prompt-cache-gib 4 ASKED (the engine cut it to 1.7 GiB because only 7.0 GiB were left; the image names the size that ran, --prompt-cache-gib 1.7): the engine's start line 'model 75.15 GiB; 2 streams at once, 2.64 GiB each at a 131072-token window (fp8 caches), of 7.0 GiB left after a 14.0 GiB reserve; prompts in passes of up to 3072 rows, a 1.7 GiB prompt cache', loaded in 344.6 s. MEASURED in the run: the process's GPU memory peaked at 83,972 MiB = 82.0 GiB with two prompts of 121,851 and 113,969 tokens at once, and the box's lowest MemAvailable was 12.4 GiB. THE 79.5 IS A CAREFUL ESTIMATE from this one run, not a measurement: the start check must count what the BOX loses, and the level the start began from is uncertain: free memory in the two minutes before it was 95.5 to 97.7 GiB, for seconds 99.4, and 102.5 two minutes after the unload, with other programs running, so the box lost between 83 and 90 GiB; the 87.0 (from 99.4) lies within that. From 99.4: pool 6 GiB + this figure + the 14 GiB reserve of the run = 99.4 gives 79.4, rounded up to 79.5; the 2.4 GiB above the GPU peak is memory outside it, partly perhaps other programs. To be settled by the first start with the shipped image. COUNTED: what the box lost beside the stream pool: the weights and drafter, the vision tower, the engine's work buffers, the 1.7 GiB prompt cache and what the process holds outside the GPU figure. NOT COUNTED: the startup reserve (images/tensorfold.yml startup_reserve_gib; this run set 14 GiB, the image now sets 17, the publisher's own is 9): the engine checks it only at start and nothing re-checks free memory when a stream is opened, and memory outside the engine's count took the box 1.6 GiB under the run's reserve"
+      }
     }
   ]
 }
