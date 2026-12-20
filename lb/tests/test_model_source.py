@@ -189,6 +189,7 @@ STATED = {
     ("qwen4-35b-a3b-uncensored-tensorfold-nvfp4", "draft"): "RadixArk/Qwen4-35B-A3B-Dflash2@162f0a55c9d0649a91eaf7d4514df15f6c5c95c8",
     ("inkling-2-mini-derisked-tensorfold-nvfp4", "weights"): "Blackfrost-AI/Inkling-2-Mini-Derisked@c352150aacc7d0ca4f6e4f4994cfe39b1077daa8",
     ("inkling-2-mini-derisked-tensorfold-nvfp4", "draft"): "incoai/Inkling-2-Mini-DFlash2@4f9088ea66c21f2b99ed657d1941c306b03e84d2",
+    ("qwen3.8-flash-next-fp4-abliterated-tensorfold", "weights"): "lflare/Qwen3.8-Flash-Next-NVFP4-MXFP8-CSF-QAD-Abliterated@8d96cc1d2641b32a680a51a2a9894b45fb2ba30f",
 }
 
 

@@ -410,26 +410,30 @@ sys.exit(subprocess.run(["bash", "-c", sys.argv[-1]], env={"PATH": os.environ["P
 '''
 
 
-#: FAKE_SSH, but its stdin trickles to the box (16 KiB every 50 ms) and it records its pid: a push is mid-stream
-#: long enough to be cancelled.
-SLOW_SSH = r'''#!/usr/bin/env python3
+#: FAKE_SSH, but it records its pid and passes on only the first `hold` bytes (a file beside it) of a longer stream, then
+#: keeps the box's stdin open: such a push is mid-stream until it is cancelled, however slow the machine is. A shorter
+#: stream (the `held` question) goes whole. The 60 s end a hold nobody cancelled, so a failed test leaves no process.
+HOLDING_SSH = r'''#!/usr/bin/env python3
 import os, subprocess, sys, time
 from pathlib import Path
 root = Path(__file__).resolve().parent
 with (root / "pids").open("a") as f:
     f.write(f"{os.getpid()}\n")
+left = int((root / "hold").read_text())
 home = root / "box-home"
 home.mkdir(exist_ok=True)
 p = subprocess.Popen(["bash", "-c", sys.argv[-1]], stdin=subprocess.PIPE,
                      env={"PATH": os.environ["PATH"], "HOME": str(home)})
 try:
-    while True:
-        b = sys.stdin.buffer.read1(16384)
+    while left:
+        b = sys.stdin.buffer.read1(min(left, 16384))
         if not b:
             break
         p.stdin.write(b)
         p.stdin.flush()
-        time.sleep(0.05)
+        left -= len(b)
+    if not left:
+        time.sleep(60)
     p.stdin.close()
 except BrokenPipeError:
     pass
@@ -488,6 +492,15 @@ def receive(dest, stream: bytes, *, env=None, repo="org/Model"):
     proc = subprocess.run([sys.executable, "-I", str(SCRIPT), "receive", "--dest", str(dest), "--repo", repo,
                            "--revision", REV], input=stream, capture_output=True, env=base, timeout=60)
     return subprocess.CompletedProcess(proc.args, proc.returncode, proc.stdout.decode(), proc.stderr.decode())
+
+
+def running(pid: int) -> bool:
+    """Whether `pid` still runs: not gone, not a zombie. ONE read decides it: a process that ends between an `exists` and
+    a read of its stat (FileNotFoundError), or during the read (ProcessLookupError), is a process that ended."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z"
+    except (FileNotFoundError, ProcessLookupError):
+        return False
 
 
 class SendCheckpoint(unittest.TestCase):
@@ -785,25 +798,46 @@ class SendCheckpoint(unittest.TestCase):
         seeing its stream end, drops the member it was writing (whole ones are kept for the Retry)."""
         import fcntl
         import signal
-        (self.ssh / "ssh").write_text(SLOW_SSH)
+        # A download whose biggest member is longer than one of the receive's 16 MiB reads (a shorter one is on the disk
+        # empty or whole, never in part). It goes last; the ssh holds the stream 18 MiB into it: one read is written
+        # (the tar reader takes whole 1 MiB blocks), the rest never comes.
+        big = "model-00001.safetensors"
+        hub = FakeHub()
+        self.addCleanup(hub.close)
+        hub.files[big] = bytes(range(256)) * (20 << 12)
+        self.files, self.src = hub.files, self.tmp / "big" / "snapshots" / REV
+        got = run(["fetch", "--repo", "org/Model", "--revision", REV, "--dest", str(self.src), "--endpoint", hub.url])
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        smaller = {n: d for n, d in self.files.items() if n != big}
+        before = sum(map(len, smaller.values()))
+        script = SCRIPT.read_bytes()
+        (self.ssh / "ssh").write_text(HOLDING_SSH)
+        (self.ssh / "hold").write_text(str(len(b"%d\n" % len(script) + script) + before + (18 << 20)))
         p = subprocess.Popen([sys.executable, "-I", str(SCRIPT), "push", "--src", str(self.src), "--dest",
                               str(self.dest), "--repo", "org/Model", "--revision", REV, "--", sys.executable,
                               str(self.ssh / "ssh"), "box-1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
         for raw in p.stdout:
-            if raw.startswith(b"progress "):
+            if raw.startswith(b"progress ") and int(raw.split()[1]) >= before:
                 break
+        else:
+            self.fail(f"the box never had the smaller members: {p.stderr.read()!r}")
+        # `progress` does not say when the last member has begun: the cut member is on the box once its file holds bytes.
+        cut = Path(f"{self.dest}.partial") / big
+        end = time.monotonic() + 30
+        while not (cut.exists() and cut.stat().st_size):
+            self.assertLess(time.monotonic(), end, "the box never began the member to cut")
+            time.sleep(0.02)
+        self.assertLess(cut.stat().st_size, len(self.files[big]), "the member was not cut: it is whole")
         p.send_signal(signal.SIGTERM)
         p.wait(timeout=10)
         self.assertNotEqual(p.returncode, 0)
         pids = [int(x) for x in (self.ssh / "pids").read_text().split()]
         end = time.monotonic() + 10
-        while time.monotonic() < end and any(Path(f"/proc/{pid}").exists() and "Z" not in
-                                             Path(f"/proc/{pid}/stat").read_text().split()[2] for pid in pids):
+        while time.monotonic() < end and any(running(pid) for pid in pids):
             time.sleep(0.1)
         for pid in pids:
-            alive = Path(f"/proc/{pid}").exists() and "Z" not in Path(f"/proc/{pid}/stat").read_text().split()[2]
-            self.assertFalse(alive, f"ssh {pid} left running")
+            self.assertFalse(running(pid), f"ssh {pid} left running")
         fd = os.open(f"{self.dest}.lock", os.O_RDWR)
         end = time.monotonic() + 10
         while True:                                         # the box's receive has let go: it is done
@@ -816,13 +850,11 @@ class SendCheckpoint(unittest.TestCase):
         os.close(fd)
         self.assertFalse(self.dest.exists())
         part = Path(f"{self.dest}.partial")
-        record = json.loads((part / ".received.json").read_text())["files"] if (part / ".received.json").exists() \
-            else {}
-        for f in part.rglob("*") if part.exists() else []:
-            if f.is_file() and f.name not in (".received.json", ".hf-manifest.json"):
-                rel = str(f.relative_to(part))
-                self.assertIn(rel, record, f"{rel} is kept but was never verified")
-                self.assertEqual(f.read_bytes(), self.files[rel])
+        record = json.loads((part / ".received.json").read_text())["files"]
+        kept = {str(f.relative_to(part)): f.read_bytes() for f in part.rglob("*")
+                if f.is_file() and f.name not in (".received.json", ".hf-manifest.json")}
+        self.assertEqual(kept, smaller, "every whole member is kept, the cut one is dropped")
+        self.assertEqual(set(record), set(smaller), "the record vouches for exactly what is kept")
 
     def test_stage_is_gone_no_second_path_for_one_job(self):
         proc = run(["stage", "--src", str(self.src), "--dest", str(self.dest)])

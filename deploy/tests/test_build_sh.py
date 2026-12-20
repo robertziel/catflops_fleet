@@ -29,7 +29,7 @@ import stat
 import unittest
 from pathlib import Path
 
-from test_engine_images import BUILD, PINS, REPO, Fakes, matrix_tag, remote, run, scratch
+from test_engine_images import BUILD, REPO, Fakes, matrix_tag, remote, run, scratch
 
 PIN = REPO / "deploy/images/tensorfold/native.nvidia-sm121.env"
 CELL = ["tensorfold", "native", "nvidia-sm121"]
@@ -53,7 +53,7 @@ class TheRef(unittest.TestCase):
 class TheGatewaysSsh(unittest.TestCase):
 
     def test_box_ssh_replaces_the_ssh_command_word_for_word(self):
-        fakes = Fakes(scratch(self), image_id=PINS[tuple(CELL)]["BASE_ID"])
+        fakes = Fakes(scratch(self))
         ssh = f"{fakes.bin}/ssh -i /run/k -o UserKnownHostsFile=/run/kh -o BatchMode=yes"
         r = run(BUILD, [*CELL, "remote", "box-a"], fakes, env={"BOX_SSH": ssh})
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -67,7 +67,7 @@ class TheGatewaysSsh(unittest.TestCase):
     def test_an_unset_box_ssh_is_refused_naming_it_before_anything_is_dialled(self):
         for action in (["remote", "box-a"], ["store", "box-a", "/srv/images"], ["ship"], ["check"]):
             with self.subTest(action=action[0]):
-                fakes = Fakes(scratch(self), image_id=PINS[tuple(CELL)]["BASE_ID"])
+                fakes = Fakes(scratch(self))
                 r = run(BUILD, [*CELL, *action], fakes, env={"BOX_SSH": None, "BOXES": "box-a box-b"})
                 self.assertEqual(r.returncode, 2, r.stderr)
                 self.assertIn("BOX_SSH is not set", r.stderr)
@@ -83,7 +83,7 @@ class TheGatewaysSsh(unittest.TestCase):
 class OneBuildCopiedNowhere(unittest.TestCase):
 
     def test_remote_on_the_head_alone_builds_once_and_loads_nothing_anywhere(self):
-        fakes = Fakes(scratch(self), image_id=PINS[tuple(CELL)]["BASE_ID"])
+        fakes = Fakes(scratch(self))
         r = run(BUILD, [*CELL, "remote", "box-a"], fakes)
         self.assertEqual(r.returncode, 0, r.stderr)
         calls = remote(fakes)

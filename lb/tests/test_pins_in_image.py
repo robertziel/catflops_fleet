@@ -15,13 +15,18 @@ gateway whose pins were missing still started the pair (the last test holds that
 """
 from __future__ import annotations
 
+import shutil
+from pathlib import Path
+
 from vllm_lb import recipes
 from vllm_lb.catalog import CLUSTER_MODE, ModelCatalog, current_deployment, document, library_sources
 
 #: Recipes whose 2x-gb10 target has a complete pin and sourced weights (deploy/images/vllm/glm53.nvidia-sm121.env,
 #: deploy/images/vllm/deepseek-v4-b12x.nvidia-sm121.env, deploy/images/sglang/fleet.2.nvidia-sm121.env — the 27B
-#: SGLang row's build, whose missing pin left it "not available to install yet" though both boxes hold the image).
-PINNED = ("glm-5.3-flash-nvfp4", "deepseek-v4-flash-nvfp4", "qwen3.8-27b-sglang-dflash2")
+#: SGLang row's build, whose missing pin left it "not available to install yet" though both boxes hold the image) and
+#: deploy/images/tensorfold/native.nvidia-sm121.env (the Flash-Next base, pinned by registry digest).
+PINNED = ("glm-5.3-flash-nvfp4", "deepseek-v4-flash-nvfp4", "qwen3.8-27b-sglang-dflash2",
+          "qwen3.8-flash-next-tensorfold-nvfp4")
 
 
 def test_the_pins_are_where_recipes_reads_them():
@@ -45,10 +50,20 @@ def test_no_target_reads_the_pins_as_missing():
             assert "not in this checkout" not in recipes.unlit(r, t, sources=sources[model]), (model, key)
 
 
-def test_an_incomplete_pin_still_reads_as_incomplete_from_the_real_pins():
+def test_an_incomplete_pin_still_reads_as_incomplete(tmp_path):
+    """No committed pin is incomplete now; the statement stays in the standard, so a copy of the real pins whose native
+    pin is a local-name BASE held to BASE_ID (BASE_DIGEST=unknown) must still read as "not available to install yet"."""
+    pins = tmp_path / "deploy" / "images"          # build.sh reads its tags from <root>/lb/vllm_lb/library/images
+    shutil.copytree(recipes.PINS_DIR, pins)
+    shutil.copytree(Path(recipes.__file__).parent / "library" / "images", tmp_path / "lb" / "vllm_lb" / "library" / "images")
+    native = pins / "tensorfold" / "native.nvidia-sm121.env"
+    native.write_text("".join(
+        {"BASE": "BASE=tensorfold-qwen38fn:zig-db28187-ghcr\nBASE_ID=sha256:" + "5" * 64 + "\nBASE_DIGEST=unknown\n"}.get(
+            ln.split("=", 1)[0], ln + "\n") for ln in native.read_text().splitlines()))
     recipes.pin_problem.cache_clear()
     r = recipes.library()["qwen3.8-flash-next-tensorfold-nvfp4"]
-    why = recipes.unlit(r, r.targets["2x-gb10"], sources=library_sources()[r.model])
+    why = recipes.unlit(r, r.targets["2x-gb10"], sources=library_sources()[r.model], pins_dir=pins)
+    recipes.pin_problem.cache_clear()
     assert why.startswith(recipes.NOT_YET) and "pin is incomplete" in why, why
 
 

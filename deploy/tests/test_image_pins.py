@@ -8,12 +8,13 @@ reproducible, and the standard is exactly those two:
   2. its BASE is pinned BY REGISTRY DIGEST: `<name>@sha256:<64 hex>` (a name without a registry host is Docker Hub's,
      as docker itself reads it). A `name:tag` can be re-pushed under the same name.
 
-ONE BASE IS NOT ON A REGISTRY YET (the TensorFold native build's, a recipe's published image loaded under a local name
-on each box: its full registry digest is an operator value nobody has supplied). That is not exempted from the
-standard: the standard has ONE way to say it — `BASE_DIGEST=unknown`, with BASE_ID holding the local copy to its exact
-config digest. A pin saying so is INCOMPLETE: `build.sh … pin` prints `incomplete: …`, and the recipe check reads that
-as "not available to install yet". A local-name BASE without the statement, or the statement beside a digest BASE, is
-refused. The day the digest is known it replaces BASE and the statement goes.
+A BASE THAT IS NOT ON A REGISTRY YET (a recipe's published image loaded under a local name on each box, its full
+registry digest nobody has supplied) is not exempted from the standard: the standard has ONE way to say it —
+`BASE_DIGEST=unknown`, with BASE_ID holding the local copy to its exact config digest. A pin saying so is INCOMPLETE:
+`build.sh … pin` prints `incomplete: …`, and the recipe check reads that as "not available to install yet". A local-name
+BASE without the statement, or the statement beside a digest BASE, is refused. The day the digest is known it replaces
+BASE and the statement goes. The statement stays available; no committed pin uses it now (the TensorFold native base
+was the last, pinned by digest 2026-12-19), and the planted pins below keep it tested.
 
 The rule lives in ONE place, deploy/images/build.sh (it refuses a pin that breaks it before any action, and its `pin`
 action prints complete/incomplete); these tests drive it on every committed pin and on planted bad ones.
@@ -62,14 +63,13 @@ class EveryCommittedPin(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertRegex(r.stdout.strip(), r"^(complete|incomplete: .+)$")
 
-    def test_the_only_incomplete_pin_is_the_native_base_awaiting_its_registry_digest(self):
+    def test_every_committed_pin_is_complete(self):
         incomplete = {}
         for p in committed_pins():
             r = pin_action(IMAGES, *cell(p))
             if r.stdout.startswith("incomplete"):
                 incomplete[str(p.relative_to(REPO))] = r.stdout.strip()
-        self.assertEqual(list(incomplete), ["deploy/images/tensorfold/native.nvidia-sm121.env"])
-        self.assertIn("BASE registry digest unknown", next(iter(incomplete.values())))
+        self.assertEqual(incomplete, {})
 
 
 class Planted(unittest.TestCase):

@@ -69,7 +69,8 @@ ADDED = {"qwen3.8-27b-tensorfold-nvfp4", "qwen3.8-27b-tensorfold-mlx", "inkling-
          "qwen4-35b-a3b-uncensored-tensorfold-mlx", "qwen4-35b-a3b-uncensored-tensorfold-nvfp4", "inkling-2-mini-derisked-tensorfold-nvfp4",   # uncensored, beside their originals, 2026-12-15
          "qwen4-35b-a3b-tensorfold-nvfp4",                                                                 # one GB10, 2026-12-09
          "nemotron-3.5-decision-8b-nvfp4",                                                                  # a decision model, one GB10, 2026-12-17
-         "nemotron-3.5-decision-8b-q8-gguf"}                                                             # the same on llama.cpp, one Radeon 8060S, 2026-12-17
+         "nemotron-3.5-decision-8b-q8-gguf",                                                             # the same on llama.cpp, one Radeon 8060S, 2026-12-17
+         "qwen3.8-flash-next-fp4-abliterated-tensorfold"}           # Flash Next on one GB10, 2026-12-19
 
 
 # ── the regression: the pair's catalog is unchanged ─────────────────────────────────────────────────

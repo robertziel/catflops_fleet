@@ -655,6 +655,7 @@ def test_the_status_view_carries_what_both_pickers_need():
                           "qwen4-35b-a3b-tensorfold-nvfp4", "qwen4-35b-a3b-uncensored-tensorfold-mlx",
                           "qwen4-35b-a3b-uncensored-tensorfold-nvfp4", "inkling-2-mini-derisked-tensorfold-nvfp4",
                           "inkling-2-mini-tensorfold-nvfp4",
+                          "qwen3.8-flash-next-fp4-abliterated-tensorfold",
                           DENSE, SEEDED, DFLASH, SGLANG, GLM, DSV4, "mai-ui-2b", "whisper-large-v3-turbo",
                           "faster-whisper-large-v3-turbo", "faster-whisper-large-v3",
                           "parakeet-tdt-0.6b-v3", "nemotron-3.5-decision-8b-nvfp4", "nemotron-3.5-decision-8b-q8-gguf"]

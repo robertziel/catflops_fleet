@@ -226,6 +226,13 @@ def test_flash_next_nvfp4_is_accepted_on_tensorfold_native():
                          architectures=("Qwen4ExpForConditionalGeneration",), quant_format="modelopt") == ""
 
 
+def test_flash_next_nvfp4_is_accepted_on_the_single_spark_flashnext1_build_and_resolves_its_image():
+    assert model_problem(build_of("tensorfold", "flashnext1"), fmt="hf",
+                         architectures=("Qwen4ExpForConditionalGeneration",), quant_format="modelopt") == ""
+    assert image_for("tensorfold", "flashnext1", "nvidia-sm121", "linux/arm64").image == \
+        "tensorfold-flashnext1:v1.2.7-93a2e93-2d53e041c157-fleet.2"
+
+
 def test_the_capabilities_are_the_builds_not_the_engines():
     """TensorFold's native build serves the NVFP4 (modelopt) checkpoint, its Python 0.6.6 build the MLX one
     (worklog/tensorfold-spike.md legs a and b): one engine, two builds, two answers."""
@@ -246,6 +253,8 @@ def test_the_pairs_builds_state_roce_and_a_build_never_run_across_two_boxes_says
     assert build_of("vllm", "fleet").links.value == ("roce",)
     inkling = build_of("tensorfold", "inkling2").links
     assert inkling.value is None and inkling.source
+    flash = build_of("tensorfold", "flashnext1").links
+    assert flash.value is None and flash.source
 
 
 # ── what a build can do beyond serving ──────────────────────────────────────────────────────────────
