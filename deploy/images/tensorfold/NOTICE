@@ -23,3 +23,15 @@ third-party components in the binary are under their own licences (among them MI
 licences such as Kimi K3, LFM Open 1.0, Tencent Hy 1.0 and NVIDIA OpenMDW 1.1), listed in the bundle's
 THIRD_PARTY_NOTICES.md. The bundle's LICENSE, LICENSES/, NOTICE and THIRD_PARTY_NOTICES.md ship in the image under
 /opt/tensorfold/share/doc/tensorfold.
+
+BUILD flashnext1 (Qwen3.8 Flash Next on one GB10) is built entirely here over the nvcr PyTorch base pinned in
+flashnext1.nvidia-sm121.env: TensorFold (github.com/ashhart/TensorFold, v1.2.7 @ 93a2e93ecebf) plus the 13 patches of the
+MiaAI-Lab recipe (github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark-TensorFold @ 4238157bcddc, held to its
+image_hash 2d53e041c157), built with Zig 0.17.0. No patch of this directory is applied. TensorFold and the recipe are
+licensed under the Apache License, Version 2.0; TensorFold's LICENSE, LICENSE.md, LICENSES, NOTICE and
+THIRD_PARTY_NOTICES.md (those the tree has) ship in the image under /opt/tensorfold/share/doc/tensorfold. The image also
+holds libtfgrammar.so from TensorFold's v1.2.7 aarch64 release (held to its sha256), whose xgrammar (Apache License 2.0,
+with its NOTICE) and dlpack (Apache License 2.0) licences ship under .../tensorfold/LICENSES-grammar, and the JPEG and
+WebP decoders built from libjpeg-turbo 3.1.4.1 (its LICENSE.md: IJG, Modified BSD and zlib terms) and libwebp 1.6.0
+(BSD-3-Clause), whose licences ship under .../tensorfold/LICENSES-codecs. The base image's own terms (NVIDIA's container
+licence) apply to it.

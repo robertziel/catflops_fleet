@@ -18,7 +18,7 @@
 # static FFmpeg) and PDF (libpdfium) are left out: the recipe builds them for VIDEO=1 / PDF=1, both off by default, and
 # the engine loads each by dlopen only when asked, so a server without them starts and refuses just those parts.
 #
-# Every pin (the base and its id, the tree, the Zig) is the build's and the accelerator's, in <build>.<accelerator>.env
+# Every pin (the base, the tree, the Zig) is the build's and the accelerator's, in <build>.<accelerator>.env
 # beside this file — none is defaulted here. Build with deploy/images/build.sh tensorfold <build> <accelerator>
 # remote <build-box> [<box> ...] (deploy/tensorfold/image/build.sh pins the pair's cell).
 #
