@@ -76,7 +76,9 @@ def test_the_engine_memory_is_a_careful_estimate_from_one_run_beside_the_stream_
     assert m["covers"] == [{"engine": "tensorfold", "accelerator": "nvidia-sm121", "tp": 1}]
     said = m["engine_memory"]["source"]
     assert "A CAREFUL ESTIMATE from this one run, not a measurement" in said and "between 83 and 90 GiB" in said
-    assert "To be settled by the first start with the shipped image" in said
+    assert "RUN OF THE SHIPPED IMAGE, 2026-12-20" in said and "99d5a7f36110" in said and "loaded in 53.6 s" in said
+    assert "the box lost 80 to 85 GiB against the 85.5 planned" in said and "not a measured engine figure" in said
+    assert "To be settled" not in said
 
 
 def test_the_checkpoint_is_stated_served_on_one_dgx_spark_with_nothing_claimed_beyond_it():
