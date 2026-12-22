@@ -142,6 +142,8 @@ const STREAMING = { ...BASE, state: 'streaming', inferred: null, phase_s: 4, pre
   const b = { kind: 'cluster', url: 'http://engine:8000', running: 3, waiting: 14, inflight: 17, depth_known: true };
   const t = api.queueTile(b, { depth: [] }, { kind: 'queue', concurrency: 16, fits: 1, engine: KV });
   assert.strictEqual(headline(t), '17 /16 seats · fits 1');
+  // the seats are the unit, the words after them its droppable half (a compact grid card shows "17 /16")
+  assert.ok(/<span class="t-unit">\/16<span class="t-also"> seats · fits 1<\/span><\/span>/.test(t), t);
   const sub = subline(t);
   assert.strictEqual(sub, 'engine: 2 stream · 1 fill · 14 queued · kv full');
   const parts = (sub.match(/\d+/g) || []).map(Number);
@@ -153,6 +155,6 @@ const STREAMING = { ...BASE, state: 'streaming', inferred: null, phase_s: 4, pre
   assert.strictEqual(noWait, 'engine: 2 stream · 1 fill · 14 queued');
   const bare = subline(api.queueTile(b, { depth: [] }, {}));
   assert.strictEqual(bare, '', 'no rows for this server: nothing under the graph, as before');
-  checks += 6;
+  checks += 7;
 }
 console.log(`ok · ${checks} checks`);

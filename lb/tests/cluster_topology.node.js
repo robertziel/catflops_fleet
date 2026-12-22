@@ -87,6 +87,19 @@ const node = Object.assign({}, head, { url: 'http://node-a:8000', served_models:
   assert.ok(/class="box-name">node-a <span class="box-kind">&middot; TP=1<\/span>/.test(card),
     `named by its box, TP=1: ${card.slice(0, 400)}`);
   assert.ok(!card.includes('TP=2'), 'no pair TP on a node');
+  // SEVERAL SERVERS IN THE RUN: the card names ITS server after its TP — in a span of its own (`box-server`), so a
+  // compact grid card can shorten the engine's words and keep the name that tells two cards of one row apart, and
+  // an open one wraps between the parts (UX audit 2026-12-22: "box-b · TP=1 TensorFold · in…" beside a wide badge).
+  // The whole title and the address are the block's hover, whatever a card's width cut.
+  {
+    const two = Object.assign({}, s, { servers: { 'srv-a': nodeCluster('running'), 'srv-b': nodeCluster('running') } });
+    const mine = api.serverCard(two, Object.assign({}, node, { server: 'srv-a' }));
+    assert.ok(/class="box-name">node-a <span class="box-kind">&middot; TP=1<\/span> <span class="box-kind box-server">&middot; srv-a<\/span><\/div>/.test(mine),
+      `its server, in its own span: ${mine.slice(0, 500)}`);
+    assert.ok(/<div title="node-a · TP=1 · srv-a\nnode-a:8000">\s*<div class="box-name">/.test(mine), `the whole title and address on hover: ${mine.slice(0, 500)}`);
+    assert.ok(!/box-server/.test(card) && /<div title="node-a · TP=1\nnode-a:8000">/.test(card), 'one server in the run: no name to add');
+    checks += 3;
+  }
   const track = api.clusterTrack(s.server);
   assert.deepStrictEqual(track.steps.map((x) => [x.label, x.status]),
     [['load', 'done'], ['warm up', 'done'], ['serve', 'done']]);

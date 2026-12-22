@@ -301,7 +301,7 @@ function selectedKinds(groups) {
 // ── the page ──────────────────────────────────────────────────────────────
 
 const actStorage = (() => { try { return typeof window !== 'undefined' ? window.localStorage : null; } catch (e) { return null; } })();
-const evState = { groups: new Set(), shown: EVENTS_PAGE, timer: null, sig: '', loading: false, hidden: false, last: null,
+const evState = { groups: new Set(), shown: EVENTS_PAGE, timer: null, sig: '', reading: null, asked: '', again: false, hidden: false, last: null,
                   open: actOpenGet(actStorage) };
 /** The band: what it last drew (chips are kept across a status that only ages them, so a focused chip keeps its
  *  focus), and whether a phone's "+n" is open (this visit only). */
@@ -478,10 +478,30 @@ function renderEvents(body) {
   if (bad) { const n = (body && body.bad || []).length; bad.hidden = !n; bad.textContent = n ? `${n} unreadable line${n === 1 ? '' : 's'}` : ''; }
 }
 
-async function loadEvents() {
+/** READ THE FEED. One read at a time, and a caller arriving mid-read WAITS FOR THE ONE OUT (`evState.reading`): the
+ *  promise settles when the rows are drawn — or the read is said failed in the list — never before. It used to return
+ *  at once, which was right for a click and wrong for the page's first draw: the tile's own start has the first read
+ *  out when `renderHealth` asks for it, so the draw's hold settled a microtask later and the rows arrived under a
+ *  panel already shown. It never rejects. */
+function loadEvents() {
   const sec = document.getElementById('events-section');
-  if (!sec || evState.hidden || evState.loading || !sec.open) return;
-  evState.loading = true;
+  if (!sec || evState.hidden || !sec.open) return Promise.resolve();
+  if (evState.reading) {
+    // …and when the filter has changed since that read was asked (a chip pressed meanwhile) the feed is read AGAIN as
+    // it settles: the old filter's rows stood under the new chips until the next poll (the re-audit, 2026-12-22)
+    if (evAsking() !== evState.asked) evState.again = true;
+    return evState.reading;
+  }
+  evState.asked = evAsking();
+  evState.reading = readEvents(sec).finally(() => {
+    evState.reading = null;
+    if (evState.again) { evState.again = false; loadEvents(); }
+  });
+  return evState.reading;
+}
+/** The feed's query as the chips now stand — what a read out is compared with. */
+const evAsking = () => (selectedKinds(evState.groups) || []).join(',');
+async function readEvents(sec) {
   try {
     const kinds = selectedKinds(evState.groups);
     const r = await fetch(`/lb/events${kinds ? `?kind=${encodeURIComponent(kinds.join(','))}` : ''}`, { cache: 'no-store' });
@@ -493,8 +513,6 @@ async function loadEvents() {
   } catch (e) {
     const list = document.getElementById('events-list');
     if (list) list.innerHTML = `<li class="ev-empty ev-bad">events unreadable · ${hEsc(e.message)}</li>`;
-  } finally {
-    evState.loading = false;
   }
 }
 
@@ -553,11 +571,24 @@ function renderHealth(s) {
   // A finding that moved is a new event on the feed: read it now, not at the next poll.
   const sig = (s.health.findings || []).map((f) => `${f.id}:${f.state}`).join('|')
     + `|${s.health.alerts ? s.health.alerts.sent + s.health.alerts.failed : ''}`;
-  if (sig !== evState.sig) { evState.sig = sig; loadEvents(); }
+  if (sig !== evState.sig) {
+    evState.sig = sig;
+    const read = loadEvents();
+    // THE PAGE'S FIRST DRAW WAITS FOR THE FEED'S FIRST READ (gateway.js `firstDraw`): its rows arrive a moment after
+    // the status that un-hid this tile, and pushed the Fleet under it down the page. `loadEvents` always settles (it
+    // says a failed read in the list); a later read is no hold.
+    if (!evState.first) {
+      evState.first = true;
+      if (typeof firstDrawHold === 'function' && typeof firstDrawSettle === 'function') {
+        firstDrawHold('events');
+        read.then(() => firstDrawSettle('events'));
+      }
+    }
+  }
 }
 
 if (typeof module !== 'undefined') {
   module.exports = { healthAge, findingFigure, findingValue, healthChips, firingByBox, bandCut, jumpToBox, chipSays,
-                     bandSay, renderHealthBand, healthSummary, eventTime, eventTone, kindSaid, eventRowHtml, foldAlerts,
+                     bandSay, renderHealthBand, renderHealth, healthSummary, eventTime, eventTone, kindSaid, eventRowHtml, foldAlerts,
                      activityView, activityCount, actOpenGet, actOpenSet, selectedKinds, EVENT_GROUPS, REC_KINDS };
 }

@@ -260,7 +260,11 @@ function fbVerdicts(r, n) {
   return v;
 }
 /** A box's memory figure, or what is missing. */
-const fbMem = (b) => (b && b.memory_gib != null && b.used_gib != null ? `${fbGb(b.used_gib)}/${fbGb(b.memory_gib)} GB` : null);
+/** A box's memory figure as its card prints it (gateway.js `gb`): whole from 10 up, one decimal under — "77/119", not
+ *  "77.2/118.8". On a board of three columns the longer figure took the room of the box's NAME in its tile (cut to
+ *  "…", or gone: UX audit 2026-12-22). The exact figures stay in the tile's aria-label and in the box's details. */
+const fbMemFig = (v) => (v >= 10 ? `${Math.round(v)}` : fbGb(v));
+const fbMem = (b) => (b && b.memory_gib != null && b.used_gib != null ? `${fbMemFig(b.used_gib)}/${fbMemFig(b.memory_gib)} GB` : null);
 /** Whether a box is answering: its hardware sender heard lately (the document's `reachable`). */
 const fbDown = (b) => !!b && b.reachable === false;
 /** A box whose setup has not passed (box_setup.py: incomplete, refused, unreachable, pending) — said on its tile
@@ -399,6 +403,25 @@ function fbFit(t, max, tw, wt = 500, sz = FB_TS.text) {
   return tw('…', wt, sz) <= max ? '…' : '';    // not one letter fits: never drawn past `max`, over what follows it
 }
 
+/** A box tile's one line in `room` px: its NAME whole first, then its figure as far as it still fits beside the name —
+ *  `figs` are the figure's forms, longest first (a memory figure with its unit, then without); none fitting, no figure
+ *  is drawn (the tile's meter and its edge still say it, its hover says the words). Which box it is outranks how full
+ *  it is: before, the figure was drawn whole and the name took the rest — "bo…", or nothing, on a board three boxes
+ *  across (UX audit 2026-12-22). A name with no room even alone is cut (fbFit), never drawn past its room. `room` is
+ *  the line's: from the name's start to the figure's right edge; FB_FIG_GAP stands between the two. */
+function fbTileLine(name, figs, room, tw) {
+  const nameW = tw(name, 600, FB_TS.name);
+  if (nameW > room) return { name: fbFit(name, room, tw, 600, FB_TS.name), fig: '' };
+  const fig = figs.find((f) => nameW + FB_FIG_GAP + fbFigW(tw, f) <= room);
+  return { name, fig: fig || '' };
+}
+/** The width a figure is DRAWN at. The board's figures are tabular (fleet_board.css `.fb-net .fb-t-fig`): every digit
+ *  is as wide as "0" — and the canvas `tw` measures on sets them proportional, so "111/119" measured 15 px short of
+ *  what was drawn and a fit computed from it put the figure over the name beside it (re-audit 2026-12-22). */
+const fbFigW = (tw, f) => tw(String(f).replace(/\d/g, '0'), 500, FB_TS.text);
+/** The room kept between a tile's name and its figure, px: the two never read as one word. */
+const FB_FIG_GAP = 8;
+
 // ── the network, as SVG markup ───────────────────────────────────────────────────────────────────────────────
 
 /** The SVG's inner markup for `B` in `ui` with layout `L`. Drawn in two layers: the ground (bands, cables, the
@@ -439,8 +462,25 @@ function fbSvg(B, ui, L, tw, now) {
   // a tile is narrow: its figure is two short words; the state and the refusal are its hover (a <title> on its mark
   // AND its face, so the whole tile shows it — between its pills too), label and details
   const figure = (b) => (fbSetupBad(b) ? 'not set up' : fbDown(b) ? 'not answering' : fbMem(b) || 'memory not reported');
+  // the figure's forms for a tile's line (fbTileLine), longest first: a memory figure also without its unit — the
+  // gateway strip's figure above carries the unit, the box's details the exact numbers; a state's words have one form
+  // …and a state's words a short one: a state is never left unsaid for want of room (re-audit 2026-12-22 — with one
+  // form "not set up" was dropped on a board three boxes across and the box looked healthy). Its whole words are the
+  // tile's hover, its label and its details; its edge says it at any width (`fb-down`, `fb-unset`).
+  const short = { 'not set up': 'unset', 'not answering': 'down', 'memory not reported': 'no memory' };
+  // …and a memory figure a third, its share ("94%" — what the meter under it draws): on a board three boxes across
+  // "111/119" has no room beside a name, and on a phone's no count has.
+  const figures = (b) => {
+    const f = figure(b);
+    if (f !== fbMem(b)) return [f, short[f]];
+    return [f, f.replace(/ GB$/, '')].concat(b.memory_gib > 0 ? [`${Math.round((100 * b.used_gib) / b.memory_gib)}%`] : []);
+  };
+  const edge = (b) => `${fbDown(b) ? ' fb-down' : ''}${fbSetupBad(b) ? ' fb-unset' : ''}`;
   const bad = (b) => fbSetupBad(b) || fbDown(b);
-  const hover = (b) => (fbSetupBad(b) ? `<title>${fbEsc(fbSetupWords(b))}</title>` : '');
+  // a tile's hover: the refusal of a box that is not set up; else what its line (`drawn`) does not say whole
+  const hover = (b, drawn) => (fbSetupBad(b) ? `<title>${fbEsc(fbSetupWords(b))}</title>`
+    : drawn && (drawn.name !== b.name || drawn.fig !== figure(b)) ? `<title>${fbEsc(`${b.name} · ${figure(b)}`)}</title>` : '');
+  const lines = {};   // box → its tile's line as drawn (the mark's hover is the face's)
 
   // GROUND: bands, cables. A band is a box group — a CLUSTER (operator, 2026-12-04: the FLEET is every box, a cluster
   // a smaller group of boxes in it), labelled "cluster <name>", "· linked" when its boxes share a fast link.
@@ -453,21 +493,24 @@ function fbSvg(B, ui, L, tw, now) {
   // the gateway's face
   const gb = st.box;
   const gfig = figure(gb);
-  g.push(`<g class="fb-face fb-strip${vcls(gb.name)}${fbDown(gb) ? ' fb-down' : ''}${sel(`box:${gb.name}`)}">${hover(gb)}
+  g.push(`<g class="fb-face fb-strip${vcls(gb.name)}${edge(gb)}${sel(`box:${gb.name}`)}">${hover(gb)}
     <rect class="fb-bx" x="${st.x}" y="${st.y}" width="${st.w}" height="${st.h}" rx="12"/>
     <text class="fb-t-name" x="${st.x + 10}" y="${st.y + 16}">${fbEsc(fbFit(gb.name, st.w / 2 - 20, tw, 600, FB_TS.name))}<tspan class="${st.why ? 'fb-t-why' : 'fb-t-faint'}"> · ${fbEsc(fbFit(st.why || 'load balancers', st.w / 2 - 30, tw, 400, FB_TS.text))}</tspan></text>
     <text class="fb-t-fig${bad(gb) ? ' fb-t-bad' : ''}" x="${st.x + st.w - 10}" y="${st.y + 16}" text-anchor="end">${fbEsc(gfig)}</text>
-    ${meter(gb, st.x + st.w - 10 - tw(gfig, 500, FB_TS.text) - 46, st.y + 11, 38)}</g>`);
+    ${meter(gb, st.x + st.w - 10 - fbFigW(tw, gfig) - 46, st.y + 11, 38)}</g>`);
   // the boxes' faces
   Object.keys(L.box).forEach((k) => {
     const b = L.box[k];
     const bb = b.b;
     const v = L.verdict[k];
-    const fig = figure(bb);
-    g.push(`<g class="fb-face fb-boxface${vcls(k)}${fbDown(bb) ? ' fb-down' : ''}${sel(`box:${k}`)}">${hover(bb)}
+    // the name whole first, the figure as far as it fits beside it (fbTileLine): the line runs from the name's start —
+    // further in on a tile with two rails — to the figure's right edge
+    const line = fbTileLine(bb.name, figures(bb), b.x + b.w - 8 - b.cx, tw);
+    lines[k] = line;
+    g.push(`<g class="fb-face fb-boxface${vcls(k)}${edge(bb)}${sel(`box:${k}`)}">${hover(bb, line)}
       <rect class="fb-bx" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="10"/>
-      <g${placing && !(v && v.p) ? ' class="fb-fade"' : ''}><text class="fb-t-name" x="${b.cx}" y="${b.y + 16}">${fbEsc(fbFit(bb.name, b.w - tw(fig, 500, FB_TS.text) - 30, tw, 600, FB_TS.name))}</text>
-      <text class="fb-t-fig${bad(bb) ? ' fb-t-bad' : ''}" x="${b.x + b.w - 8}" y="${b.y + 16}" text-anchor="end">${fbEsc(fig)}</text>
+      <g${placing && !(v && v.p) ? ' class="fb-fade"' : ''}><text class="fb-t-name" x="${b.cx}" y="${b.y + 16}">${fbEsc(line.name)}</text>
+      ${line.fig ? `<text class="fb-t-fig${bad(bb) ? ' fb-t-bad' : ''}" x="${b.x + b.w - 8}" y="${b.y + 16}" text-anchor="end">${fbEsc(line.fig)}</text>` : ''}
       ${meter(bb, b.cx, b.y + 22, b.x + b.w - 8 - b.cx)}</g></g>`);
   });
   // WIRES: one bus per load balancer; a drop into each box's rail, a stub to each of its servers
@@ -564,7 +607,7 @@ function fbSvg(B, ui, L, tw, now) {
       const freeY = b.y + 32 + b.free * FB_RH - 2;
       const rects = placing ? [{ x: b.x, y: b.y, w: b.w, h: b.h }]
         : [{ x: b.x, y: b.y, w: b.w, h: 28 }, { x: b.x, y: freeY, w: b.w, h: b.y + b.h - freeY }];
-      m.push(hitBox('box', k, boxAria(b.b), `${vcls(k)}${sel(`box:${k}`)}`, rects, { x: b.x, y: b.y, w: b.w, h: b.h, rx: 10 }, hover(b.b)));
+      m.push(hitBox('box', k, boxAria(b.b), `${vcls(k)}${sel(`box:${k}`)}`, rects, { x: b.x, y: b.y, w: b.w, h: b.h, rx: 10 }, hover(b.b, lines[k])));
       servers.filter((s) => L.sv[s.name] && !L.sv[s.name].strip && s.boxes[0] === k).forEach(pill);
       const ln = L.links.find((x) => x.a === b);
       if (ln && names[i + 1]) {
@@ -639,7 +682,8 @@ const fbDockMarks = (f) => (f.bad ? `<span class="fb-dk-n fb-dk-t-bad"><i class=
   + (f.busy ? `<span class="fb-dk-n fb-dk-t-warn"><i class="fb-dk-mk fb-dk-spin" aria-hidden="true"></i>${f.busy} loading</span>` : '');
 
 /** The pill (collapsed, and the open dock's head line): servers on of all and the marks; the reason when the board
- *  cannot be read; "reading…" before the first document. */
+ *  cannot be read; "reading…" before the first document. It says WHAT is on: the grid's Boxes head beside it counts
+ *  boxes ("boxes on 4/4"), and a bare "3/4 on" under that read as the two disagreeing (UX audit 2026-12-22). */
 function fbDockPill(B, error, now) {
   if (!B) {
     return error ? `<span class="fb-dk-n fb-dk-t-bad"><i class="fb-dk-mk fb-dk-bad" aria-hidden="true"></i>can't reach the gateway</span>`
@@ -662,7 +706,7 @@ function fbDockHtml(B, error, now) {
     const pc = b.used != null && b.total > 0 ? Math.min(100, Math.round(b.used / b.total * 100)) : null;
     const fig = b.down ? '<span class="fb-dk-fig fb-dk-t-bad">not answering</span>'
       : b.used == null ? '<span class="fb-dk-fig fb-dk-faint">no memory figure</span>'
-        : `<span class="fb-dk-fig${b.hot ? ' fb-dk-t-warn' : ''}">${fbGb(b.used)}/${fbGb(b.total)} GB</span>`;
+        : `<span class="fb-dk-fig${b.hot ? ' fb-dk-t-warn' : ''}">${fbMemFig(b.used)}/${fbMemFig(b.total)} GB</span>`;
     return `<span class="fb-dk-row fb-dk-box${b.hot ? ' fb-dk-hot' : ''}"><span class="fb-dk-name">${fbEsc(b.name)}</span>${fig}`
       + (pc != null && !b.down ? `<i class="fb-dk-meter" aria-hidden="true"><i style="width:${pc}%"></i></i>` : '') + '</span>';
   }).join('');
@@ -1349,15 +1393,23 @@ function fbDockFits(dk, col, heads) {
   return heads.some((h) => h.bottom > dk.top && h.top < dk.bottom) ? 0 : w;
 }
 
+/** THE OPEN DOCK'S HEIGHT, as the room is tested with it: the last one measured on a dock that was OPEN AND HAD ITS
+ *  LINES (`lines`: how many its body holds). The markup's dock is open and empty until the board's document is read —
+ *  its head line alone, 58px — and that was taken for the open height: the room for 58px was there, the dock opened
+ *  to its real 200 over the row heads, and the next tick folded it again; on every load (the Playwright audit,
+ *  2026-12-22). A pill is no measure either. Pure. */
+const fbDockOpenH = (last, open, lines, h) => (open && lines > 0 ? h : last);
+
 /** The operator's fold (`lb.boardDock`), and the room the page leaves now: the dock drawn open only with both. The
- *  open dock's height is the last one measured (the page's reserve, 15rem, before any). */
+ *  open dock's height is the last one measured (`fbDockOpenH`; the page's reserve, 15rem, before any). */
 const fbDock = { fold: 'open', openH: 0 };
 function fbDockRoom() {
   const dock = fbEl('fb-dock');
   if (!dock || typeof window === 'undefined') return;
   const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
   const r = dock.getBoundingClientRect();
-  if (dock.dataset.fold === 'open') fbDock.openH = r.height;
+  const body = fbEl('fb-dock-body');
+  fbDock.openH = fbDockOpenH(fbDock.openH, dock.dataset.fold === 'open', body ? body.childElementCount : 0, r.height);
   const dk = { left: r.left, top: r.bottom - (fbDock.openH || 15 * rem), bottom: r.bottom };
   const hs = document.querySelector('#lb-backends.bg-headed > .bg-heads');
   const col = hs && hs.getClientRects().length && getComputedStyle(hs).display !== 'none' ? hs.getBoundingClientRect() : null;
@@ -1525,6 +1577,10 @@ function fbDimTo(lb) {
   window.addEventListener('resize', fbDockSchedule);
   const grid = fbEl('lb-backends');
   if (grid && typeof MutationObserver === 'function') new MutationObserver(fbDockSchedule).observe(grid, { childList: true, attributes: true, attributeFilter: ['class'] });
+  // …and the grid's painter says when it has repainted (gateway.js `renderMachines` ends in fbDockSchedule): a row
+  // head's lines arrive with a later status INSIDE the heads column — no child of the grid added, no size changed (a
+  // row is one fixed height) — and stood behind an open dock that had measured the column empty, until the page was
+  // scrolled (UX audit 2026-12-22).
   fbDockRoom();
   fbEl('fb-modal-close').addEventListener('click', () => d.close());
   // Esc: the board's details / picker / placing close first (fbEscape, on the document, still runs) — the modal stays

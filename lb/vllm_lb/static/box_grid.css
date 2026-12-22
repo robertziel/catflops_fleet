@@ -185,7 +185,7 @@
 /* THE FOLD (box_grid.js `bgFolded`): a chevron before the row's name; folded, the head is its name and
    figures — the pills and controls go — and, in the matrix, the row's cells hold nothing, so the row is that line */
 .bg-head-top { display: flex; align-items: center; gap: .3rem; max-width: 100%; min-width: 0; }
-.bg-fold { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px;
+.bg-fold { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px;
   margin-left: -.2rem; padding: 0; border: 1px solid transparent; border-radius: var(--radius-ctl); background: transparent;
   color: var(--ink-dim); cursor: pointer; }
 .bg-fold:hover { border-color: var(--line); color: var(--accent); }
@@ -195,10 +195,11 @@
 @media (prefers-reduced-motion: reduce) { .bg-fold-chev { transition: none; } }
 .bg-head-folded > .bg-head-lbs, .bg-head-folded > .bg-head-model, .bg-head-folded .bg-head-plus { display: none; }
 .bg-head-folded { padding-bottom: .35rem; }
-.bg-head-name { max-width: 100%; color: var(--ink); font-size: var(--fs-100); font-weight: 700;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bg-head-model { max-width: 100%; color: var(--ink-faint); overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; }
+/* A ROW'S NAME IS WHOLE: it is the one thing a folded head says, and in a narrow head column (a tablet's) the
+   ellipsis left "qwen…" twice for two servers (UX audit 2026-12-22). It wraps, inside a word if it must. */
+.bg-head-name { max-width: 100%; min-width: 0; color: var(--ink); font-size: var(--fs-100); font-weight: 700; overflow-wrap: anywhere; }
+/* the model's line wraps: its engine and box count are its last words, and an ellipsis took them */
+.bg-head-model { max-width: 100%; color: var(--ink-faint); overflow-wrap: anywhere; }
 .bg-head-lbs { display: flex; flex-wrap: wrap; gap: .25rem; max-width: 100%; }
 /* a long pill (name · default · port · window) wraps inside the column, never clipping its figures */
 .bg-head-lb { display: inline-flex; align-items: center; gap: .35rem; max-width: 100%; padding: .1rem .5rem;
@@ -237,7 +238,9 @@
    back. A Tab onto a control under the edge opens it too. The box-card, strip and Run-recipe rows keep their own
    heights. A narrow fleet (one column) caps a cell at the same height instead, so a short cell does not stand 680px
    tall with nothing to align to. */
-#lb-backends { --bg-cell-h: 680px; --bg-compact-h: 200px; --bg-compact-line-h: 64px; }
+/* the compact heights are in REM, as the card's words are: at a reader's larger browser text (20px) a height left in px
+   cut the KV figure and the graphs' feet (the re-audit, 2026-12-22). 13.375rem = 214px, 4rem = 64px at the usual 16. */
+#lb-backends { --bg-cell-h: 680px; --bg-compact-h: 13.375rem; --bg-compact-line-h: 4rem; }
 .machine-slot > .bg-cell[data-row], .machine-slot > .span-engines:not(:empty) {
   /* max-content rows: a capped cell clips its content, it never squeezes a row of it (a clipped line's min is 0);
      positioned: its bar sits on its bottom edge, and its pieces measure from its top (`offsetTop`) */
@@ -281,18 +284,60 @@
 /* A DECISION CARD is never clipped by the compact cell: its tiles stack their labels at a phone's width and stand taller than
    the fixed compact height, so its cell takes its content's height (the other cells of its row keep theirs). */
 .machine-slot > .bg-cell.bg-folded:has(.card.server.decision) { height: auto; max-height: none; }
+/* …nor is a card with a LINE OVER IT (a version switch offered or under way, kept in a compact cell): the card is the
+   fixed height, so the line pushed it out of a cell as tall as the card — its graphs' feet and its lower edge cut
+   (re-audit 2026-12-22). The cell takes its line; the card stays the height every compact card is. */
+.machine-slot > .bg-cell.bg-folded:has(.bg-switch) { height: auto; max-height: none; }
 .bg-cell.bg-folded .bg-plus { min-height: 0; padding-block: .35rem; }
+/* …and a finger tall under one (UX audit 2026-12-22: each compact "+ Scale" was 39px on a phone) */
+@media (max-width: 719.98px), (pointer: coarse) { .bg-cell.bg-folded .bg-plus { min-height: 44px; } }
 .bg-cell.bg-folded > .bg-more, .bg-cell.bg-folded .model-badge, .bg-cell.bg-folded .stats, .bg-cell.bg-folded .ceils,
 .bg-cell.bg-folded .unused, .bg-cell.bg-folded .bg-card-setup, .bg-cell.bg-folded .bg-card-acts, .bg-cell.bg-folded .rq-cell,
 .bg-cell.bg-folded .bg-pill-setup, .bg-cell.bg-folded .bg-other, .bg-cell.bg-folded .bg-cell-versions,
 .bg-cell.bg-folded .t-sub:not(.t-why), .bg-cell.bg-folded .bg-switch .bg-why,
 .bg-cell.bg-folded .bg-load-first, .bg-cell.bg-folded .bg-load-detail, .bg-cell.bg-folded .bg-load .bg-setup { display: none; }
-/* five tiles in one line: each cuts its text at its own edge, never reaches into the next */
-.bg-cell.bg-folded .tiles5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-.bg-cell.bg-folded .tiles5 > .tile { grid-column: auto; min-width: 0; overflow: hidden; padding-top: 0; }
-.bg-cell.bg-folded .tiles5 .t-head { flex-direction: column; align-items: flex-start; flex-wrap: nowrap; min-width: 0; }
-.bg-cell.bg-folded .tiles5 .tile * { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bg-cell.bg-folded .tiles5 > .tile:nth-child(4) { border-left: 1px solid var(--line); padding-left: .55rem; }
+/* FIVE TILES IN ONE LINE, EVERY WORD AND EVERY FIGURE WHOLE (UX audit 2026-12-22: at five equal fifths of a 290px
+   card the tiles read "GEN…", "PR…", "QU…", "% · c…"; at five fixed shares the words were whole and the FIGURES
+   were not — a four-digit prefill "1,034" lost its last digit to its tile's clip, KV at "100" read "10("; a figure
+   cut mid-number is a wrong figure). So a tile's track is never narrower than what the tile says (`min-content`:
+   its label, its figure, its unit, each on its own line) and no tile clips; the room left over is shared out, most
+   to the rates. "generated" is said short (`data-short`, gateway.js `tile`), the queue keeps "/8" and KV "%" — the
+   rest of either unit (`.t-also`: " seats · fits 4", "· cached …") is the open row's — and a graph's "max" /
+   "target" mark is the open row's too: at this size it sat on the line it marks. Nothing ends in "…".
+   Measured at the narrowest card (290px, a band of 264px): 1,066 · 9,999 · 12.3k · 16 /16 · 100 fits whole. */
+.bg-cell.bg-folded .tiles5 { grid-template-columns: minmax(min-content, 1fr) minmax(min-content, 1.25fr) minmax(min-content, 1.3fr) minmax(min-content, 1.05fr) minmax(min-content, .6fr); column-gap: .25rem; padding-inline: .4rem; }
+.bg-cell.bg-folded .tiles5 > .tile { grid-column: auto; padding: 0; border-left: 0; }
+.bg-cell.bg-folded .tiles5 > .tile > .t-head { flex-direction: column; align-items: flex-start; flex-wrap: nowrap; min-width: min-content; align-self: start; height: auto; }
+.bg-cell.bg-folded .tiles5 > .tile > :is(.t-graph, .t-note) { min-width: 0; }
+.bg-cell.bg-folded .tiles5 > .tile:nth-child(4) { border-left: 1px solid var(--line); padding-left: .25rem; }
+.bg-cell.bg-folded .tiles5 .tile * { white-space: nowrap; }
+.bg-cell.bg-folded .tiles5 .t-label { letter-spacing: 0; overflow: visible; text-overflow: clip; }
+.bg-cell.bg-folded .tiles5 .t-head[data-short] > .t-label { display: none; }
+.bg-cell.bg-folded .tiles5 .t-head[data-short]::before { content: attr(data-short); font-size: var(--small); text-transform: uppercase; color: var(--ink-faint); }
+.bg-cell.bg-folded .tiles5 .t-val { display: grid; justify-items: start; max-width: none; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.bg-cell.bg-folded .tiles5 .t-unit { margin-left: 0; }
+.bg-cell.bg-folded .tiles5 .t-also, .bg-cell.bg-folded .tiles5 .t-mark { display: none; }
+/* a compact tile has no note (its sub-line is the open row's, hidden above): the slot is not drawn, or the band ends
+   in an empty line under its graphs */
+.bg-cell.bg-folded .tiles5 > .tile > .t-note { display: none; }
+/* THE COMPACT CARD CLOSES WITH ITS OWN EDGE (UX audit 2026-12-22: the cell was 200px and its card 225px, so every
+   compact card ended in a flat cut — no bottom border, no corners, the graphs' feet gone). The CARD is the fixed
+   height: `--bg-compact-h` is what it measures (head 70 + band 113 + its padding and gap), it clips inside its own
+   border — a skin's larger text loses a pixel of graph, never the card's edge — and keeps the corners its hidden
+   footer squares (`.bg-card > .card:has(+ .bg-card-acts)`). A decision card takes its content's height, as its cell. */
+.bg-cell.bg-folded .bg-card > .card.server:not(.decision) { height: var(--bg-compact-h); overflow: hidden;
+  border-bottom-left-radius: var(--radius-card); border-bottom-right-radius: var(--radius-card); }
+/* its title and address are one line each (they are whole in the open row, and in the block's hover). THE TITLE GIVES
+   WAY IN ITS MIDDLE: it is a line of parts — the name, "· TP=1 TensorFold", "· qwen27b-tf" (gateway.js `serverCard`) —
+   and the engine's words shorten first ("· TP=1 Tens…"); the server's name is what tells two cards of one row apart,
+   and it was the part a 290px card cut off ("box-a · TP=1 TensorFold · qwen…"). The shrink factors are a PRIORITY,
+   not a share: at a million to one the name's part of the shortfall is under a layout unit (1/64 px), so it is not
+   shortened at all — at a thousand to one it lost 0.05px and drew an ellipsis over a name that fitted — until the
+   engine's words are gone, and only then does the name itself end in "…". */
+.bg-cell.bg-folded .card.server .box-name { display: flex; column-gap: .3em; overflow: hidden; white-space: nowrap; overflow-wrap: normal; }
+.bg-cell.bg-folded .card.server .box-name > .box-kind { flex: 0 1000000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.bg-cell.bg-folded .card.server .box-name > .box-server { flex: 0 1 auto; }
+.bg-cell.bg-folded .card.server .box-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
 .bg-cell.bg-folded:hover .card, .bg-cell.bg-folded:hover .bg-pill { border-color: var(--accent); }
 .bg-cell.bg-folded .bg-why { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* a failure's line stays, two lines at most (the whole in its hover) */
@@ -344,12 +389,29 @@ p.bg-switch.bg-bad { border-color: var(--bad); color: var(--bad); }
 .bg-cell .card-head > .badge { flex: none; }
 .bg-cell .card-head .box-id { min-width: 0; flex: 1 1 auto; overflow: hidden; }
 .bg-cell .card-head .box-id > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* THE OPEN ROW SAYS ITS TITLE AND ADDRESS WHOLE: the rule above cuts the wrapper, whose lines are blocks of their own —
+   so they were cut raw, mid-letter ("TP=1 TensorFol", "NVIDIA GB10 (I"; UX audit 2026-12-22). Open, they wrap; a
+   compact card keeps one line each, with its ellipsis (above). */
+.bg-cell:not(.bg-folded) .card.server .box-name, .bg-cell:not(.bg-folded) .card.server .box-kind,
+.bg-cell:not(.bg-folded) .card.server .box-meta { white-space: normal; overflow-wrap: break-word; }
+/* …and the title wraps BETWEEN its parts: "· qwen27b-tf" moves to the next line whole, no "·" left hanging */
+.bg-cell:not(.bg-folded) .card.server .box-kind { display: inline-block; max-width: 100%; vertical-align: top; }
+/* A SERVER CARD'S HEAD IS TWO ROWS: its diode and its state badge, then its title and address at the card's FULL
+   width (UX audit 2026-12-22). The badge shared the title's line, and the title was cut to what the badge left: a
+   wide state ("LEASED · IDLE") made it "box-b · TP=1 TensorFold · in…" — the server's name lost to a status word,
+   while the diode already stood alone on a line of its own above it. Same lines, the title given the width; the
+   head is one height whatever the badge says (nothing moves, above). */
+.bg-cell .card.server > .card-head { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: .15rem .55rem; }
+.bg-cell .card.server > .card-head > .box-id { display: contents; }
+.bg-cell .card.server > .card-head > .box-id > .diode { grid-area: 1 / 1; }
+.bg-cell .card.server > .card-head > .badge { grid-area: 1 / 2; justify-self: end; }
+.bg-cell .card.server > .card-head > .box-id > div { grid-area: 2 / 1 / auto / -1; min-width: 0; }
 .bg-cell .t-val { white-space: nowrap; }
 .bg-cell .ceils > .ceil { min-height: 102px; }
 .bg-cell .ceils .t-sub, .bg-cell .tiles .t-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* THE GRIP (box_grid.js): a row is dragged by it, or moved by its arrow keys; where it drops is marked on the head */
-.bg-grip { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px;
+.bg-grip { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px;
   margin-left: auto; padding: 0; border: 1px solid transparent; border-radius: var(--radius-ctl); background: none;
   color: var(--ink-faint); cursor: grab; touch-action: none; }
 .bg-grip:hover { border-color: var(--line); color: var(--accent); }
@@ -369,7 +431,16 @@ p.bg-switch.bg-bad { border-color: var(--bad); color: var(--bad); }
   .bg-rowbar-label { flex: 1 1 auto; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bg-rowbar .bg-fold { width: 32px; height: 32px; margin-left: 0; }
   .bg-rowbar-folded .bg-fold-chev { transform: rotate(-90deg); }
-  .machine-slot > .bg-cell.bg-folded:has(.bg-engine .bg-rowbar) { height: calc(var(--bg-compact-h) + 2.6rem); max-height: calc(var(--bg-compact-h) + 2.6rem); }
+  /* one column: a compact cell also holds its row's line over the card — the row's bar in its first cell, the row's
+     name in the others — and one fixed height for both cut the graphs at half under the one and left a blank under
+     the other (UX audit 2026-12-22, 390px). Nothing stands beside a cell here to keep square against: the cell is its
+     line and its card, the CARD the fixed height (above). */
+  .machine-slot > .bg-cell.bg-folded:has(.bg-engine) { height: auto; max-height: none; }
+  /* a module or a pill (a server loading, failed, stopped) keeps the cap, with the line's room added */
+  .machine-slot > .bg-cell.bg-folded:has(.bg-load, .bg-pill) { max-height: calc(var(--bg-compact-h) + 2.6rem); }
+  /* …and a one-line cell (a "+") is its row's line AND the "+": the one-line cap cut the "+" — at its top under the
+     row's bar, at its foot under the row's name. One column has no row to keep low: as tall as they are. */
+  .machine-slot > .bg-cell.bg-folded:not(:has(.bg-engine, .bg-load, .bg-pill)) { max-height: none; }
 }
 .bg-rowbar-mv { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0;
   border: 1px solid transparent; border-radius: var(--radius-ctl); background: none; color: var(--ink-dim); cursor: pointer; }

@@ -675,14 +675,28 @@ ok(/\.bg-none\s*\{[^}]*dashed/.test(css), 'an empty cell: a dashed placeholder, 
   const hide = (css.match(/\.bg-cell\.bg-folded > \.bg-more,[^{]*\{[^}]*display:\s*none/) || [''])[0];
   ok(hide && !/bg-load-acts/.test(hide) && !/bg-load-why/.test(hide) && !/\.bg-pill(?![-\w])/.test(hide.replace(/\.bg-pill-setup/g, '')), 'Retry / Stop (.bg-load-acts), the failure line and the pill (Start) stay in a compact cell');
   ok(/\.bg-cell\.bg-folded \.bg-load-why\s*\{[^}]*-webkit-line-clamp:\s*2/.test(css), 'a failure line is two lines at most, kept');
-  // ITEM 6: five compact tiles: each clips at its own edge
-  ok(/\.bg-cell\.bg-folded \.tiles5 > \.tile\s*\{[^}]*min-width:\s*0[^}]*overflow:\s*hidden/.test(css) && /\.bg-cell\.bg-folded \.tiles5 \.tile \*\s*\{[^}]*text-overflow:\s*ellipsis/.test(css), 'a tile clips and ellipsizes: no overflow into its neighbour');
+  // ITEM 6: five compact tiles, EVERY WORD AND EVERY FIGURE WHOLE (UX audit 2026-12-22). Each tile's track is never
+  // narrower than what the tile says (`min-content`): with five fixed shares of a 290px card a four-digit prefill
+  // ("1,034") lost its last digit to the tile's own clip and KV at "100" read "10(" — a figure cut mid-number is a
+  // wrong figure. So a tile no longer clips at all; "generated" is said short, the queue's "/8 seats · fits 4" and
+  // KV's "· cached …" keep their first half (`.t-also`), a graph's mark is the open row's, and nothing ends in "…".
+  const tileRule = (css.match(/\.bg-cell\.bg-folded \.tiles5 > \.tile\s*\{([^}]*)\}/) || ['', ''])[1];
+  ok(tileRule && !/overflow:\s*hidden/.test(tileRule), `a compact tile never clips its figure: ${tileRule}`);
+  const five = (css.match(/\.bg-cell\.bg-folded \.tiles5\s*\{[^}]*grid-template-columns:([^;]*);/) || ['', ''])[1];
+  ok((five.match(/minmax\(min-content, [\d.]+fr\)/g) || []).length === 5 && !/repeat\(|minmax\(0/.test(five), `five tracks, each at least what its tile says: ${five}`);
+  ok(/\.bg-cell\.bg-folded \.tiles5 > \.tile > \.t-head\s*\{[^}]*min-width:\s*min-content/.test(css), 'a head is as wide as its label and figure need: it is what sizes the track');
+  ok(!/\.bg-cell\.bg-folded \.tiles5 \.tile \*\s*\{[^}]*min-width:\s*0/.test(css), 'nothing inside a compact tile is allowed to shrink under its text');
+  ok(/\.bg-cell\.bg-folded \.tiles5 > \.tile > :is\(\.t-graph, \.t-note\)\s*\{[^}]*min-width:\s*0/.test(css), 'the graph and the note take the track\'s width, they never set it');
+  ok(!/\.bg-cell\.bg-folded \.tiles5[^{]*\{[^}]*text-overflow:\s*ellipsis/.test(css), 'no compact tile text is cut with an ellipsis');
+  ok(/\.bg-cell\.bg-folded \.tiles5 \.t-head\[data-short\]::before\s*\{[^}]*content:\s*attr\(data-short\)/.test(css)
+    && /\.bg-cell\.bg-folded \.tiles5 \.t-head\[data-short\] > \.t-label\s*\{[^}]*display:\s*none/.test(css), 'a tile with a short label shows it in place of the long one');
+  ok(/\.bg-cell\.bg-folded \.tiles5 \.t-also, \.bg-cell\.bg-folded \.tiles5 \.t-mark\s*\{[^}]*display:\s*none/.test(css), 'a unit\'s second half (KV\'s cached share, the queue\'s "seats · fits") and the graphs\' marks are the open row\'s');
   // ITEM 1: the narrow bar is shown only where the head column is gone
   ok(/\.bg-rowbar\s*\{\s*display:\s*none;\s*\}/.test(css) && /@container fleet \(max-width: 719\.98px\)\s*\{\s*\.bg-rowbar\s*\{\s*display:\s*flex/.test(css), 'the narrow bar: hidden in the matrix, shown below 720 px');
   ok(/\.bg-rowbar-mv:focus-visible/.test(css) && /\.bg-live\s*\{[^}]*clip:/.test(css), 'its buttons show their focus; the live region is for screen readers only');
   ok(/\.bg-cell\.bg-folded \.tiles5 > \.tile:nth-child\(4\)\s*\{[^}]*border-left:\s*1px solid var\(--line\)/.test(css), 'a tile\'s rule is the line colour, no --rule as a colour');
-  ok(/#lb-backends\s*\{[^}]*--bg-compact-h:\s*\d+px[^}]*--bg-compact-line-h:\s*\d+px/.test(css), 'both heights are tokens');
-  ok(/#lb-backends\s*\{[^}]*--bg-compact-h:\s*\d+px[^}]*--bg-compact-line-h:\s*\d+px/.test(css), 'both heights are tokens');
+  ok(/#lb-backends\s*\{[^}]*--bg-compact-h:\s*[\d.]+rem[^}]*--bg-compact-line-h:\s*[\d.]+rem/.test(css), 'both heights are tokens, in rem');
+  ok(/#lb-backends\s*\{[^}]*--bg-compact-h:\s*[\d.]+rem[^}]*--bg-compact-line-h:\s*[\d.]+rem/.test(css), 'both heights are tokens, in rem');
   // NO JUMP: a card head never wraps to a second line, its text clips instead
   ok(/\.bg-cell \.card-head\s*\{[^}]*flex-wrap:\s*nowrap/.test(css), 'a cell\'s card head stays one line');
   ok(/\.bg-cell \.t-val\s*\{[^}]*white-space:\s*nowrap/.test(css), 'a figure stays one line');
@@ -984,16 +998,108 @@ ok(/\.bg-none\s*\{[^}]*dashed/.test(css), 'an empty cell: a dashed placeholder, 
     'box-b': { stale: false, mem_used_mb: 70 * 1024, mem_total_mb: 119 * 1024, recorder: rec(39.4) },
     'box-c': { stale: true, mem_used_mb: null, mem_total_mb: null, recorder: rec(null) },
   } };
-  eq(bg.bgBoxesHead(s), { on: 2, of: 4, used_gib: 146, total_gib: 238, watts: 100.4, watts_of: 2 }, 'the totals');
+  eq(bg.bgBoxesHead(s), { on: 2, of: 4, used_gib: 146, total_gib: 238, watts: 100.4, watts_of: 2, live: 0, inflight: null, tok_s: null }, 'the totals');
   const html = bg.bgBoxesHeadHtml(bg.bgBoxesHead(s));
   ok(/Boxes/.test(html) && />2\/4</.test(html) && />146\/238 GiB</.test(html) && />100 W</.test(html), html);
+  // it says WHAT is on — the operator's own words ("boxes on"): the dock's pill beside it counts servers ("3/4 servers
+  // on"), and a bare "on 4/4" over it read as a contradiction (UX audit 2026-12-22)
+  ok(/<dt>boxes on<\/dt><dd>2\/4<\/dd>/.test(html), html);
   s.hardware['box-b'].recorder = rec(null);
   const one = bg.bgBoxesHead(s);
   eq([one.watts, one.watts_of], [61, 1], 'a box on with no power reading adds none');
   ok(/61 W/.test(bg.bgBoxesHeadHtml(one)) && /1 of 2 boxes/.test(bg.bgBoxesHeadHtml(one)), 'and the line says of how many');
   const none = bg.bgBoxesHead({ boxes: ['box-a'], hardware: {} });
-  eq(none, { on: 0, of: 1, used_gib: null, total_gib: null, watts: null, watts_of: 0 }, 'nothing heard: no figure');
+  eq(none, { on: 0, of: 1, used_gib: null, total_gib: null, watts: null, watts_of: 0, live: 0, inflight: null, tok_s: null }, 'nothing heard: no figure');
   ok(/>0\/1</.test(bg.bgBoxesHeadHtml(none)) && !/GiB|W</.test(bg.bgBoxesHeadHtml(none).replace(/<dt>[^<]*<\/dt>/g, '')), 'and no number made up');
+  // THE FLEET'S WORK NOW (UX audit 2026-12-22: "how fast, how busy" needed four cards read): what the gateway measures
+  // on the live backends, summed — requests in flight, and generated tok/s only when every text server reports it. A
+  // decision server generates no text (its figure is requests a minute): it adds its requests, never a tok/s.
+  const live = (server, tok, inflight, extra) => Object.assign({ server, live: true, tokens_per_s: tok, inflight }, extra);
+  // (every backend carries a `throughput.decision` block, a text server's too: the TASK says which it is)
+  const w = bg.bgBoxesHead({ boxes: ['box-a'], hardware: {}, backends: [live('a', 190.4, 5, { task: 'chat', throughput: { decision: { requests_per_min: 9 } } }), live('b', 125, 4),
+    { server: 'c', live: false, tokens_per_s: 900, inflight: 9 }, live('d', null, 2, { task: 'decision' })] });
+  eq([w.live, w.inflight, w.tok_s], [3, 11, 315.4], 'the live backends, summed; a stopped one adds nothing');
+  const wh = bg.bgBoxesHeadHtml(w);
+  ok(/<dt[^>]*>generating<\/dt><dd>315 tok\/s<\/dd>/.test(wh) && /<dt[^>]*>in flight<\/dt><dd>11<\/dd>/.test(wh), wh);
+  const gap = bg.bgBoxesHead({ boxes: [], hardware: {}, backends: [live('a', 190, 5), live('b', null, 4)] });
+  eq([gap.inflight, gap.tok_s], [9, null], 'a text server with no tok/s: no total made up');
+  ok(/<dt[^>]*>generating<\/dt><dd>—<\/dd>/.test(bg.bgBoxesHeadHtml(gap)), 'and the figure says so');
+  ok(/<dt[^>]*>in flight<\/dt><dd>—<\/dd>/.test(bg.bgBoxesHeadHtml(none)), 'nothing live: no figure');
+}
+
+// AN OPEN ROW SAYS ITS CARD'S TITLE AND ADDRESS WHOLE (UX audit 2026-12-22: cut raw, mid-letter — "TP=1 TensorFol").
+{
+  const open = css.match(/\.bg-cell:not\(\.bg-folded\) \.card\.server \.box-name,[^{]*\{([^}]*)\}/);
+  assert.ok(open, 'the open row has its own title rule');
+  assert.ok(/\.box-kind/.test(open[0]) && /\.box-meta/.test(open[0]), 'it covers the kind and the address');
+  assert.ok(/white-space:\s*normal/.test(open[1]) && !/ellipsis|nowrap/.test(open[1]), 'they wrap, never cut');
+  // …and wraps BETWEEN its parts: a part ("· TP=1 TensorFold", "· qwen27b-tf") moves to the next line whole
+  assert.ok(/\.bg-cell:not\(\.bg-folded\) \.card\.server \.box-kind\s*\{[^}]*display:\s*inline-block[^}]*max-width:\s*100%/.test(css), 'a part of the title is one piece');
+  checks += 4;
+}
+
+// A SERVER CARD'S HEAD IN A CELL: the diode and the state badge on one row, the title and the address under them at
+// the card's FULL width (UX audit 2026-12-22: the badge shared the title's line, so "LEASED · IDLE" cut the title to
+// "box-b · TP=1 TensorFold · in…" — the server's name lost to a status word). The head is one height whatever the
+// badge says. A compact card's title is one line that gives way in its MIDDLE: the engine's words shorten first, the
+// server's name stays whole.
+{
+  const rule = (sel) => (css.match(new RegExp(`${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`)) || ['', ''])[1];
+  const head = rule('.bg-cell .card.server > .card-head');
+  assert.ok(/display:\s*grid/.test(head) && /grid-template-columns:\s*auto minmax\(0, 1fr\)/.test(head), `the head is a grid of two rows: ${head}`);
+  assert.ok(/display:\s*contents/.test(rule('.bg-cell .card.server > .card-head > .box-id')), 'the diode and the title are the head\'s own cells');
+  assert.ok(/grid-area:\s*1 \/ 2/.test(rule('.bg-cell .card.server > .card-head > .badge')) && /justify-self:\s*end/.test(rule('.bg-cell .card.server > .card-head > .badge')), 'the badge ends the first row');
+  assert.ok(/grid-area:\s*2 \/ 1 \/ auto \/ -1/.test(rule('.bg-cell .card.server > .card-head > .box-id > div')), 'the title block takes the whole second row');
+  const kind = rule('.bg-cell.bg-folded .card.server .box-name > .box-kind');
+  const server = rule('.bg-cell.bg-folded .card.server .box-name > .box-server');
+  assert.ok(/display:\s*flex/.test(rule('.bg-cell.bg-folded .card.server .box-name')), 'a compact title is a line of parts');
+  // a PRIORITY, not a share: a million to one leaves the name's part of the shortfall under a layout unit (1/64 px)
+  const shrink = Number((kind.match(/flex:\s*0 (\d+) auto/) || [0, 0])[1]);
+  assert.ok(shrink >= 1e6 && /text-overflow:\s*ellipsis/.test(kind), `the engine's words give way first: ${kind}`);
+  assert.ok(/flex:\s*0 1 auto/.test(server), `the server's name last, and only once they are gone: ${server}`);
+  checks += 7;
+}
+
+// A COMPACT CARD CLOSES WITH ITS OWN EDGE (UX audit 2026-12-22: the cell cut the card 25px short — no bottom border, no
+// corners, the graphs' feet gone). The CARD is the fixed height, clips inside its own border and keeps its corners
+// (its hidden footer squared them); the token is what the card measures (head 70 + band 113 + padding and gaps).
+{
+  const card = (css.match(/\.bg-cell\.bg-folded \.bg-card > \.card\.server:not\(\.decision\)\s*\{([^}]*)\}/) || ['', ''])[1];
+  assert.ok(/height:\s*var\(--bg-compact-h\)/.test(card) && /overflow:\s*hidden/.test(card), `the card is the fixed height and clips inside itself: ${card}`);
+  assert.ok(/border-bottom-left-radius:\s*var\(--radius-card\)/.test(card) && /border-bottom-right-radius:\s*var\(--radius-card\)/.test(card), 'it keeps its bottom corners');
+  assert.ok(/\.bg-cell\.bg-folded \.tiles5 > \.tile > \.t-note\s*\{[^}]*display:\s*none/.test(css), 'the empty note row is not drawn: a compact tile has no note');
+  // …in REM: the card's words are sized in rem, and a reader whose browser text is 20px had the KV figure and the
+  // graphs' feet cut by a height that stayed 214px (the re-audit, 2026-12-22). 13.375rem is 214px at the usual 16.
+  assert.ok(/#lb-backends\s*\{[^}]*--bg-compact-h:\s*13\.375rem/.test(css), 'the height is the card\'s own, and grows with the reader\'s text');
+  checks += 4;
+}
+
+// A ROW'S NAME IS WHOLE (UX audit 2026-12-22: "qwen…" twice in a tablet's head column), and in one column a compact
+// cell is tall enough for its label line AND its graphs (they were cut at half on a phone).
+{
+  const name = css.match(/^\.bg-head-name \{([^}]*)\}/m);
+  assert.ok(name && /overflow-wrap:\s*anywhere/.test(name[1]) && !/ellipsis|nowrap/.test(name[1]), 'the name wraps, never cut');
+  const narrow = css.slice(css.lastIndexOf('@container fleet (max-width: 719.98px)'));
+  const one = narrow.slice(0, narrow.indexOf('\n}'));
+  assert.ok(/\.machine-slot > \.bg-cell\.bg-folded:has\(\.bg-engine\)\s*\{\s*height:\s*auto;\s*max-height:\s*none;\s*\}/.test(one), 'one column: a compact cell is its row\'s line and its card, whatever the line\'s height');
+  assert.ok(!/--bg-compact-h:\s*\d/.test(one), 'no second compact height for the narrow page');
+  assert.ok(/\.machine-slot > \.bg-cell\.bg-folded:not\(:has\(\.bg-engine, \.bg-load, \.bg-pill\)\) \{ max-height: none; \}/.test(one), 'a one-line cell is its row\'s line and its "+": never cut by the one-line cap');
+  checks += 4;
+}
+
+
+// A COMPACT CELL WITH A LINE OVER ITS CARD (a version switch offered or under way) takes that line: the card is the fixed
+// height, so the line pushed it out of a cell as tall as the card and the cell cut its graphs' feet and its lower edge
+// (re-audit 2026-12-22: 41 px of 214). One column's cells already take their content's height.
+{
+  const sheet = fs.readFileSync(path.join(__dirname, '..', 'vllm_lb', 'static', 'box_grid.css'), 'utf8');
+  ok(/\.machine-slot > \.bg-cell\.bg-folded:has\(\.bg-switch\)\s*\{\s*height:\s*auto;\s*max-height:\s*none;\s*\}/.test(sheet),
+    'a compact cell holding a switch line is as tall as its line and its card');
+  // A FIGURE'S CAPTION FOLLOWS ITS PANEL: `visibility: visible` on a placed caption showed it through a panel that is
+  // held hidden (the first draw, a layout not placed yet) — "max 65%" alone on a blank page (re-audit 2026-12-22)
+  const gw = fs.readFileSync(path.join(__dirname, '..', 'vllm_lb', 'static', 'gateway.css'), 'utf8');
+  ok(/\.t-mark\.placed\s*\{\s*visibility:\s*inherit;\s*\}/.test(gw) && !/\.t-mark\.placed\s*\{[^}]*visibility:\s*visible/.test(gw),
+    'a placed caption inherits its panel\'s visibility');
 }
 
 console.log(`ok — ${checks} checks`);

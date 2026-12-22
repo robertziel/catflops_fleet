@@ -40,7 +40,7 @@ button.hl-chip:hover, button.hl-chip:focus-visible { outline: 2px solid currentC
 .ev-kinds { display: flex; flex-wrap: wrap; gap: .3rem; margin: .1rem 0 .45rem; }
 .ev-chip {
   font: inherit; font-size: var(--small); color: var(--ink-dim); background: transparent; border: var(--rule);
-  border-radius: var(--radius-pill); padding: .05rem .55rem; cursor: pointer;
+  border-radius: var(--radius-pill); padding: .05rem .7rem; cursor: pointer; min-height: 28px;   /* a 20px chip was a miss */
 }
 .ev-chip[aria-pressed="true"] { color: var(--ink); border-color: var(--accent); background: rgba(var(--accent-rgb), .12); }
 .ev-chip:hover, .ev-chip:focus-visible { color: var(--ink); }
@@ -71,7 +71,7 @@ button.hl-chip:hover, button.hl-chip:focus-visible { outline: 2px solid currentC
 .ev-empty { color: var(--ink-faint); padding: .3rem 0; }
 .ev-foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem; margin-top: .4rem; font-size: var(--small); color: var(--ink-faint); }
 .ev-more { font: inherit; font-size: var(--small); color: var(--accent); background: transparent; border: 0; padding: 0; cursor: pointer; }
-.ev-expand { font: inherit; font-size: var(--small); font-weight: 600; color: var(--accent); background: transparent; border: 0; padding: 0; cursor: pointer; font-variant-numeric: tabular-nums; }
+.ev-expand { font: inherit; font-size: var(--small); font-weight: 600; color: var(--accent); background: transparent; border: 0; padding: 0 .5rem 0 0; min-height: 28px; min-width: 28px; text-align: left; cursor: pointer; font-variant-numeric: tabular-nums; }
 .ev-more[hidden], .ev-expand[hidden], .ev-badline[hidden] { display: none; }
 /* An alert send folded into the row it sent (foldAlerts): "✓ ntfy" / "✗ webhook" after the summary. */
 .ev-al { margin-left: .45rem; font-weight: 600; white-space: nowrap; }

@@ -95,10 +95,13 @@ es.emit('patch', { o: { now: { '=': 2 } } });
 ok(api.renderStatusHook() === null || api.renderStatusHook().now === 2 || drew === 0,
    'a patch is applied to the stream\'s document');
 const before = opened.length;
+// the timer the REFUSAL sets — found among those set since, not by its delay alone: the page's first-draw wait
+// (gateway.js FIRST_DRAW_WAIT_MS, set at load) is the same two seconds
+const set = timers.length;
 es.readyState = FakeEventSource.CLOSED;
 es.on.error({});
 ok(es.closed, 'a refused stream is closed');
-const reopen = timers.find(([, ms]) => ms === 2000);
+const reopen = timers.slice(set).find(([, ms]) => ms === 2000);
 ok(reopen, 'and opened again after STREAM_REOPEN_MS');
 reopen[0]();
 ok(opened.length === before + 1 && opened[opened.length - 1].url === '/lb/stream', 'a fresh stream is opened');

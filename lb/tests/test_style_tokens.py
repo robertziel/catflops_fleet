@@ -80,3 +80,33 @@ def test_the_token_block_defines_what_palette_js_reads():
     gw = strip_comments((STATIC / "gateway.js").read_text())
     assert not re.search(r"rgba?\(\s*\d+\s*,\s*\d+\s*,\s*\d+", gw), "gateway.js writes an RGB colour of its own"
     assert not re.search(r"\bhsla?\(\$\{\(?\s*\(?(?:hue|h)\b", gw), "gateway.js computes an HSL colour of its own"
+
+
+# ── THE TYPE FLOOR (UX audit 2026-12-22: half the panel's labels were 9.9–11.2px) ─────────────────────────────────────
+#: The smallest text the panel draws, in CSS px: `--small` is it, and no size token is under it.
+TYPE_FLOOR_PX = 12.0
+ROOT_PX = 16.0
+
+
+def _px(value: str) -> float | None:
+    m = re.fullmatch(r"\s*(\d*\.?\d+)(rem|px)\s*", value)
+    if not m:
+        return None
+    return float(m.group(1)) * (ROOT_PX if m.group(2) == "rem" else 1.0)
+
+
+@pytest.mark.parametrize("sheet, prefix", [("gateway.css", "--fs-"), ("gateway.css", "--small"), ("fleet_board.css", "--fb-fs-")])
+def test_no_type_token_is_under_the_floor(sheet, prefix):
+    # `--fs-svg-*` size text INSIDE a drawn glyph, in its viewBox's units (a 64-unit box drawn 26px wide): not page px.
+    tokens = {k: v for k, v in root_tokens((STATIC / sheet).read_text()).items()
+              if k.startswith(prefix) and not k.startswith("--fs-svg-")}
+    assert tokens, f"{sheet}: no {prefix}* token found — the floor would guard nothing"
+    sizes = {k: _px(v) for k, v in tokens.items()}
+    unread = sorted(k for k, v in sizes.items() if v is None)
+    assert not unread, f"{sheet}: a size token this test cannot read as rem or px: {unread}"
+    under = {k: tokens[k] for k, v in sizes.items() if v < TYPE_FLOOR_PX}
+    assert not under, f"{sheet}: type under the {TYPE_FLOOR_PX:g}px floor: {under}"
+
+
+def test_the_smallest_text_is_the_floor():
+    assert _px(root_tokens((STATIC / "gateway.css").read_text())["--small"]) == TYPE_FLOOR_PX

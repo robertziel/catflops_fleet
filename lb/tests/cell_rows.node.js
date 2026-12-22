@@ -56,6 +56,25 @@ const LONG = 'no per-pass byte model is recorded for this model, and the engine 
   + 'to stand in for it, so nothing is drawn';
 const series = [1, 2, 3, 4, 5, 6];
 
+// ── 0. a tile's SHORT LABEL (`opts.short`): the word a compact grid card shows where the whole label cannot fit a fifth
+//    of a card ("generated" → "gen"; UX audit 2026-12-22: the compact tiles read "GEN…", "PR…"). The label's text and
+//    the head's title stay whole; a tile given no short label carries none.
+{
+  const withShort = api.tile('generated', 12, ' tok/s', null, [1, 2, 3], { short: 'gen' });
+  assert.ok(/<div class="t-head" title="generated" data-short="gen"><span class="t-label">generated<\/span>/.test(withShort), withShort);
+  assert.ok(!/data-short/.test(api.tile('queue', 6, '', null, [1, 2, 3], {})), 'no short label unless given');
+}
+
+// ── 0b. a unit's SECOND HALF (`opts.also`): what a compact grid card drops whole, so the figure and the first half of
+//    its unit always fit their fifth of a card — the queue's "6 /8" keeps its seats, " seats · fits 4" is the open
+//    row's (UX audit 2026-12-22: "/8 seats" made the queue the widest tile and the others lost digits to it).
+{
+  const q = api.tile('queue', 6, '/8', null, [1, 2, 3], { also: ' seats · fits 4' });
+  assert.ok(/<span class="t-unit">\/8<span class="t-also"> seats · fits 4<\/span><\/span>/.test(q), q);
+  assert.ok(!/t-also/.test(api.tile('queue', 6, '/8', null, [1, 2, 3], {})), 'no second half unless given');
+  assert.ok(!/t-also/.test(api.tile('queue', null, '/8', null, [1, 2, 3], { also: ' seats' })), 'a tile with no figure has no unit, so no second half');
+}
+
 // ── 1. a throughput tile: head / graph / ONE note slot, with or without a subline or a value ──
 const tiles = [
   api.tile('queue', 6, '', null, series, {}),

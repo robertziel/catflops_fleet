@@ -92,7 +92,9 @@ def test_save_then_load_round_trips(tmp_path):
     t = HwTiers(path)
     t.ingest("box", {"gpu_temp_c": 40, "net_in_mbps": 1.5}, T0 + 1)
     t.save(now=T0 + 2)
-    u = HwTiers(path)
+    # the reader's clock is the test's: load() prunes a box silent past the longest tier BY ITS CLOCK, and under the wall
+    # clock this test began to fail 30 days after T0 (2026-12-20: the box it had just saved was "silent" and dropped)
+    u = HwTiers(path, clock=lambda: T0 + 3)
     u.load()
     assert u.status()["state"] == "loaded"
     assert u.series("box", "gpu_temp_c", "48h", now=T0 + 3) == t.series("box", "gpu_temp_c", "48h", now=T0 + 3)
