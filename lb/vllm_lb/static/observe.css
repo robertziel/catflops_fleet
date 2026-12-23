@@ -5,7 +5,7 @@
 
 .obs-tools { display: inline-flex; gap: .3rem; margin-left: auto; flex: none; }
 .obs-btn {
-  font: inherit; font-size: var(--small); line-height: 1.4; padding: .02rem .45rem; cursor: pointer;
+  font: inherit; font-size: var(--small); line-height: 1.4; padding: .02rem .6rem; min-height: 26px; cursor: pointer;
   color: var(--ink-dim); background: transparent; border: var(--rule); border-radius: var(--radius-pill);
 }
 .obs-btn:hover, .obs-btn:focus-visible { color: var(--accent); border-color: var(--accent); }
@@ -29,7 +29,7 @@
 .obs-row.ok .obs-mark { color: var(--ok); }
 .obs-row.bad .obs-mark { color: var(--bad); }
 .obs-cap { text-transform: uppercase; letter-spacing: .04em; font-size: var(--small); }
-.obs-target { font-family: var(--mono); font-size: var(--fs-74); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.obs-target { font-family: var(--mono); font-size: var(--small); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .obs-detail, .obs-hint { grid-column: 2 / -1; overflow-wrap: anywhere; color: var(--ink-dim); }
 .obs-hint { color: var(--warn); cursor: help; }   /* the short hint; its title is the full recovery */
 

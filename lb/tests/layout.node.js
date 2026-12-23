@@ -289,4 +289,23 @@ let checks = 0;
   checks += 7;
 }
 
-console.log(`ok · ${checks} checks`);
+// A FRESH BROWSER'S FIRST TEMPLATE (the Playwright audit 2026-12-22: the fetched template moved a page already drawn in
+// the markup's order — a layout shift of 0.69 on one load in five). The root is `ly-pending` (not shown) until the
+// template is taken, and is unmarked whether it was taken or refused: the page is never left hidden.
+(async () => {
+  const E = LY.LayoutEngine;
+  assert.ok(E && typeof E.prototype.firstTemplate === 'function', 'LY exposes the engine with firstTemplate');
+  for (const settle of [() => Promise.resolve(true), () => Promise.reject(new Error('no template'))]) {
+    const marks = new Set();
+    const self = { root: { classList: { add: (c) => marks.add(c), remove: (c) => marks.delete(c) } }, pickTemplate: (name, o) => { self.asked = [name, o]; return settle(); } };
+    const done = E.prototype.firstTemplate.call(self);
+    assert.ok(marks.has('ly-pending'), 'pending while the template is fetched');
+    assert.deepStrictEqual(self.asked, [null, { save: false }], "the library's first template, not saved");
+    await done;
+    assert.ok(!marks.has('ly-pending'), 'shown once it is taken — or refused');
+  }
+  const lcss = fs.readFileSync(path.join(STATIC, 'layout.css'), 'utf8');
+  assert.ok(/\.layout\.ly-pending\s*\{\s*visibility:\s*hidden;\s*\}/.test(lcss), 'a pending root is not shown');
+  assert.ok(/else this\.firstTemplate\(\);/.test(src), 'boot takes the first template through it when nothing is stored');
+  console.log(`ok · ${checks + 8} checks`);
+})().catch((e) => { console.error(e); process.exit(1); });

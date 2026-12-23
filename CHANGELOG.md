@@ -45,6 +45,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   model's one Q8_0 file is fetched (`quant_format` `q8_0`, read from the file by `model_facts`); window 16,384 and ONE seat (llama.cpp fills each batch from slot 0 upwards, so more seats did not raise the decisions per second and made the later ones wait; the gateway queues in front of the seat), engine memory 16.4 GiB measured.
 
 ### Changed
+- **`lb` panel: one paint at load, and the fleet's speed in the Boxes head.** The panel is shown once the first status
+  is drawn, the Activity feed's first read has settled and the board's first read is over (the grid's rows are the
+  board's); it is shown anyway on a failed draw, on a refused or dropped stream, and after 2 s. Worst layout shift at
+  load on the demo fleet: 0.69 before, under 0.01 now. The Boxes head says tokens generated a second (only when every
+  text server reports it) and requests in flight, summed over the live backends.
+- **`lb` panel: 12px is the type floor, and a compact server card never cuts a figure.** No size token is under 12px
+  (`test_style_tokens`). A compact card's five tiles are as wide as what they say (4-digit rates, 100%, 16/16 seats),
+  its head is two rows with the server's name whole (the engine's words give way first; both lines whole on hover),
+  and the closed card is one fixed height, in rem as its words are.
 - **`lb`: a `priority` in a request's own body is refused (400 `invalid_priority`) where the chosen engine would drop
   that value**, as the `X-Priority` header already was: an integer to TensorFold (it reads only "background", which still
   passes), any value to llama.cpp's decision endpoint. Before, TensorFold dropped an integer silently.
@@ -74,6 +83,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it through a closed page or its own restart, and checks the version's files before it unloads anything.
 
 ### Fixed
+- **`lb` panel: labels were cut.** A box's CPU · GPU · MEM strip said "G…" (its tiles now stack the label over the
+  figure); an open row cut its card's title and address mid-letter (they wrap); a narrow head column cut a row's name;
+  on a phone the header cut its name and buttons (it is two lines) and a compact cell's label line pushed its speed
+  graphs out of the cell.
+- **`lb` board: a box tile says its name whole.** The figure was whole and the name took the rest: "bo…", or nothing,
+  on a board three boxes across. The name comes first now, then its figure as far as it fits beside it (the counts with
+  their unit, without, or the share the meter draws), measured as it is drawn; a state always shows ("not answering",
+  "not set up" and "memory not reported" have a short form, and a box not set up is marked on its edge as one not
+  answering is), and the tile's hover says what its line does not. The board's dialog stands on the opaque panel (a
+  translucent skin showed the page through it) with its summary line whole.
+- **`lb` panel on a phone: controls a finger tall, no blank end.** Header chips, section summaries, a compact row's
+  "+" cells and the dock's pill have a 44px hit area; the page ended in 240px of blank under the dock's pill (the open
+  dock's reserve applied there too).
 - **`deploy/images`: the TensorFold Flash-Next recipe can be installed from the board.** Its base image is now pinned by
   registry digest (`native.nvidia-sm121.env`), so the pin is complete and the recipe is no longer "not available to
   install yet"; the build pulls the base by digest and no longer needs it pre-loaded on each box.

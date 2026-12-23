@@ -594,8 +594,16 @@ function bgBoxesHead(s) {
   const mem = on.filter((b) => num(hw[b].mem_used_mb) && num(hw[b].mem_total_mb));
   const watt = on.map((b) => ((hw[b].recorder || {}).figures || {}).gpu_power_w).filter(num);
   const gib = (k) => (mem.length ? Math.round(mem.reduce((a, b) => a + hw[b][k], 0) / 1024) : null);
+  // THE FLEET'S WORK NOW: what the gateway measures on its live backends (/lb/status `backends`), summed. Requests in
+  // flight of every live one; generated tok/s of the TEXT servers only (a decision server — the backend's `task` —
+  // generates none: its figure is requests a minute) and only when every one of them reports it — a total with a
+  // server missing is not a total.
+  const live = (Array.isArray(s && s.backends) ? s.backends : []).filter((x) => x && x.live);
+  const text = live.filter((x) => x.task !== 'decision');
   return { on: on.length, of: boxes.length, used_gib: gib('mem_used_mb'), total_gib: gib('mem_total_mb'),
-    watts: watt.length ? Math.round(watt.reduce((a, w) => a + w, 0) * 10) / 10 : null, watts_of: watt.length };
+    watts: watt.length ? Math.round(watt.reduce((a, w) => a + w, 0) * 10) / 10 : null, watts_of: watt.length,
+    live: live.length, inflight: live.length ? live.reduce((a, x) => a + (Number(x.inflight) || 0), 0) : null,
+    tok_s: text.length && text.every((x) => num(x.tokens_per_s)) ? Math.round(text.reduce((a, x) => a + x.tokens_per_s, 0) * 10) / 10 : null };
 }
 
 /** The BOXES head's html: its cap, then the three totals as a definition list (label over figure, like a tile). */
@@ -604,8 +612,12 @@ function bgBoxesHeadHtml(t) {
   const mem = t.used_gib == null ? '—' : `${t.used_gib}/${t.total_gib} GiB`;
   const w = t.watts == null ? '—' : `${Math.round(t.watts)} W`;
   const wOf = t.watts != null && t.watts_of < t.on ? `<span class="bg-ft-of">${t.watts_of} of ${t.on} boxes</span>` : '';
+  const gen = t.tok_s == null ? '—' : `${Math.round(t.tok_s).toLocaleString('en-US')} tok/s`;
+  const live = `measured by the gateway on the ${t.live} live ${t.live === 1 ? 'server' : 'servers'}`;
   return `<div class="bg-hcap bg-boxes-head">Boxes<dl class="bg-fleet-totals">`
-    + `<div><dt>on</dt><dd>${fig(t.on)}/${fig(t.of)}</dd></div>`
+    + `<div><dt title="${bgE(`generated tokens a second, ${live}; no total unless every text server reports it`)}">generating</dt><dd>${gen}</dd></div>`
+    + `<div><dt title="${bgE(`requests in flight, ${live}`)}">in flight</dt><dd>${fig(t.inflight)}</dd></div>`
+    + `<div><dt>boxes on</dt><dd>${fig(t.on)}/${fig(t.of)}</dd></div>`
     + `<div><dt>memory</dt><dd>${mem}</dd></div>`
     + `<div><dt title="the GPUs' averaged draw, summed over the boxes that report it">GPU power now</dt><dd>${w}</dd>${wOf}</div>`
     + '</dl></div>';

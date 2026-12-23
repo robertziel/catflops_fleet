@@ -82,7 +82,7 @@
   font-variant-numeric: tabular-nums; min-width: 0; }
 .rec-cram { text-align: right; font-weight: 600; }
 .rec-name, .rec-img { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.rec-name { font-family: var(--mono); font-size: var(--fs-72); }
+.rec-name { font-family: var(--mono); font-size: var(--small); }
 .rec-img { color: var(--ink-faint); font-size: var(--small); }
 @container (max-width: 30rem) {
   .rec-ctab { grid-template-columns: minmax(0, 1fr) max-content; row-gap: .3rem; }

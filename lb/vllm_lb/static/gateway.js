@@ -51,6 +51,55 @@ const CONNECT_WAIT_MS = 6000;
  *  abandoned; `poll` never starts a second. */
 const POLL_TIMEOUT_MS = 5000;
 
+/** THE FIRST DRAW IS ONE PAINT. The page's elements are in the markup before any figure is: the first status filled
+ *  the Fleet and un-hid Activity above it, and the feed's first read (health.js `loadEvents`) filled that a moment
+ *  later — each pushing what had just been drawn down the page, a layout shift of 0.15 on a desk and 0.32 on a phone
+ *  on every load (the Playwright audit, 2026-12-22). So the panel (`.layout`) is not shown until the first status is
+ *  drawn and what that started has settled (`firstDrawHold` / `firstDrawSettle`) and the board's first read, which
+ *  the grid's rows come from, is over (`firstDrawBoard`); the header, its "connecting…" and
+ *  every alert above the panel are shown throughout (layout.css `.first-draw`). It is shown ANYWAY when a status
+ *  fails to draw, when the stream is refused or drops, and after FIRST_DRAW_WAIT_MS whatever happened: a gateway that
+ *  is slow or down is said on a page that is there. Once shown it is never held again. */
+const FIRST_DRAW_WAIT_MS = 2000;
+const firstDraw = { waits: new Set(), shown: true, board: false };
+function firstDrawBegin() {
+  firstDraw.shown = false;
+  firstDraw.waits = new Set(['status']);
+  // THE BOARD'S FIRST READ IS A HOLD TOO while it is out (fleet_board.js asks for it at its own load): the grid's rows
+  // are the board's. Drawn before it was in — a row per server, no "+ Scale" cells — the grid regrouped under the
+  // pointer when it arrived, a "+ Scale" button where a card had just been (the re-audit, 2026-12-22: every load).
+  // Its read hook settles the hold; a refused read runs the hooks too, and the wait's end covers one never answered.
+  if (typeof fbState !== 'undefined' && typeof fbReadHooks !== 'undefined' && fbState.inflight) {
+    firstDraw.waits.add('board');
+    fbReadHooks.push(firstDrawBoard);
+  }
+  document.documentElement.classList.toggle('first-draw', true);
+  setTimeout(firstDrawShow, FIRST_DRAW_WAIT_MS);
+}
+/** One more thing the first draw waits for — a read the first status started. Nothing once the panel is shown. */
+function firstDrawHold(what) {
+  if (!firstDraw.shown) firstDraw.waits.add(what);
+}
+function firstDrawSettle(what) {
+  if (firstDraw.shown) return;
+  firstDraw.waits.delete(what);
+  if (!firstDraw.waits.size) firstDrawShow();
+}
+/** The board's first read is over: its hold settles, and a grid already drawn without it is drawn again AT ONCE — in
+ *  the same frame, not a status tick later under a panel already shown. Every later read is a status tick's, as ever. */
+function firstDrawBoard() {
+  if (firstDraw.board) return;
+  firstDraw.board = true;
+  firstDrawSettle('board');
+  if (lastStatus) renderMachines(lastStatus);
+}
+function firstDrawShow() {
+  if (firstDraw.shown) return;
+  firstDraw.shown = true;
+  firstDraw.waits.clear();
+  document.documentElement.classList.toggle('first-draw', false);
+}
+
 /** A refusal in the LB's own words: "HTTP 502 — no live backend could be reached …". Every error
  *  the LB answers with is `{"error": {"type", "message"}}`, and the message is the part that names
  *  the cause; a bare "HTTP 502" sent the operator to the logs for it. A body that is not JSON (the
@@ -382,7 +431,11 @@ function placeMarks(root) {
    DRAWN EMPTY when `sub` is null, so "2 running · 4 queued" appearing under QUEUE no longer grows the row and its
    leaving no longer shrinks it. The note is one line (gateway.css), its whole text in its `title` and in the DOM.
    `o.noNote`: a cell that never has a subline BY ITS KIND (a machine card's CPU / GPU / MEM graphs) draws no slot —
-   decided by the kind, never by the data. */
+   decided by the kind, never by the data.
+
+   `o.short`: the label a compact grid card says in its place ("generated" → "gen"). `o.also`: the SECOND HALF of the
+   unit — what such a card drops whole (`.t-also`, box_grid.css), so the figure and its unit's first half always fit a
+   fifth of a card: the queue's "6 /8" keeps its seats, " seats · fits 4" is the open row's. */
 function tile(label, value, unit, sub, series, opts) {
   const o = Object.assign({ cols: SPARKLINE_COLS, key: label }, opts);
   const blank = value == null || value === '';
@@ -396,8 +449,8 @@ function tile(label, value, unit, sub, series, opts) {
   const noteTitle = o.noteTitle ? ` title="${esc(o.noteTitle)}"` : cutTitle(sub);
   const note = o.noNote ? '' : `<div class="t-note"${noteTitle}>${sub ? `<span class="t-sub${o.why ? ' t-why' : ''}">${sub}</span>` : ''}</div>`;
   return `<div class="tile${blank || o.dim ? ' dim' : ''}${glow ? ' glow' : ''}">
-    <div class="t-head" title="${esc(label)}"><span class="t-label">${esc(label)}</span>
-    <b class="t-val"${title}${colour ? ` style="color:${colour}${glow ? `;text-shadow:0 0 8px ${colour}` : ''}"` : ''}>${blank ? '—' : esc(value)}${blank ? '' : `<span class="t-unit">${esc(unit || '')}</span>`}</b></div>
+    <div class="t-head" title="${esc(label)}"${o.short ? ` data-short="${esc(o.short)}"` : ''}><span class="t-label">${esc(label)}</span>
+    <b class="t-val"${title}${colour ? ` style="color:${colour}${glow ? `;text-shadow:0 0 8px ${colour}` : ''}"` : ''}>${blank ? '—' : esc(value)}${blank ? '' : `<span class="t-unit">${esc(unit || '')}${o.also ? `<span class="t-also">${esc(o.also)}</span>` : ''}</span>`}</b></div>
     ${graph(series, o)}
     ${note}
   </div>`;
@@ -573,7 +626,7 @@ function generatedTile(s, b) {
   }
   const per = perRequestOf(s, b.history, 'gen_tok_s');
   return tile('generated', f.text, ' tok/s', sub, seriesOf(s, b.history, 'gen_tok_s'),
-    Object.assign({ now: g.tok_s, title: titleWithPer(f.title, per, 'tok/s'), under: per },
+    Object.assign({ now: g.tok_s, title: titleWithPer(f.title, per, 'tok/s'), under: per, short: 'gen' },
                   targetOf(s, b, 'gen_tok_s')));
 }
 
@@ -964,9 +1017,11 @@ function queueTile(b, hist, opts) {
   // "5/6": the depth over the concurrency it is read against, the "/6" in the unit's quiet ink — and,
   // where the KV pool seats fewer than that at the configured context, how many it does ("· fits 4"):
   // the effective depth, which is what the queue really drains at (`queueOpts`).
+  // The seats are the unit; the words after them are its second half (`also`), which a compact grid card drops.
   const fits = isNum(o.fits) && o.concurrency > 0 && o.fits < o.concurrency ? ` · fits ${o.fits}` : '';
-  const of = o.concurrency ? `/${o.concurrency} seats${fits}` : '';
-  return tile('queue', onServer(b), of, queueParts(b, o.engine, o.decision), series, o);
+  const of = o.concurrency ? `/${o.concurrency}` : '';
+  return tile('queue', onServer(b), of, queueParts(b, o.engine, o.decision), series,
+    Object.assign({}, o, { also: o.concurrency ? ` seats${fits}` : '' }));
 }
 
 /** THE QUEUE'S PARTS, under its graph (operator, 2026-10-12: "tell how many are streaming, filling, queued"), and they
@@ -1083,7 +1138,7 @@ function kvTile(s, b, hist) {
   const cachedText = isNum(cachedPct) ? `cached ${Math.round(cachedPct)}%` : 'cached —';
   return `<div class="tile">
     <div class="t-head" title="kv"><span class="t-label">kv</span>
-    <b class="t-val"${colour ? ` style="color:${colour}"` : ''}>${Math.round(last)}<span class="t-unit">% · <span${why ? ` title="${esc(why)}"` : ''}>${cachedText}</span></span></b></div>
+    <b class="t-val"${colour ? ` style="color:${colour}"` : ''}>${Math.round(last)}<span class="t-unit">%<span class="t-also"> · <span${why ? ` title="${esc(why)}"` : ''}>${cachedText}</span></span></span></b></div>
     ${pool}
     <div class="t-note"${cutTitle(note)}>${note ? `<span class="t-sub">${note}</span>` : ''}</div>
   </div>`;
@@ -6022,6 +6077,8 @@ function renderMachines(s) {
   gridHeads = placed;
   if (typeof bgModalPaint === 'function') bgModalPaint();
   if (typeof bgSettingsMount === 'function') bgSettingsMount();   // the settings editor, in its open cell or home
+  // the row heads may have moved or filled: the dock measures the room they leave it again (fleet_board.js fbDockRoom)
+  if (typeof fbDockSchedule === 'function') fbDockSchedule();
 }
 
 /** One box's card and its recorder strip, inside its slot. */
@@ -6999,12 +7056,17 @@ function serverCard(s, b) {
   // A fleet node's engine is its declaration's (`cluster.engine`, the selected choice's); the pair's, its profile's.
   const engine = c.engine ? c.engine.label : engineName((clusterModelInfo(s, c) || {}).engine);
   const tp = `TP=${topologyOf(c).tp}`;
-  // Several clusters in the run: each engine card names ITS cluster (the strip's key), after its TP and engine.
+  // Several clusters in the run: each engine card names ITS cluster (the strip's key), after its TP and engine — in a
+  // span of its own: a compact grid card shortens the engine's words and keeps this name whole (it is what tells two
+  // cards of one row apart), an open one wraps between the parts (box_grid.css).
   const several = Object.keys((s || {}).servers || {}).length > 1;
-  const kind = `${engine ? `${tp} ${engine}` : tp}${several && b.server ? ` · ${b.server}` : ''}`;
+  const kind = engine ? `${tp} ${engine}` : tp;
+  const own = several && b.server ? b.server : '';
   // The cluster spans boxes, so its head rank's address is what names it.
   // …and the card it serves on as the FLEET names it (`cluster.hardware`), never the engine's own device string.
   const meta = [engineHost(b), c.hardware].filter(Boolean).join(' · ');
+  // …and both lines whole on hover: a narrow card cuts either with an ellipsis.
+  const whole = `${[name, kind, own].filter(Boolean).join(' · ')}${meta ? `\n${meta}` : ''}`;
   // The footer carries only what the badge does not say: whose park holds the cluster.
   const foot = clusterFoot(st, c);
   // What the badge names (`modelInfoOf`), once; and whether the KV share is already a tile. A pair on
@@ -7024,8 +7086,8 @@ function serverCard(s, b) {
     <div class="card-head">
       <div class="box-id">
         ${diode(st)}
-        <div>
-          <div class="box-name">${esc(name)} <span class="box-kind">&middot; ${esc(kind)}</span></div>
+        <div title="${esc(whole)}">
+          <div class="box-name">${esc(name)} <span class="box-kind">&middot; ${esc(kind)}</span>${own ? ` <span class="box-kind box-server">&middot; ${esc(own)}</span>` : ''}</div>
           <div class="box-meta">${esc(meta)}</div>
         </div>
       </div>
@@ -7535,8 +7597,10 @@ function takeStreamed(s) {
     lastStatus = s;
     lastOk = Date.now();
     lastError = '';
+    firstDrawSettle('status');             // drawn: the panel is shown once what the draw started is in too
   } catch (e) {
     lastError = e.message;
+    firstDrawShow();                       // not drawn: the reason is in the header, on a page that is there
   }
   renderFreshness();
 }
@@ -7551,6 +7615,7 @@ function follow() {
     es.close();
     streamDoc = null;
     lastError = why;
+    firstDrawShow();
     renderFreshness();
     setTimeout(follow, STREAM_REOPEN_MS);
   };
@@ -7571,6 +7636,7 @@ function follow() {
     // — not an event stream at all (the vhost's 502 while the LB restarts, a sign-in page) — and stays closed.
     if (es.readyState === EventSource.CLOSED) return reopen('the gateway refused the status stream');
     lastError = 'the status stream dropped — reconnecting';
+    firstDrawShow();
     renderFreshness();
   });
 }
@@ -8374,6 +8440,6 @@ document.addEventListener('fleet:skin', () => { if (lastStatus) renderStatus(las
 window.addEventListener('resize', () => placeMarks());
 // No EventSource (the node harnesses that load this file, tests/*.node.js): the page cannot follow the gateway, and
 // says so — it does not poll instead.
-if (typeof EventSource === 'function') follow();
+if (typeof EventSource === 'function') { firstDrawBegin(); follow(); }
 else { lastError = 'this browser has no EventSource: the page cannot follow the gateway'; renderFreshness(); }
 setInterval(renderFreshness, 1000);     // the age keeps counting while the stream is silent

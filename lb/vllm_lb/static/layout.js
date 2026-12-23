@@ -403,7 +403,17 @@ class LayoutEngine {
       this.say('stored', `the stored layout cannot be read: ${e.message}`, [['Reset to default', () => this.pickTemplate(null)]]);
     }
     if (stored) this.applyState(stored, { save: false });
-    else this.pickTemplate(null, { save: false });
+    else this.firstTemplate();
+  }
+
+  /** A FRESH BROWSER'S FIRST ARRANGEMENT is fetched (the library's first template): until it is taken the elements
+   *  stand in the markup's order and gateway.js is already drawing into them, so taking it moved a drawn page — a
+   *  layout shift of 0.69 on one load in five (the Playwright audit, 2026-12-22). The root is marked `ly-pending`
+   *  meanwhile (layout.css: not shown) and ALWAYS unmarked — pickTemplate says a failure as a notice and settles. */
+  firstTemplate() {
+    this.root.classList.add('ly-pending');
+    const shown = () => this.root.classList.remove('ly-pending');
+    return this.pickTemplate(null, { save: false }).then(shown, shown);
   }
 
   ids() { return [...this.registry.keys()]; }
@@ -890,6 +900,8 @@ class LayoutEngine {
 }
 
 // ── boot ──────────────────────────────────────────────────────────────────────────────────────────
+LY.LayoutEngine = LayoutEngine;       // for tests/layout.node.js: its methods run against a stand-in engine
+
 // Only on a page with the layout root (index.html); the node harness hands a document that has none.
 if (typeof document !== 'undefined' && document && document.getElementById && document.getElementById('layout')) {
   let storage;

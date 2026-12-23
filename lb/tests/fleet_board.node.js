@@ -42,8 +42,8 @@ const tabs = [];
 const fb = new Function('document', 'fetch', 'selectTab', 'setTimeout', 'clearTimeout', `${src}
 ;return { fbPhase, fbLayout, fbSvg, fbBarHtml, fbPopHtml, fbPickerHtml, fbStartBody, fbNewLbName, fbSummary, fbVerdicts,
   fbFreshUi, fbAct, fbChange, fbGo, fbRefresh, fbState, fbKey, fbSpans, fbEscape, fbPick, fbFit, FB_RH,
-  fbDockFacts, fbDockHtml, fbDockPill, fbDockBusy, fbLive, fbSayHtml, fbSay, fbSayPaint, fbModalClosed, fbDockFits,
-  fbTask, FB_SEAT_WORDS };`)(
+  fbDockFacts, fbDockHtml, fbDockPill, fbDockBusy, fbLive, fbSayHtml, fbSay, fbSayPaint, fbModalClosed, fbDockFits, fbDockOpenH,
+  fbTask, FB_SEAT_WORDS, fbTileLine, fbFigW };`)(
   document, fetchImpl, (n, f) => tabs.push([n, f]), () => 0, () => {});
 
 let checks = 0;
@@ -240,6 +240,14 @@ const doc = () => ({
   const page = fs.readFileSync(path.join(__dirname, '..', 'vllm_lb', 'static', 'index.html'), 'utf8');
   const section = page.slice(page.indexOf('<details id="cluster-section"'), page.indexOf('</details>', page.indexOf('<details id="cluster-section"')));
   ok(section.includes('<summary><h2>Fleet</h2></summary>') && !section.includes('fleet-board'), 'the boxes\' section: Fleet, the board not in it');
+  // THE DOCK RE-MEASURES WHEN THE GRID REPAINTS (UX audit 2026-12-22): a row head's lines arrive inside the heads column
+  // after the dock measured it empty — no child of the grid added, no size changed — so the painter says so itself.
+  {
+    const gw = require('fs').readFileSync(require('path').join(__dirname, '..', 'vllm_lb', 'static', 'gateway.js'), 'utf8');
+    const painter = gw.slice(gw.indexOf('function renderMachines('), gw.indexOf('function paintMachine('));
+    ok(painter.length > 0 && /if \(typeof fbDockSchedule === 'function'\) fbDockSchedule\(\);\n\}\s*(\/\*\*[\s\S]*)?$/.test(painter.trimEnd() + '\n'),
+      'the grid\'s painter ends by scheduling the dock\'s room check');
+  }
   // Re-pointed (operator 2026-12-05: "make it small … position fixed bottom left, allow click to open full size modal"):
   // the board is no longer a tile under the server tabs — it lives in its modal, opened from the dock; still titled Cluster.
   const modal = page.slice(page.indexOf('<dialog id="fb-modal"'), page.indexOf('</dialog>', page.indexOf('<dialog id="fb-modal"')));
@@ -619,6 +627,97 @@ const doc = () => ({
       'fbFit never returns more than fits');
     const css = fs.readFileSync(path.join(__dirname, '..', 'vllm_lb', 'static', 'fleet_board.css'), 'utf8');
     ok(!/\.fb-(t-)?rep[^{]*\{[^}]*position\s*:\s*absolute/.test(css), 'no absolute position on the chip classes');
+    // A PHONE'S PAGE ENDS AT ITS PILL (re-audit 2026-12-22): under 560 px the dock is always a pill, and its reserve is
+    // the pill's — the open dock's 15rem won on specificity and left 240 px of blank after the last control
+    {
+      const phone = (css.match(/@media \(max-width: 560px\) \{([\s\S]*?)\n\}/) || ['', ''])[1];
+      ok(/body:has\(\.fb-dock\[data-pref\]\)\s*\{\s*padding-bottom:\s*3\.5rem;/.test(phone), 'the phone reserve is as specific as the open dock\'s, and later');
+      ok(/body:has\(\.fb-dock\[data-pref="open"\]\)\s*\{\s*padding-bottom:\s*15rem;/.test(css.slice(0, css.indexOf('@media (max-width: 560px)'))), 'which stands before it in the sheet');
+    }
+    // A BOX'S MEMORY IS ITS CARD'S FIGURE (UX audit 2026-12-22): whole from 10 up, as the box's card prints it (gateway.js
+    // `gb`) — "77/119", not "77.2/118.8". On a board of three columns the long figure took the room of the box's NAME
+    // in its tile: it was cut to "…", or gone, and nothing on the tile said which box it was.
+    {
+      const M = doc();
+      M.groups[0].boxes = [box('box-a', { used_gib: 77.2, memory_gib: 118.8 }), box('box-b', { used_gib: 3.44, memory_gib: 15.6 })];
+      const msvg = fb.fbSvg(M, fb.fbFreshUi(), fb.fbLayout(M, fb.fbFreshUi(), 420, tw), tw, NOW);
+      ok(msvg.includes('>77/119 GB<') && !msvg.includes('77.2/118.8'), 'a big box: whole numbers');
+      ok(msvg.includes('>3.4/16 GB<'), 'under 10 a decimal still tells 3.4 from 3');
+      ok(/aria-label="box-a, Test card, 77\.2 of 118\.8 GB used/.test(msvg), 'the exact figures stay in the tile\'s name for a screen reader');
+      const mh = fb.fbDockHtml(M, null, NOW);
+      ok(/77\/119 GB/.test(mh) && /3\.4\/16 GB/.test(mh), 'the dock\'s lines say the same figure');
+    }
+    // THE NAME WHOLE FIRST (UX audit 2026-12-22): on a board three boxes across a tile has no room for "box-a" beside
+    // "77/119 GB" — the figure was drawn whole and the name took the rest ("bo…", or nothing: a tile that did not say
+    // which box it was). Which box it is outranks how full it is: the name is whole, and the figure is drawn as far
+    // as it still fits beside it — with its unit, without, or not at all (its meter says it too); what the line does
+    // not say is the tile's hover.
+    {
+      // name 'box-a' = 34.375 px, '77/119 GB' = 59.4, '77/119' = 39.6 (this file's `tw`); 8 px stand between the two
+      const figs = ['77/119 GB', '77/119'];
+      eq(fb.fbTileLine('box-a', figs, 110, tw), { name: 'box-a', fig: '77/119 GB' }, 'room for both: the figure with its unit');
+      eq(fb.fbTileLine('box-a', figs, 101, tw), { name: 'box-a', fig: '77/119' }, 'the two would touch (93.8 of 101, no gap left): the shorter form');
+      eq(fb.fbTileLine('box-a', figs, 85, tw), { name: 'box-a', fig: '77/119' }, 'less: the name whole, the figure without its unit');
+      eq(fb.fbTileLine('box-a', figs, 60, tw), { name: 'box-a', fig: '' }, 'less still: the name alone');
+      eq(fb.fbTileLine('box-a', figs, 30, tw), { name: 'box…', fig: '' }, 'no room for the name alone: cut, never drawn past its room');
+      eq(fb.fbTileLine('box-a', ['not answering', 'down'], 85, tw), { name: 'box-a', fig: 'down' }, "a state's words have a short form too");
+      // …and a memory figure a third form, its share: "111/119" has no room on a board three boxes across, nor has any
+      // figure on a phone's — the tile said the name alone. "94%" is what its meter draws, and fits.
+      eq(fb.fbTileLine('box-a', ['111/119 GB', '111/119', '94%'], 34.375 + 8 + 19.8, tw), { name: 'box-a', fig: '94%' }, 'the share where neither count fits');
+      // THE FIGURE IS MEASURED AS IT IS DRAWN (re-audit 2026-12-22): the board's figures are tabular, every digit as
+      // wide as "0", and a canvas measures them proportional — "111/119" came out 15 px short and was drawn over the name
+      const narrowOnes = (t, wt, sz) => [...String(t)].reduce((a, c) => a + (c === '1' ? 3 : 7), 0) * ((sz || 12) / 12);
+      eq(fb.fbFigW(narrowOnes, '111/119'), fb.fbFigW(narrowOnes, '000/000'), 'a figure is as wide as its digits drawn tabular');
+      eq(fb.fbTileLine('ab', ['111/119'], 14 * 12.5 / 12 + 8 + 30, narrowOnes).fig, '', 'no fit by the narrow measure: 49 px drawn, 30 px of room');
+      const M = doc();
+      M.groups = [{ name: 'pair', link: 'fast', root: false, boxes: [box('box-a', { used_gib: 77.2, memory_gib: 118.8 }), box('box-b', { reachable: false, reachable_reason: 'no sample heard' })] },
+        { name: 'solo', link: null, root: false, boxes: [box('box-d', { used_gib: 10.1, memory_gib: 118.8 })] }, M.groups[1]];
+      const mu = fb.fbFreshUi();
+      const ML = fb.fbLayout(M, mu, 420, tw);
+      const room = (id) => ML.box[id].x + ML.box[id].w - 8 - ML.box[id].cx;        // from the name's start to the figure's end
+      ok(room('box-a') < 34.375 + 8 + 59.4 && room('box-a') >= 34.375 + 8 + 39.6, `the fixture: three across, no room for the name and the unit: ${room('box-a')}`);
+      const msvg = fb.fbSvg(M, mu, ML, tw, NOW);
+      const face = (id) => (msvg.match(new RegExp(`<g class="fb-face fb-boxface[^"]*">(?:<title>[^<]*</title>)?\\s*<rect class="fb-bx" x="${ML.box[id].x}"[\\s\\S]*?</g></g>`)) || [''])[0];
+      ok(/<text class="fb-t-name"[^>]*>box-a<\/text>/.test(face('box-a')) && /<text class="fb-t-fig"[^>]*>77\/119<\/text>/.test(face('box-a')), 'box-a: its name whole, its figure without the unit', face('box-a'));
+      ok(face('box-a').includes('<title>box-a · 77/119 GB</title>'), 'what the line does not say is the hover of the face');
+      {
+        const N = doc();
+        N.groups = [{ name: 'pair', link: 'fast', root: false, boxes: [box('box-a', { used_gib: 111.4, memory_gib: 118.8 }), box('box-b')] },
+          { name: 'solo', link: null, root: false, boxes: [box('box-d')] }, { name: 'solo2', link: null, root: false, boxes: [box('box-e')] }, N.groups[1]];
+        const NL = fb.fbLayout(N, mu, 420, tw);
+        const nsvg = fb.fbSvg(N, mu, NL, tw, NOW);
+        ok(/>box-a<\/text>\s*<text class="fb-t-fig"[^>]*>94%<\/text>/.test(nsvg) && nsvg.includes('<title>box-a · 111/119 GB</title>'), 'four across: the share beside the whole name, the counts on hover', NL.box['box-a'].w);
+      }
+      // A STATE IS NEVER LEFT UNSAID (re-audit 2026-12-22: with one form a state's words were dropped where they did not
+      // fit — a box not set up looked healthy): its short form beside the whole name, and the tile's own edge
+      ok(/<text class="fb-t-name"[^>]*>box-b<\/text>/.test(face('box-b')) && /<text class="fb-t-fig fb-t-bad"[^>]*>down<\/text>/.test(face('box-b')), 'a box not answering: its name whole, "down" beside it', face('box-b'));
+      const U = doc();
+      U.groups = [{ name: 'pair', link: 'fast', root: false, boxes: [box('box-a', { setup: 'incomplete', setup_reason: 'docker: not installed' }), box('box-b', { memory_gib: null, used_gib: null })] },
+        { name: 'solo', link: null, root: false, boxes: [box('box-d')] }, U.groups[1]];
+      const UL = fb.fbLayout(U, mu, 420, tw);
+      const usvg = fb.fbSvg(U, mu, UL, tw, NOW);
+      const uface = (id) => (usvg.match(new RegExp(`<g class="fb-face fb-boxface[^"]*">(?:<title>[^<]*</title>)?\\s*<rect class="fb-bx" x="${UL.box[id].x}"[\\s\\S]*?</g></g>`)) || [''])[0];
+      ok(/class="fb-face fb-boxface[^"]* fb-unset/.test(uface('box-a')) && />unset<\/text>/.test(uface('box-a')) && />box-a<\/text>/.test(uface('box-a')), 'a box not set up: marked on its edge, "unset" beside its whole name', uface('box-a'));
+      ok(!/fb-unset/.test(uface('box-d')) && !/fb-unset/.test(face('box-a')), 'a set-up box is not marked');
+      ok(/\.fb-unset \.fb-bx\s*\{[^}]*stroke:\s*var\(--bad\)/.test(fs.readFileSync(path.join(__dirname, '..', 'vllm_lb', 'static', 'fleet_board.css'), 'utf8')), 'the sheet draws that edge in the bad colour');
+      ok(/>box-b<\/text>/.test(uface('box-b')) && (/>no memory<\/text>/.test(uface('box-b')) || uface('box-b').includes('<title>box-b · memory not reported</title>')), 'no memory figure: its short form, or the hover', uface('box-b'));
+      ok(face('box-b').includes('<title>box-b · not answering</title>') && /class="fb-face fb-boxface[^"]* fb-down/.test(face('box-b')), '…its whole words are the hover, and its edge is dashed red');
+      const mark = (id) => (msvg.match(new RegExp(`<g class="fb-mark[^"]*" data-kind="box" data-id="${id}"[^>]*>([\\s\\S]*?)</g>`)) || [])[1] || '';
+      ok(mark('box-a').startsWith('<title>box-a · 77/119 GB</title>') && mark('box-b').startsWith('<title>box-b · not answering</title>'), 'the same hover on the mark, over the face');
+      // a board two boxes across (the fixture every other check here uses) says both, whole, and needs no hover
+      const W2 = doc();
+      const wsvg = fb.fbSvg(W2, fb.fbFreshUi(), fb.fbLayout(W2, fb.fbFreshUi(), 420, tw), tw, NOW);
+      ok(wsvg.includes('>box-a</text>') && wsvg.includes('>40/100 GB</text>') && !/<title>box-a · /.test(wsvg), 'room for both: name and figure whole, no hover');
+    }
+    // THE BOARD IN ITS DIALOG STANDS ON THE OPAQUE PANEL (UX audit 2026-12-22): a skin's cards are a translucent material
+    // (skins.css: `.fb` among them, from when the board was a tile over the wallpaper) — in the dialog the page showed
+    // through it, a box's name and its graphs' captions under the board's own words. The other dialogs' ground, here too.
+    ok(/\.fb-modal \.fb\s*\{[^}]*background:\s*var\(--panel\)/.test(css), 'the board in the modal is on the opaque panel, like every dialog');
+    // …and its header says its figures WHOLE: the title and "+ Add recipe" on one line, the figures on their own under
+    // it ("4 boxes · 3 of 4 servers on · 2 load ba…" before, cut by the button beside it)
+    const sumRule = (css.match(/\.fb-sum\s*\{([^}]*)\}/) || ['', ''])[1];
+    ok(/flex:\s*1 1 100%/.test(sumRule) && /order:\s*3/.test(sumRule) && !/ellipsis|nowrap/.test(sumRule), `the figures take their own line, whole: ${sumRule}`);
+    ok(/\.fb-head\s*\{[^}]*flex-wrap:\s*wrap/.test(css) && /\.fb-head h2\s*\{[^}]*margin:\s*0 auto 0 0;/.test(css), 'the head wraps; the title pushes the button to the edge');
     // the replica rows' › buttons (and every .fb-mini): a 28 px hit area or more, at every width (design review, 390)
     const mini = css.match(/\.fb-mini \{[^}]*min-width:\s*(\d+)px;[^}]*height:\s*(\d+)px/);
     ok(mini && Number(mini[1]) >= 28 && Number(mini[2]) >= 28,
@@ -715,6 +814,8 @@ const doc = () => ({
     ok(/fb-dk-mk fb-dk-spin/.test(p0) && /1 loading/.test(p0) && !/failed/.test(p0), 'loading: a mark and its count; nothing failed: no failed word');
     const pill = fb.fbDockPill(bad, null, NOW);
     ok(/fb-dk-mk fb-dk-bad/.test(pill) && /1 failed/.test(pill), 'failed: the bad mark and its count');
+    // it says WHAT is on: the Boxes head beside it counts boxes ("boxes on 4/4"), and a bare "3/4 on" under it read as a
+    // contradiction (UX audit 2026-12-22)
     ok(/1\/7 on/.test(pill) && /fb-dk-bad/.test(pill) && /fb-dk-spin/.test(pill), 'the pill: on of all, the failed and loading marks with counts');
     ok(!/fb-dk-bad/.test(fb.fbDockPill(B, null, NOW)), 'the pill: no failed mark while nothing failed');
     ok(/reading/.test(fb.fbDockPill(null, null, NOW)) && fb.fbDockHtml(null, null, NOW) === '', 'not read yet: said, no picture');
@@ -767,6 +868,15 @@ const doc = () => ({
       eq(fb.fbDockFits(dk, { left: 300, right: 520 }, []), 0, 'a column not under the dock (the Fleet tile elsewhere): the pill');
       eq(fb.fbDockFits(dk, col, [{ top: 100, bottom: 250 }, { top: 993, bottom: 1100 }]), 224, 'room, no head under it: open, as wide as the column reaches');
       eq(fb.fbDockFits(dk, col, [{ top: 650, bottom: 760 }]), 0, 'a row head passing under it: the pill until it has passed');
+    }
+    // THE HEIGHT THE ROOM IS TESTED WITH is an open dock's WITH ITS LINES (the Playwright audit, 2026-12-22): the markup's
+    // dock is open and empty until the board is read — its head alone, 58px — and that was taken for the open height: the
+    // dock opened into room for 58px, stood 200 over the row heads and folded a tick later, on every load
+    {
+      eq(fb.fbDockOpenH(0, true, 0, 58), 0, 'open with no lines yet: not a measure (the reserve stands)');
+      eq(fb.fbDockOpenH(0, true, 6, 203), 203, 'open with its lines: measured');
+      eq(fb.fbDockOpenH(203, false, 6, 28), 203, 'a pill is not measured: the last open height stands');
+      eq(fb.fbDockOpenH(203, true, 5, 180), 180, 'a line fewer: measured again');
     }
     // Esc inside the modal closes the board's own details / picker / placing first, the modal only after
     eq(fb.fbDockBusy({ pop: { kind: 'box', id: 'box-a' }, picker: null, mode: 'idle' }), true, 'details open: Esc is the board\'s');

@@ -53,6 +53,9 @@ const hist = { at: [100, 105, 110, 115, 120], kv_pct: [40, 41, 43, 44, 43.9], kv
 const html = api.kvTile(s, sg, hist);
 const t = text(html);
 ok(/kv 44 ?% · cached 56%/.test(t), 'the head names both shares', t);
+// the cached share is ONE span from its "·" on (class t-also): a compact grid card drops it whole and keeps "44 %",
+// never a dangling "% ·" (UX audit 2026-12-22: the compact tile read "% · c…")
+ok(/<span class="t-unit">%<span class="t-also"> · <span[^>]*>cached 56%<\/span><\/span><\/span>/.test(html), 'the unit, then the cached share as one droppable span', html);
 ok(t.includes('0.98+1.25/2.23M · 1.2k free'), 'the note: used + cached / pool · free', t);
 // THE ENGINE'S OWN COUNTS, not the rounded share: at kv_pct 43.9 the derived free would be 1,171 — still "1.2k" — so
 // pin it where they part: kv_pct 44.0 derives -1,062 (clamped to 0 before), the engine says 1,244.
